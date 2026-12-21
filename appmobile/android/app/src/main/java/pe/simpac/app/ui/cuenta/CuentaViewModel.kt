@@ -3,13 +3,16 @@ package pe.simpac.app.ui.cuenta
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import pe.simpac.app.SifecApp
+import pe.simpac.app.data.ErrorConsulta
 import pe.simpac.app.data.PerfilPropio
 import pe.simpac.app.data.ReporteVigente
 import pe.simpac.app.dominio.Comunidad
+import pe.simpac.app.ui.componentes.Errores
 
 enum class ModoCuenta { ENTRAR, REGISTRO, RECUPERAR, CONFIRMAR }
 
@@ -67,8 +70,11 @@ class CuentaViewModel(app: Application) : AndroidViewModel(app) {
                             enviando = false, modo = ModoCuenta.CONFIRMAR,
                             confirmacion = "Revisa tu correo" to "Si $correo tiene una cuenta, le enviamos un enlace para elegir una contraseña nueva. El enlace abre la web de SIFEC; después vuelve a la app y entra con la contraseña nueva. Revisa también la carpeta de spam.",
                         )
+                    } catch (ex: CancellationException) {
+                        throw ex
                     } catch (ex: Exception) {
-                        _estado.value = _estado.value.copy(enviando = false, aviso = ex.message ?: "No se pudo completar.")
+                        ErrorConsulta.registrar("recuperar", ex)
+                        _estado.value = _estado.value.copy(enviando = false, aviso = Errores.frase(ex, "No se pudo enviar el enlace"))
                     }
                 }
             }
@@ -97,8 +103,14 @@ class CuentaViewModel(app: Application) : AndroidViewModel(app) {
                             sesion.entrar(correo, e.password)
                             _estado.value = _estado.value.copy(enviando = false, password = "")
                         }
+                    } catch (ex: CancellationException) {
+                        throw ex
                     } catch (ex: Exception) {
-                        _estado.value = _estado.value.copy(enviando = false, aviso = ex.message ?: "No se pudo completar.")
+                        ErrorConsulta.registrar(if (registro) "registrar" else "entrar", ex)
+                        _estado.value = _estado.value.copy(
+                            enviando = false,
+                            aviso = Errores.frase(ex, if (registro) "No se pudo crear la cuenta" else "No se pudo entrar"),
+                        )
                     }
                 }
             }
@@ -106,21 +118,35 @@ class CuentaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Perfil (nombre y reputacion) y mis reportes; se llama al tener sesion. */
+    /**
+     * Perfil (nombre y reputacion) y mis reportes; se llama al tener sesion. Los errores ya son la frase para la
+     * pantalla (Errores.frase); si habia datos de antes, se conservan y la pantalla lo dice.
+     */
     fun cargarPerfil() {
         viewModelScope.launch {
             _estado.value = _estado.value.copy(cargandoPerfil = true, errorPerfil = null, errorReportes = null)
-            val perfil = runCatching { repo.perfilPropio() }
-            val reportes = runCatching { repo.misReportes() }
+            val perfil = intentar { repo.perfilPropio() }
+            val reportes = intentar { repo.misReportes() }
             perfil.getOrNull()?.nombre?.let { sesion.actualizarNombre(it) }
+            perfil.exceptionOrNull()?.let { ErrorConsulta.registrar("perfil", it) }
+            reportes.exceptionOrNull()?.let { ErrorConsulta.registrar("mis reportes", it) }
             _estado.value = _estado.value.copy(
                 cargandoPerfil = false,
                 perfil = perfil.getOrNull() ?: _estado.value.perfil,
-                errorPerfil = perfil.exceptionOrNull()?.message,
+                errorPerfil = perfil.exceptionOrNull()?.let { Errores.frase(it, "No se pudo leer tu perfil") },
                 misReportes = reportes.getOrNull() ?: _estado.value.misReportes,
-                errorReportes = reportes.exceptionOrNull()?.message,
+                errorReportes = reportes.exceptionOrNull()?.let { Errores.frase(it, "No se pudieron leer tus reportes") },
             )
         }
+    }
+
+    /** Como runCatching, pero deja pasar la cancelacion (la pantalla ya no espera el dato: no es un error). */
+    private suspend fun <T> intentar(bloque: suspend () -> T): Result<T> = try {
+        Result.success(bloque())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     fun salir() {

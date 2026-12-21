@@ -40,11 +40,53 @@ object Departamentos {
     /** Cajamarca: foco del proyecto y zona por defecto. */
     val POR_DEFECTO: Departamento = TODOS.first()
 
+    /**
+     * Otros nombres con que algunas fuentes escriben un departamento (los mismos alias que
+     * backend/ingesta/departamentos.py): Lima Metropolitana y Lima Provincias son Lima; la Provincia
+     * Constitucional del Callao es el Callao. Van como letras sin tildes ni espacios (soloLetras).
+     */
+    private val ALIAS: Map<String, String> = mapOf(
+        "limametropolitana" to "Lima", "limaprovincias" to "Lima", "limaregion" to "Lima", "regionlima" to "Lima",
+        "provconstdelcallao" to "Callao", "provinciaconstitucionaldelcallao" to "Callao", "regioncallao" to "Callao",
+    )
+
+    private fun soloLetras(texto: String): String = sinTildes(texto).lowercase().replace(Regex("[^a-z]"), "")
+
+    /** El departamento por su nombre, sin importar tildes, mayusculas, espacios ni puntuacion, ni los alias conocidos. */
     fun porNombre(nombre: String?): Departamento? {
         if (nombre.isNullOrBlank()) return null
-        val clave = sinTildes(nombre).lowercase().replace(Regex("[^a-z]"), "")
-        return TODOS.firstOrNull { sinTildes(it.nombre).lowercase().replace(Regex("[^a-z]"), "") == clave }
+        val letras = soloLetras(nombre)
+        val buscado = ALIAS[letras]?.let { soloLetras(it) } ?: letras
+        return TODOS.firstOrNull { soloLetras(it.nombre) == buscado }
     }
+
+    /** El nombre canonico ("Huánuco") de un nombre escrito de cualquier forma; null si no es un departamento. */
+    fun canonico(nombre: String?): String? = porNombre(nombre)?.nombre
+
+    /**
+     * Clave para comparar nombres de lugares escritos por fuentes distintas: sin tildes, en minusculas, sin
+     * puntuacion y con un solo espacio ("  Huánuco." -> "huanuco", "San  Martín" -> "san martin").
+     */
+    fun clave(nombre: String?): String = sinTildes(nombre ?: "").lowercase().trim()
+
+    /**
+     * Si dos nombres son el mismo departamento: por su nombre canonico (con alias) o, si alguno no es un
+     * departamento conocido, por su clave. "Huánuco" = "HUANUCO"; "Ica" no es "Huancavelica".
+     */
+    fun mismo(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        val ca = canonico(a)
+        val cb = canonico(b)
+        return if (ca != null && cb != null) ca == cb else clave(a) == clave(b)
+    }
+
+    /**
+     * Si `departamento` esta en una lista de departamentos separada por comas, como la de rio_cauce_mapa
+     * ("Huánuco, Loreto, San Martín"). Compara nombre por nombre, nunca por pedazos: "Ica" no esta en
+     * "Huancavelica".
+     */
+    fun enLista(lista: String?, departamento: String): Boolean =
+        (lista ?: "").split(',', ';').any { mismo(it.trim(), departamento) }
 
     /** El departamento cuya capital queda mas cerca (respaldo cuando no se puede consultar las estaciones). */
     fun masCercano(lat: Double, lon: Double): Departamento =
@@ -62,6 +104,16 @@ object Departamentos {
     /** Tema nacional (todas las zonas). */
     const val TEMA_PAIS = "pais"
 
+    /**
+     * El texto sin tildes ni puntuacion, con un solo espacio entre palabras: "Bigote." -> "Bigote",
+     * "Tingo  María" -> "Tingo Maria", "Sta.Rosa" -> "Sta Rosa". La puntuacion pasa a espacio (y no se borra)
+     * para no pegar palabras. Conserva mayusculas y minusculas. Asi se emparejan nombres de rios y
+     * estaciones que las fuentes escriben distinto (ANA trae 'Bigote.' con punto final).
+     */
     fun sinTildes(texto: String): String =
-        Normalizer.normalize(texto, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+        Normalizer.normalize(texto, Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 }

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,6 +67,7 @@ import pe.simpac.app.data.ReporteVigente
 import pe.simpac.app.dominio.Acudir
 import pe.simpac.app.dominio.AvisosMapa
 import pe.simpac.app.dominio.Cauces
+import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.Fen
 import pe.simpac.app.dominio.Incidentes
@@ -102,12 +104,17 @@ private fun Hoja(contenido: @Composable () -> Unit) {
 
 @Composable
 private fun Pastilla(texto: String, color: Long) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.background(Color(color).copy(alpha = 0.16f), RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-        Box(Modifier.size(10.dp).background(Color(color), CircleShape))
-        Spacer(Modifier.width(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.background(Color(color).copy(alpha = 0.16f), RoundedCornerShape(999.dp)).padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Box(Modifier.size(8.dp).background(Color(color), CircleShape))
+        Spacer(Modifier.width(8.dp))
         Text(texto, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
     }
 }
+
+/** Linea chica con cifras (umbrales, horas de medicion): como LineaFuente, con cifras tabulares. */
+@Composable
+private fun LineaCifras(texto: String) =
+    Text(texto, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun Titulo(texto: String) = Text(texto, style = MaterialTheme.typography.titleLarge)
@@ -137,7 +144,7 @@ private fun BotonTextoHoja(texto: String, enabled: Boolean = true, onClick: () -
 fun HojaSeleccion(sel: Seleccion, estado: EstadoMapa) {
     when (sel) {
         is Seleccion.Avisos -> HojaAvisos(sel.avisos, estado.obtenidoAvisosEn)
-        is Seleccion.Rio -> HojaRio(sel.rio, estado.obtenidoEn)
+        is Seleccion.Rio -> HojaRio(sel, estado)
         is Seleccion.Mashcon -> HojaMashcon(sel.mashcon, estado.obtenidoEn)
         is Seleccion.EstacionRio -> HojaEstacionRio(sel.estacion, estado)
         is Seleccion.Zona -> HojaZona(sel.zona, estado.obtenidoEn)
@@ -182,8 +189,8 @@ private fun HojaAvisos(avisos: List<AvisoDibujo>, obtenidoEn: Long?) {
 private fun FilasAna(t: pe.simpac.app.dominio.TextoRio, unidad: String?) {
     val u = unidad ?: ""
     val sufijo = if (t.bajo) " por nivel bajo" else ""
-    LineaFuente("Nivel de alerta$sufijo: ${t.ua?.let { "${Cauces.num(it)} $u" } ?: "no publicado"}")
-    LineaFuente("Nivel de emergencia$sufijo: ${t.ue?.let { "${Cauces.num(it)} $u" } ?: "no publicado"}")
+    LineaCifras("Nivel de alerta$sufijo: ${t.ua?.let { "${Cauces.num(it)} $u" } ?: "no publicado"}")
+    LineaCifras("Nivel de emergencia$sufijo: ${t.ue?.let { "${Cauces.num(it)} $u" } ?: "no publicado"}")
 }
 
 /**
@@ -194,7 +201,7 @@ private fun FilasAna(t: pe.simpac.app.dominio.TextoRio, unidad: String?) {
 @Composable
 private fun LineaCuenca(cuenca: SenalCuenca) {
     Row(verticalAlignment = Alignment.Top) {
-        Box(Modifier.padding(top = 5.dp).size(10.dp).background(Color(Paleta.zona(cuenca.nivel)), CircleShape))
+        Box(Modifier.padding(top = 6.dp).size(8.dp).background(Color(Paleta.zona(cuenca.nivel)), CircleShape))
         Spacer(Modifier.width(8.dp))
         Column {
             Text(cuenca.linea, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -215,15 +222,25 @@ private fun HojaEstacionRio(e: EstacionRioDibujo, estado: EstadoMapa) {
     val zona = estado.mashcon?.takeIf { it.caudal == e.caudal }?.estado
         ?: estado.rios.firstOrNull { r -> e.caudal in r.lecturas }?.estado?.zona
     val cuenca = zona?.let { Rios.cuenca(it) }
+    // una medicion de mas de 24 h no prueba calma: el disco va en gris y la hoja dice desde cuando no llegan
+    val sinMedicion = !e.porAviso && !e.alDia && e.estado == EstadoCauce.SD
+    val vieja = if (e.alDia) null else HojaRioDatos.medicionVieja(e.caudal)
     Hoja {
-        Titulo(Cauces.resumenEstacion(e.nombreRio, e.caudal, e.t, if (e.porAviso) pe.simpac.app.dominio.EstadoCauceRio(e.estado, true, e.colorAviso) else null))
-        Pastilla(if (e.porAviso) "Aviso hidrológico ${e.colorAviso} de SENAMHI" else e.t.etiqueta, Paleta.rio(e.estado))
+        Titulo(
+            if (sinMedicion) "${e.nombreRio} - sin medición reciente de ANA"
+            else Cauces.resumenEstacion(e.nombreRio, e.caudal, e.t, if (e.porAviso) pe.simpac.app.dominio.EstadoCauceRio(e.estado, true, e.colorAviso) else null),
+        )
+        Pastilla(if (e.porAviso) "Aviso hidrológico ${e.colorAviso} de SENAMHI" else if (sinMedicion) "Sin medición reciente" else e.t.etiqueta, Paleta.rio(e.estado))
         LineaFuente("Estación ${e.caudal.estacion} (ANA)${e.caudal.departamento?.let { ", $it" } ?: ""}")
         if (e.porAviso && e.aviso != null) {
             val h = e.aviso
             val hasta = Tiempo.parsearMs(h.fin)?.let { ", vigente hasta el ${Tiempo.horaCorta(it)}" } ?: ""
             Parrafo("Hay un aviso hidrológico ${e.colorAviso} de SENAMHI para este río (N.º ${h.numero ?: "?"}$hasta). Tenlo en cuenta aunque la última medición de ANA diga otra cosa: el aviso puede llegar antes que la lectura nueva.")
+            vieja?.let { Parrafo(it) }
             Parrafo("Última medición de ANA: ${e.t.frase}")
+        } else if (vieja != null) {
+            Parrafo(vieja)
+            if (e.caudal.valor != null) Parrafo("Su última medición: ${e.t.frase}")
         } else {
             // con una senal en la cuenca, la medicion va con su estacion: lo que mide ANA y lo que puede pasar son dos
             // cosas; el valor no se repite porque el titulo ya lo dice
@@ -233,57 +250,103 @@ private fun HojaEstacionRio(e: EstacionRioDibujo, estado: EstadoMapa) {
         e.t.accion?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
         if (cuenca != null) LineaCuenca(cuenca)
         FilasAna(e.t, e.caudal.unidad)
-        LineaFuente("Medido: ${Cauces.lecturaRio(e.caudal) ?: "sin fecha"}")
+        LineaCifras("Medido: ${Cauces.lecturaRio(e.caudal) ?: "sin fecha"}")
         if (e.porAviso) e.aviso?.url?.takeIf { it.startsWith("https://") }?.let { url ->
             BotonHoja("Ver el aviso de SENAMHI") { Intents.abrirNavegador(contexto, url) }
         }
         cuenca?.url?.takeIf { it.startsWith("https://") }?.let { url ->
             BotonHoja("Ver el aviso oficial de lluvias", secundario = e.porAviso) { Intents.abrirNavegador(contexto, url) }
         }
-        LineaFuente("Fuente: niveles y umbrales de ANA, leídos el ${Tiempo.horaCorta(obtenidoEn)}${e.fuenteTrazo?.let { "; trazo del río: $it" } ?: ""}.")
+        LineaFuente("Fuente: niveles y umbrales de ANA, consultados por SIFEC el ${Tiempo.horaCorta(obtenidoEn)}${e.fuenteTrazo?.let { "; trazo del río: $it" } ?: ""}.")
     }
 }
 
+/**
+ * Hoja de un rio del pais (rios1). Muestra la estacion de ANA mas cercana a donde se toco el trazo (o a ti), con
+ * su distancia, y no la peor del rio: tocar el Huallaga en Huanuco ya no muestra Lagunas, en Loreto. Si la que da
+ * el color al trazo (la peor) esta en alerta y es otra, lo dice aparte con su distancia. Una medicion de mas de
+ * 24 h no se presenta como calma: la hoja dice desde cuando ANA no envia mediciones.
+ */
 @Composable
-private fun HojaRio(r: RioDibujo, obtenidoEn: Long?) {
+private fun HojaRio(sel: Seleccion.Rio, estado: EstadoMapa) {
     val contexto = LocalContext.current
+    val r = sel.rio
     val est = r.estado
     val aviso = if (est.cauce.porAviso) est.zona.avisoHidro else null
     val cuenca = Rios.cuenca(est.zona)
+    val ubicacion = estado.ubicacion
+    val datos = remember(r, sel.lat, sel.lon, ubicacion) {
+        val toque = if (sel.lat != null && sel.lon != null) Coord(sel.lat, sel.lon) else null
+        HojaRioDatos.estaciones(r, toque, ubicacion?.let { Coord(it.lat, it.lon) })
+    }
+    val mostrada = datos.mostrada
+    val c = mostrada?.lectura
+    val t = c?.let { Cauces.textoRio(it) }
+    // el estado de la estacion que se muestra: una medicion vieja y tranquila es "sin dato", no calma
+    val cauceMostrada = t?.let { Cauces.estadoCauce(it, null, datos.alDia) }
+    val sinMedicion = c != null && !datos.alDia && cauceMostrada?.estado == EstadoCauce.SD
+    val vieja = if (c != null && !datos.alDia) HojaRioDatos.medicionVieja(c) else null
+    // el aviso hidrologico vigente aunque no coloree el trazo (sentido indeterminado, o mas bajo que lo que mide ANA)
+    val senalHidro = if (aviso == null) est.zona.senales.firstOrNull { it.clave == "hidro" || it.clave == "hidro_indeterminado" } else null
+    val urlAviso = (aviso ?: est.zona.hidro?.aviso)?.url?.takeIf { it.startsWith("https://") }
     Hoja {
-        val c = est.peor
-        val t = est.t
-        Titulo(if (c != null && t != null) Cauces.resumenEstacion(r.nombre, c, t, est.cauce) else r.nombre)
-        Pastilla(if (aviso != null) "Aviso hidrológico ${est.cauce.color} de SENAMHI" else t?.etiqueta ?: "Sin estación de ANA", Paleta.cauce(est.cauce.estado))
+        Titulo(
+            when {
+                c == null || t == null -> r.nombre
+                sinMedicion && aviso == null -> "${r.nombre} - sin medición reciente de ANA"
+                else -> Cauces.resumenEstacion(r.nombre, c, t, est.cauce)
+            },
+        )
+        when {
+            aviso != null -> Pastilla("Aviso hidrológico ${est.cauce.color} de SENAMHI", Paleta.cauce(est.cauce.estado))
+            cauceMostrada != null -> Pastilla(if (sinMedicion) "Sin medición reciente" else t.etiqueta, Paleta.cauce(cauceMostrada.estado))
+            else -> Pastilla("Sin estación de ANA", Paleta.cauce(EstadoCauce.SD))
+        }
         r.departamento?.let { LineaFuente(it) }
         if (aviso != null) {
             val hasta = Tiempo.parsearMs(aviso.fin)?.let { ", vigente hasta el ${Tiempo.horaCorta(it)}" } ?: ""
             Parrafo("Hay un aviso hidrológico ${est.cauce.color} de SENAMHI para este río (N.º ${aviso.numero ?: "?"}$hasta). SIFEC resalta todo el trazo con el color del aviso; el aviso no dice qué tramo abarca.")
-            if (t != null && c != null) Parrafo("Última medición de ANA en ${c.estacion}: ${t.frase}")
-        } else if (t != null) {
-            // con una senal en la cuenca, la medicion va con su estacion: lo que mide ANA y lo que puede pasar son dos
-            // cosas; el valor no se repite porque el titulo ya lo dice
-            if (cuenca != null) Text(Rios.medicion(c?.estacion, t.etiqueta), style = MaterialTheme.typography.titleMedium)
-            Parrafo(t.frase)
+            vieja?.let { Parrafo(it) }
+            if (t != null) Parrafo("Última medición de ANA en ${c.estacion}: ${t.frase}")
         } else {
-            Parrafo("ANA no tiene una estación de caudal en este río.")
+            senalHidro?.let { s ->
+                Text(s.titulo, style = MaterialTheme.typography.titleMedium)
+                Parrafo(s.texto)
+            }
+            when {
+                t == null -> Parrafo("ANA no tiene una estación de caudal en este río.")
+                vieja != null -> {
+                    Parrafo(vieja)
+                    if (c.valor != null) Parrafo("Su última medición: ${t.frase}")
+                }
+                else -> {
+                    // con una senal en la cuenca, la medicion va con su estacion: lo que mide ANA y lo que puede pasar son
+                    // dos cosas; el valor no se repite porque el titulo ya lo dice
+                    if (cuenca != null || senalHidro != null) Text(Rios.medicion(c.estacion, t.etiqueta), style = MaterialTheme.typography.titleMedium)
+                    Parrafo(t.frase)
+                }
+            }
         }
         t?.accion?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
         if (cuenca != null) LineaCuenca(cuenca)
-        if (t != null && c != null) {
-            LineaFuente("Estación ${c.estacion} (ANA)${if (r.lecturas.size > 1) "; el trazo toma el estado de la peor de sus ${r.lecturas.size} estaciones (${Cauces.lista(r.lecturas.map { it.estacion }, 4)})" else ""}")
+        datos.peorEnAlerta?.let { p -> Text(HojaRioDatos.textoPeor(p, r), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
+        if (t != null) {
+            LineaFuente(listOfNotNull("Estación ${c.estacion} (ANA)", mostrada.distancia).joinToString(", "))
             FilasAna(t, c.unidad)
-            LineaFuente("Medido: ${Cauces.lecturaRio(c) ?: "sin fecha"}")
+            LineaCifras("Medido: ${Cauces.lecturaRio(c) ?: "sin fecha"}")
+        }
+        if (r.lecturas.size > 1) {
+            LineaFuente("Este río tiene ${r.lecturas.size} estaciones de ANA (${Cauces.lista(r.lecturas.map { it.estacion }, 4)}); el trazo toma el estado de la peor.")
         }
         Parrafo("Si SIFEC estimó zonas que este río podría afectar (con el relieve; no es un mapa oficial) se ven en la capa \"Zonas que podrían inundarse\" al acercarse (zoom ${Cauces.ZONAS_DESDE}).")
-        aviso?.url?.takeIf { it.startsWith("https://") }?.let { url ->
+        urlAviso?.let { url ->
             BotonHoja("Ver el aviso de SENAMHI") { Intents.abrirNavegador(contexto, url) }
         }
         cuenca?.url?.takeIf { it.startsWith("https://") }?.let { url ->
-            BotonHoja("Ver el aviso oficial de lluvias", secundario = aviso != null) { Intents.abrirNavegador(contexto, url) }
+            BotonHoja("Ver el aviso oficial de lluvias", secundario = urlAviso != null) { Intents.abrirNavegador(contexto, url) }
         }
         LineaFuente("Trazo del río: ${r.fuente ?: "ANA - GeoSNIRH"}${r.licencia?.let { " (${Cauces.licenciaCorta(it)})" } ?: ""}${r.km?.let { "; ${Cauces.num(it)} km" } ?: ""}.")
-        LineaFuente("Niveles de ANA leídos el ${Tiempo.horaCorta(obtenidoEn)}.")
+        LineaFuente("Niveles de ANA consultados por SIFEC el ${Tiempo.horaCorta(estado.obtenidoEn)}.")
     }
 }
 
@@ -293,33 +356,47 @@ private fun HojaMashcon(m: MashconDibujo, obtenidoEn: Long?) {
     Hoja {
         val c = m.caudal
         val t = m.estado.t
-        Titulo(if (c != null && t != null) Cauces.resumenEstacion(m.nombre, c, t, m.cauceEstado) else m.nombre)
-        Pastilla(m.estado.nivel.titulo, Paleta.zona(m.estado.nivel))
+        val alDia = m.estado.medicionAlDia
+        // sin medicion de ANA al dia, "sin senales" no es calma: gris y "sin medicion reciente" (Nivel.deZona)
+        val sinMedicion = !alDia && m.estado.nivel == NivelZona.SIN_SENALES
+        Titulo(
+            when {
+                sinMedicion && !m.cauceEstado.porAviso -> "${m.nombre} - sin medición reciente de ANA"
+                c != null && t != null -> Cauces.resumenEstacion(m.nombre, c, t, m.cauceEstado)
+                else -> m.nombre
+            },
+        )
+        Pastilla(if (sinMedicion) "Sin medición reciente de ANA" else m.estado.nivel.titulo, if (sinMedicion) Paleta.SIN_DATO else Paleta.zona(m.estado.nivel))
         m.rio.departamento?.let { LineaFuente(it) }
+        // lo que falta o esta viejo va primero ("ANA no envía mediciones de la estación de este río desde el ...")
+        m.estado.menciones.forEach { Parrafo(it) }
         val cuenca = Rios.cuenca(m.estado)
         // la medicion de ANA siempre, con su estacion si hay otras senales ("Estación Mashcón (ANA): tranquila", sin
         // el valor: ya lo dice el titulo); la senal "ana" ya la dicen la frase y la accion, y la de la cuenca va en su linea
         val yaDichas = setOf("ana", cuenca?.clave)
         if (c != null && t != null) {
-            if (m.estado.senales.isNotEmpty()) Text(Rios.medicion(c.estacion, t.etiqueta), style = MaterialTheme.typography.titleMedium)
-            Parrafo(t.frase)
+            if (alDia) {
+                if (m.estado.senales.isNotEmpty()) Text(Rios.medicion(c.estacion, t.etiqueta), style = MaterialTheme.typography.titleMedium)
+                Parrafo(t.frase)
+            } else if (c.valor != null) {
+                Parrafo("Su última medición: ${t.frase}")
+            }
             t.accion?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
-        } else if (m.estado.senales.isEmpty()) {
-            Parrafo("Hoy el río no tiene señales de crecida.")
         }
         if (cuenca != null) LineaCuenca(cuenca)
         m.estado.senales.filter { it.clave !in yaDichas }.forEach { s ->
             Text(s.titulo, style = MaterialTheme.typography.titleMedium)
             Parrafo(s.texto)
         }
-        m.estado.menciones.forEach { LineaFuente(it) }
-        if (c != null && t != null) { FilasAna(t, c.unidad); LineaFuente("Medido: ${Cauces.lecturaRio(c) ?: "sin fecha"}") }
+        if (c != null && t != null) { FilasAna(t, c.unidad); LineaCifras("Medido: ${Cauces.lecturaRio(c) ?: "sin fecha"}") }
         Parrafo("Las franjas junto al río marcan la zona que podría afectar si se desborda (capa \"Zonas que podrían inundarse\").")
-        m.estado.avisoHidro?.url?.takeIf { it.startsWith("https://") }?.let { url ->
+        // el aviso de crecida o, si no hay, el de sentido indeterminado (no colorea el cauce, pero se puede abrir)
+        val urlAviso = (m.estado.avisoHidro ?: m.estado.hidro?.aviso)?.url?.takeIf { it.startsWith("https://") }
+        urlAviso?.let { url ->
             BotonHoja("Ver el aviso de SENAMHI") { Intents.abrirNavegador(contexto, url) }
         }
         cuenca?.url?.takeIf { it.startsWith("https://") }?.let { url ->
-            BotonHoja("Ver el aviso oficial de lluvias", secundario = m.estado.avisoHidro?.url != null) { Intents.abrirNavegador(contexto, url) }
+            BotonHoja("Ver el aviso oficial de lluvias", secundario = urlAviso != null) { Intents.abrirNavegador(contexto, url) }
         }
         LineaFuente("Fuente: ANA (nivel) y SENAMHI (avisos), leídos el ${Tiempo.horaCorta(obtenidoEn)}. Trazo del río: ${m.fuenteCauce}.")
     }
@@ -340,7 +417,9 @@ private fun HojaZona(z: ZonaDibujo, obtenidoEn: Long?) {
             else -> "Zona algo más alta - ${z.nombreRio}"
         }
         Titulo(titulo)
-        Pastilla(z.estadoZona.nivel.titulo, Paleta.zona(z.nivel))
+        // sin medicion de ANA al dia, "sin senales" no es calma
+        val sinMedicion = !z.estadoZona.medicionAlDia && z.estadoZona.nivel == NivelZona.SIN_SENALES
+        Pastilla(if (sinMedicion) "Sin medición reciente de ANA" else z.estadoZona.nivel.titulo, if (sinMedicion) Paleta.SIN_DATO else Paleta.zona(z.nivel))
         if (z.tipo == "estimada") {
             Text("Zona que podría inundarse si el río se desborda - estimación de SIFEC con el relieve (Copernicus), no es un mapa oficial.", style = MaterialTheme.typography.titleMedium)
             QUE_ES[z.subtipo]?.let { Parrafo(it) }
@@ -349,21 +428,26 @@ private fun HojaZona(z: ZonaDibujo, obtenidoEn: Long?) {
             z.texto?.let { Parrafo(it) }
         }
         val principal = z.estadoZona.senales.firstOrNull()
-        if (principal != null) Parrafo("${principal.titulo}. ${principal.texto}")
-        else Parrafo("Hoy el río no tiene señales de crecida: la zona sigue siendo una zona que podría inundarse.")
+        when {
+            principal != null -> Parrafo("${principal.titulo}. ${principal.texto}")
+            z.estadoZona.medicionAlDia -> Parrafo("Hoy el río no tiene señales de crecida: la zona sigue siendo una zona que podría inundarse.")
+            else -> Parrafo("Sin una medición reciente de ANA no se sabe cómo está hoy el río: la zona sigue siendo una zona que podría inundarse.")
+        }
+        // por que falta la medicion (o desde cuando), avisos que rigen manana y la web de SENAMHI caida
+        z.estadoZona.menciones.forEach { LineaFuente(it) }
         when (z.estadoZona.nivel) {
             NivelZona.EMERGENCIA -> Text(Cauces.ACCION_EMERGENCIA, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             NivelZona.ALERTA -> Text(Cauces.ACCION_ALERTA, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             else -> {}
         }
-        z.areaKm2?.let { LineaFuente("Superficie: ${Cauces.num(it)} km²") }
+        z.areaKm2?.let { LineaCifras("Superficie: ${Cauces.num(it)} km²") }
         z.estacion?.let { LineaFuente("Estación de ANA que manda: $it") }
         z.metodo?.let { LineaFuente("Método: $it") }
         z.nota?.let { LineaFuente(it) }
         z.fuente?.let { LineaFuente("Relieve: $it${z.licencia?.let { l -> " ($l)" } ?: ""}.") }
         z.atribucion?.let { LineaFuente(it) }
         LineaFuente("Señales de ANA y SENAMHI leídas el ${Tiempo.horaCorta(obtenidoEn)}. Ante una emergencia sigue las indicaciones de Defensa Civil (INDECI).")
-        z.estadoZona.avisoHidro?.url?.takeIf { it.startsWith("https://") }?.let { url ->
+        (z.estadoZona.avisoHidro ?: z.estadoZona.hidro?.aviso)?.url?.takeIf { it.startsWith("https://") }?.let { url ->
             BotonHoja("Ver el aviso de SENAMHI") { Intents.abrirNavegador(contexto, url) }
         }
     }
@@ -426,7 +510,7 @@ private fun HojaLocalidad(sel: Seleccion.Localidad, obtenidoEn: Long?) {
     val a = PronosticoMapa.aspecto(f)
     val hoy = Tiempo.hoyPeru()
     Hoja {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             GlifoTiempo(a.glifo, 40)
             Column {
                 Titulo(f.nombre ?: f.codigo)
@@ -623,7 +707,7 @@ fun HojaCapas(estado: EstadoMapa, acciones: AccionesCapas) {
         }
         HorizontalDivider(Modifier.padding(top = 4.dp))
         Text("Fuentes", style = MaterialTheme.typography.labelLarge)
-        (estado.fuentes + estado.avisosParciales).forEach { LineaFuente(it) }
+        estado.fuentes.forEach { LineaFuente(it) }
         LineaFuente(Lluvia.ATRIBUCION_SENAMHI)
         Spacer(Modifier.height(4.dp))
     }
@@ -641,11 +725,11 @@ private fun FilaCapa(capa: Capa, estado: EstadoMapa, acciones: AccionesCapas, vi
         Row(
             Modifier.fillMaxWidth()
                 .toggleable(value = prendida, role = Role.Switch, onValueChange = { Haptica.toque(vista); acciones.alternar(capa) })
-                .padding(vertical = 6.dp),
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // el texto cede ancho y la insignia no se parte letra por letra
                     Text(capa.etiqueta, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
                     capa.insignia?.let { Insignia(it) }
@@ -671,14 +755,17 @@ private fun FilaCapa(capa: Capa, estado: EstadoMapa, acciones: AccionesCapas, vi
     }
 }
 
-/** La nota bajo el interruptor: cambia con fundido (al mover Hoy / Manana / Pasado, el "Cuando" del nowcasting o al llegar el dato). */
+/**
+ * La nota bajo el interruptor: cambia con fundido (al mover Hoy / Manana / Pasado, el "Cuando" del nowcasting o al llegar
+ * el dato); el alto cambia de una vez (es un dato: no se estira).
+ */
 @Composable
 private fun NotaCapa(texto: String?) {
     AnimatedContent(
         targetState = texto,
         transitionSpec = {
             (fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(150, easing = FastOutSlowInEasing)))
-                .using(SizeTransform(clip = false) { _, _ -> tween(200, easing = FastOutSlowInEasing) })
+                .using(SizeTransform(clip = false) { _, _ -> snap() })
         },
         label = "notaCapa",
     ) { t ->
@@ -687,26 +774,27 @@ private fun NotaCapa(texto: String?) {
     }
 }
 
-/** Insignia "Oficial" (verde) o "Experimental" (violeta), con tintas para el tema claro y el oscuro. */
+/**
+ * Insignia "Oficial" (azul de la marca) o "Experimental" (violeta), con tintas para el tema claro y el oscuro. El
+ * verde que llevaba "Oficial" es el del nivel normal del semaforo, y en la app esos colores solo dicen nivel de peligro.
+ */
 @Composable
 private fun Insignia(texto: String) {
     val oficial = texto == "Oficial"
     val oscuro = temaOscuro()
     val fondo = when {
-        oficial && oscuro -> Color(0xFF14532D)
-        oficial -> Color(0xFFDCFCE7)
+        oficial -> MaterialTheme.colorScheme.primaryContainer
         oscuro -> Color(0xFF4C1D95)
         else -> Color(0xFFEDE9FE)
     }
     val tinta = when {
-        oficial && oscuro -> Color(0xFFBBF7D0)
-        oficial -> Color(0xFF166534)
+        oficial -> MaterialTheme.colorScheme.onPrimaryContainer
         oscuro -> Color(0xFFDDD6FE)
         else -> Color(0xFF6D28D9)
     }
     Text(
         texto, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, color = tinta,
-        modifier = Modifier.background(fondo, RoundedCornerShape(999.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+        modifier = Modifier.background(fondo, RoundedCornerShape(999.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
 
@@ -715,7 +803,7 @@ private fun Insignia(texto: String) {
 private fun Opciones(etiqueta: String, valores: List<Pair<String, String>>, elegido: String, elegir: (String) -> Unit) {
     val vista = LocalView.current
     Text(etiqueta, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 4.dp))
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((valor, texto) in valores) {
             val sel = valor == elegido
             FilterChip(
@@ -775,7 +863,7 @@ private fun MuestraGlifo(glifo: String, texto: String, punteado: Boolean = false
 
 @Composable
 private fun Leyenda(capa: Capa, estado: EstadoMapa) {
-    Column(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
+    Column(Modifier.padding(start = 4.dp, bottom = 8.dp)) {
         when (capa) {
             Capa.AVISOS -> {
                 Muestra(Paleta.aviso(2), "Amarillo (nivel 2 de 4)", zona = true)
@@ -819,14 +907,14 @@ private fun Leyenda(capa: Capa, estado: EstadoMapa) {
                 Muestra(Paleta.cauce(EstadoCauce.ATENTO), "Ámbar: cerca del nivel de alerta (criterio SIFEC)", linea = true)
                 Muestra(Paleta.cauce(EstadoCauce.ALERTA), "Naranja: pasó el nivel de alerta (ANA) o aviso hidrológico naranja", linea = true)
                 Muestra(Paleta.cauce(EstadoCauce.EMERGENCIA), "Rojo: pasó el nivel de emergencia o aviso hidrológico rojo", linea = true)
-                Muestra(Paleta.cauce(EstadoCauce.SD), "Gris: sin nivel de alerta publicado; en vista país, los ríos sin alerta", linea = true)
-                Muestra(Paleta.rio(EstadoCauce.NORMAL), "Disco: estación de caudal de ANA, con el color de su estado")
+                Muestra(Paleta.cauce(EstadoCauce.SD), "Gris: sin nivel de alerta publicado o sin medición de ANA de las últimas 24 horas; en vista país, los ríos sin alerta", linea = true)
+                Muestra(Paleta.rio(EstadoCauce.NORMAL), "Disco: estación de caudal de ANA, con el color de su estado (gris si no tiene medición reciente)")
                 Muestra(Paleta.zona(NivelZona.ATENTOS), "Halo que late: aviso de lluvia o lluvia medida sobre su cuenca, el río puede subir (naranja o rojo si el río pasó un nivel de alerta); el color del cauce sigue siendo el estado de ANA", latido = true)
                 LineaFuente("Nombres de los ríos desde zoom ${Cauces.ROTULOS_DESDE}; trazo fino desde zoom ${Cauces.DETALLE_DESDE}.")
             }
             Capa.ZONAS -> {
                 Muestra(Paleta.zonaOscuro(NivelZona.SIN_SENALES), "Rayada con borde oscuro: terreno bajo junto al río (menos de ~2 m); lisa tenue: algo más alto (~3 m)")
-                Muestra(Paleta.zona(NivelZona.SIN_SENALES), "Azul: hoy sin señales de crecida")
+                Muestra(Paleta.zona(NivelZona.SIN_SENALES), "Azul: sin señales de crecida conocidas (toca la zona: dice si ANA no envía mediciones)")
                 Muestra(Paleta.zona(NivelZona.ATENTOS), "Ámbar: señales de crecida o lluvia fuerte en su cuenca")
                 Muestra(Paleta.zona(NivelZona.ALERTA), "Naranja: el río pasó su nivel de alerta o hay aviso hidrológico naranja")
                 Muestra(Paleta.zona(NivelZona.EMERGENCIA), "Rojo: pasó su nivel de emergencia o aviso hidrológico rojo")

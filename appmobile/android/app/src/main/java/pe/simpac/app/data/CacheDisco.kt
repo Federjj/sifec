@@ -5,8 +5,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 
-/** Lo que devolvio una consulta: el dato, cuando se obtuvo y si salio de la cache (sin conexion). */
-data class Resultado<T>(val dato: T, val obtenidoEn: Long, val deCache: Boolean)
+/**
+ * Lo que devolvio una consulta: el dato, cuando se obtuvo y si salio de la copia en disco porque la red fallo.
+ * `motivoCopia`: por que se uso la copia (el Motivo del ErrorConsulta que la provoco; SERVIDOR = un 5xx, la pantalla
+ * puede decir "SIFEC no responde" en vez de "Sin conexión"). null si no es una copia o si es la del arranque.
+ */
+data class Resultado<T>(val dato: T, val obtenidoEn: Long, val deCache: Boolean, val motivoCopia: ErrorConsulta.Motivo? = null)
 
 /**
  * Cache en disco de la ultima respuesta de cada consulta (un archivo por clave en

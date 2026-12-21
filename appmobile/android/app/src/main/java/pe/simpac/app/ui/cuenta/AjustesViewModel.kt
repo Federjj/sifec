@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import pe.simpac.app.SifecApp
 import pe.simpac.app.data.AjustesApp
 import pe.simpac.app.push.PushSifec
+import pe.simpac.app.push.ResultadoPush
 
 class AjustesViewModel(app: Application) : AndroidViewModel(app) {
     private val contenedor = (app as SifecApp).contenedor
@@ -24,50 +25,51 @@ class AjustesViewModel(app: Application) : AndroidViewModel(app) {
 
     val pushDisponible: Boolean get() = PushSifec.disponible(getApplication())
 
+    /** Hay un "prender las notificaciones" esperando a FCM: el interruptor va deshabilitado y dice "Activando…". */
+    val pushActivando: StateFlow<Boolean> = contenedor.push.activando
+
+    /** El ultimo resultado de FCM: si fue un Fallo, Cuenta lo dice (SIFEC lo reintenta solo). */
+    val pushEstado: StateFlow<ResultadoPush?> = contenedor.push.estado
+
     fun guardarDepartamento(nombre: String) {
         viewModelScope.launch {
-            ajustes.guardarDepartamento(nombre)
-            ajustes.guardarUsarGps(false)
+            // departamento y "Usar mi ubicacion" apagado en una sola escritura: Inicio, "A donde acudir", Comunidad y
+            // el Mapa siguen Ajustes y recargan una vez con la zona nueva; Alertas re-filtra "Mi zona"
+            ajustes.guardarZona(nombre)
             val c = ajustes.actual()
-            if (c.notificaciones && pushDisponible) {
-                try {
-                    activarPush(nombre)
-                    _mensaje.value = "Zona guardada: $nombre. Los avisos ahora son de este departamento."
-                } catch (e: Exception) {
-                    _mensaje.value = "Zona guardada: $nombre, pero no se pudo cambiar la suscripción (${e.message ?: "sin respuesta de Firebase"})."
-                }
-            } else {
-                _mensaje.value = "Zona guardada: $nombre."
-            }
+            // la suscripcion la cambia SuscripcionPush en el alcance de la app (SifecApp la revisa al cambiar la zona; aqui
+            // se espera su resultado, y salir de Cuenta no la corta)
+            val r = if (c.notificaciones && pushDisponible) contenedor.sincronizarPush().await() else null
+            _mensaje.value = MensajesAjustes.zonaGuardada(nombre, r)
         }
     }
 
+    /**
+     * El cambio corre en el alcance de la app (Contenedor.cambiarNotificaciones): si la pantalla se va (o Android
+     * destruye el ViewModel) mientras FCM contesta, lo que se guarda despues (el interruptor, el token) se guarda igual.
+     * Aqui solo se espera el resultado para el mensaje.
+     */
     fun cambiarNotificaciones(activar: Boolean) {
         viewModelScope.launch {
-            if (!pushDisponible) { _mensaje.value = "Notificaciones no configuradas en esta instalación."; return@launch }
-            val c = ajustes.actual()
-            try {
-                if (activar) {
-                    activarPush(c.departamento)
-                    ajustes.guardarNotificaciones(true)
-                    _mensaje.value = "Recibirás avisos de alerta o emergencia de ${c.departamento} y del país."
-                } else {
-                    PushSifec.desactivar(c.temaZonaSuscrito)
-                    ajustes.guardarTemaZona(null)
-                    ajustes.guardarNotificaciones(false)
-                    _mensaje.value = "Notificaciones apagadas."
-                }
-            } catch (e: Exception) {
-                _mensaje.value = "No se pudo cambiar la suscripción (${e.message ?: "sin respuesta de Firebase"})."
-            }
+            if (!pushDisponible) { _mensaje.value = MensajesAjustes.SIN_FIREBASE; return@launch }
+            val r = contenedor.cambiarNotificaciones(activar).await()
+            _mensaje.value = MensajesAjustes.notificaciones(activar, r, ajustes.actual())
         }
     }
 
-    private suspend fun activarPush(departamento: String) {
-        val c = ajustes.actual()
-        val tema = PushSifec.activar(departamento, c.temaZonaSuscrito)
-        ajustes.guardarTemaZona(tema)
-        PushSifec.token()?.let { contenedor.almacenSeguro.tokenFcm = it }
+    /**
+     * "Avisos de todo el país" (tema "pais", opcional y apagado por defecto), en el alcance de la app
+     * (Contenedor.cambiarAvisosPais): se guarda y se espera a que SuscripcionPush deje FCM como dice Ajustes (SifecApp
+     * tambien la revisa al cambiar el ajuste; el Mutex las pone en fila y la segunda devuelve el resultado de la
+     * primera). Prender queda guardado solo si FCM lo acepto o lo dejo en su cola: si lo rechazo, el interruptor vuelve
+     * a apagado (no dice "si" sin el tema). Apagar se guarda siempre: FCM deja el tema cuando pueda.
+     */
+    fun cambiarAvisosPais(activar: Boolean) {
+        viewModelScope.launch {
+            if (!pushDisponible) { _mensaje.value = MensajesAjustes.SIN_FIREBASE; return@launch }
+            val r = contenedor.cambiarAvisosPais(activar).await()
+            _mensaje.value = MensajesAjustes.avisosPais(activar, r)
+        }
     }
 
     fun limpiarMensaje() { _mensaje.value = null }

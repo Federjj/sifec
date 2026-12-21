@@ -2,6 +2,7 @@ package pe.simpac.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -54,7 +55,8 @@ class InicioScreenTest {
     fun muestra_semaforo_titular_y_chips() {
         montar(estadoFalso)
         regla.onNodeWithTag("semaforo").assertIsDisplayed()
-        regla.onNodeWithText("ALERTA").assertIsDisplayed()
+        // el disco dice el nivel en tipo oracion (Nivel.etiqueta); TalkBack lo lee una sola vez, con su descripcion
+        regla.onNodeWithContentDescription("Nivel de la zona: Alerta").assertIsDisplayed()
         regla.onNodeWithText("Cajamarca").assertIsDisplayed()
         regla.onNodeWithTag("titular").assertIsDisplayed()
         regla.onNodeWithText("ALERTA en Cajamarca: aviso naranja de SENAMHI por lluvias.").assertIsDisplayed()
@@ -67,13 +69,13 @@ class InicioScreenTest {
     @Test
     fun sin_titular_no_dice_normal() {
         montar(estadoFalso.copy(titular = null, nivel = Nivel.SIN_DATO, alertasZona = emptyList()))
-        regla.onNodeWithText("SIN DATOS").assertIsDisplayed()
+        regla.onNodeWithContentDescription("Nivel de la zona: Sin datos").assertIsDisplayed()
         regla.onNodeWithText("Sin alertas oficiales vigentes").assertIsDisplayed()
     }
 
     @Test
     fun error_muestra_reintentar() {
-        montar(EstadoInicio(cargando = false, error = "No se pudo leer SIFEC (sin respuesta)."))
+        montar(EstadoInicio(cargando = false, error = "No se pudieron leer las alertas ni el resumen de Cajamarca. Revisa tu conexión e inténtalo de nuevo."))
         regla.onNodeWithText("Reintentar").assertIsDisplayed()
     }
 

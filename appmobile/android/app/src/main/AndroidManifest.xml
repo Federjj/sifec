@@ -4,6 +4,8 @@
 
     <!-- Datos de Supabase y de la API, y los tiles del mapa (Stadia Maps u OpenStreetMap) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Saber si el telefono tiene internet comprobado: Inicio distingue "Sin conexión" de "SIFEC no responde" (ui/inicio/RedTelefono.kt) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Ubicacion solo en primer plano: la zona, la distancia a los puntos y el pronostico mas cercano -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

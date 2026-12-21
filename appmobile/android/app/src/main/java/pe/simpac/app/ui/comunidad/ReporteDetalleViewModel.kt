@@ -3,6 +3,7 @@ package pe.simpac.app.ui.comunidad
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,19 +11,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import pe.simpac.app.SifecApp
 import pe.simpac.app.data.ComentarioReporte
+import pe.simpac.app.data.ErrorConsulta
 import pe.simpac.app.dominio.Comunidad
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.ReporteOrdenado
 import pe.simpac.app.ubicacion.Posicion
 import pe.simpac.app.ubicacion.Ubicacion
+import pe.simpac.app.ui.componentes.Errores
 
 data class EstadoDetalle(
     val cargando: Boolean = true,
-    val error: String? = null,                 // fallo sin reporte que mostrar: la pantalla muestra el error con "Reintentar"
-    val errorRecarga: String? = null,          // fallo una recarga con el reporte ya en pantalla: se avisa abajo y se consume
+    val error: String? = null,                 // fallo sin reporte que mostrar: la frase (Errores.frase) que la pantalla muestra con "Reintentar"
+    val errorRecarga: String? = null,          // fallo una recarga con el reporte ya en pantalla: la frase del aviso de abajo; se consume
     val cargado: Boolean = false,              // el reporte ya respondio alguna vez: volver a cargar no tapa nada con el esqueleto
     val reporte: ReporteOrdenado? = null,      // null tras cargar = vencio o no existe
     val comentarios: List<ComentarioReporte> = emptyList(),
+    val errorComentarios: String? = null,      // no se pudieron leer los comentarios: nunca se muestra "Todavía no hay comentarios"
     val miVoto: Int? = null,
     val texto: String = "",
     val enviando: Boolean = false,
@@ -65,19 +69,35 @@ class ReporteDetalleViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 coroutineScope {
                     val tReporte = async { repo.reporte(reportId).dato }
-                    val tComentarios = async { runCatching { repo.comentarios(reportId).dato }.getOrDefault(emptyList()) }
+                    // los comentarios pueden fallar solos: el reporte se muestra igual y la lista dice que no se pudo leer
+                    val tComentarios = async<Result<List<ComentarioReporte>>> {
+                        try {
+                            Result.success(repo.comentarios(reportId).dato)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
                     val r = tReporte.await()
                     val voto = if (r != null && sesion.conSesion) runCatching { repo.misVotos(listOf(reportId))[reportId] }.getOrNull() else null
+                    val comentarios = tComentarios.await()
                     _estado.value = _estado.value.copy(
                         cargando = false, cargado = true,
                         reporte = r?.takeIf { Comunidad.vigente(it) }?.let { Comunidad.ordenar(listOf(it), c.lat, c.lon).first() },
-                        comentarios = tComentarios.await(), miVoto = voto,
+                        comentarios = comentarios.getOrNull() ?: _estado.value.comentarios,
+                        errorComentarios = comentarios.exceptionOrNull()?.let { Errores.frase(it, "No se pudieron leer los comentarios") },
+                        miVoto = voto,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val motivo = e.message ?: "sin respuesta"
-                _estado.value = if (_estado.value.cargado) _estado.value.copy(cargando = false, errorRecarga = motivo)
-                else _estado.value.copy(cargando = false, error = motivo)
+                _estado.value = if (_estado.value.cargado) {
+                    _estado.value.copy(cargando = false, errorRecarga = Errores.conLoUltimo(Errores.frase(e, "No se pudo actualizar el reporte")))
+                } else {
+                    _estado.value.copy(cargando = false, error = Errores.frase(e, "No se pudo cargar el reporte"))
+                }
             }
         }
     }
@@ -97,8 +117,11 @@ class ReporteDetalleViewModel(app: Application) : AndroidViewModel(app) {
                     votando = false, miVoto = valor,
                     reporte = if (nuevo != null && c != null) Comunidad.ordenar(listOf(nuevo), c.lat, c.lon).first() else _estado.value.reporte,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _estado.value = _estado.value.copy(votando = false, aviso = e.message ?: "No se pudo votar.", pideCuenta = false)
+                ErrorConsulta.registrar("votar", e)
+                _estado.value = _estado.value.copy(votando = false, aviso = Errores.frase(e, "No se pudo votar"), pideCuenta = false)
             }
         }
     }
@@ -118,8 +141,11 @@ class ReporteDetalleViewModel(app: Application) : AndroidViewModel(app) {
                     comentarios = _estado.value.comentarios + c,
                     comentado = _estado.value.comentado + 1,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _estado.value = _estado.value.copy(enviando = false, aviso = e.message ?: "No se pudo comentar.", pideCuenta = false)
+                ErrorConsulta.registrar("comentar", e)
+                _estado.value = _estado.value.copy(enviando = false, aviso = Errores.frase(e, "No se pudo publicar el comentario"), pideCuenta = false)
             }
         }
     }

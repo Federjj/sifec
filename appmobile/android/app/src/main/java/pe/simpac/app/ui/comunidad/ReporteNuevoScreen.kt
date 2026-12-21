@@ -38,7 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -81,7 +80,6 @@ import pe.simpac.app.data.EstadoSesion
 import pe.simpac.app.dominio.Comunidad
 import pe.simpac.app.dominio.TipoReporte
 import pe.simpac.app.ubicacion.Ubicacion
-import pe.simpac.app.ui.componentes.AparecerEscalonado
 import pe.simpac.app.ui.componentes.Cargando
 import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LineaFuente
@@ -89,7 +87,6 @@ import pe.simpac.app.ui.componentes.LocalAvisador
 import pe.simpac.app.ui.componentes.PieReferencial
 import pe.simpac.app.ui.componentes.Transiciones
 import pe.simpac.app.ui.componentes.bordeTarjeta
-import pe.simpac.app.ui.componentes.temaOscuro
 import java.util.Locale
 
 /**
@@ -146,46 +143,38 @@ fun ReporteNuevoScreen(volver: () -> Unit, abrirReporte: (String) -> Unit, irCue
             }
             when (sesion) {
                 is EstadoSesion.Cargando -> Cargando("Revisando tu sesión...")
-                is EstadoSesion.SinSesion -> AparecerEscalonado(0) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        EntraPara("reportar", irCuenta)
-                        Text(
-                            "Los reportes se hacen desde donde estás (ubicación GPS), con el tipo de incidente, una descripción corta y una foto si quieres. Duran ${Comunidad.HORAS_VIGENCIA} horas y la comunidad los vota.",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                is EstadoSesion.SinSesion -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    EntraPara("reportar", irCuenta)
+                    Text(
+                        "Los reportes se hacen desde donde estás (ubicación GPS), con el tipo de incidente, una descripción corta y una foto si quieres. Duran ${Comunidad.HORAS_VIGENCIA} horas y la comunidad los vota.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 is EstadoSesion.ConSesion -> {
-                    AparecerEscalonado(0) {
-                        BloqueUbicacion(estado, vm, enviando) {
-                            pedirUbicacion.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-                        }
+                    BloqueUbicacion(estado, vm, enviando) {
+                        pedirUbicacion.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
                     }
-                    AparecerEscalonado(1) { BloqueTipo(estado, vm, enviando) }
-                    AparecerEscalonado(2) {
-                        OutlinedTextField(
-                            value = estado.descripcion,
-                            onValueChange = { vm.cambiarDescripcion(it) },
-                            label = { Text("Cuéntalo en pocas palabras (opcional)") },
-                            placeholder = { Text("Ej.: la pista está anegada frente al mercado, pasan solo camionetas.") },
-                            minLines = 3,
-                            enabled = !enviando,
-                            isError = estado.errores["descripcion"] != null,
-                            supportingText = {
-                                val error = estado.errores["descripcion"]
-                                if (error != null) Text(error) else ContadorLetras(estado.descripcion.trim().length, Comunidad.MAX_DESCRIPCION)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    AparecerEscalonado(3) {
-                        BloqueFoto(
-                            estado, vm, enviando,
-                            onTomar = { pedirCamara.launch(Manifest.permission.CAMERA) },
-                            onElegir = { elegirFoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        )
-                    }
-                    AparecerEscalonado(4) { BloqueEnviar(estado, vm, enviando, volver) }
+                    BloqueTipo(estado, vm, enviando)
+                    OutlinedTextField(
+                        value = estado.descripcion,
+                        onValueChange = { vm.cambiarDescripcion(it) },
+                        label = { Text("Cuéntalo en pocas palabras (opcional)") },
+                        placeholder = { Text("Ej.: la pista está anegada frente al mercado, pasan solo camionetas.") },
+                        minLines = 3,
+                        enabled = !enviando,
+                        isError = estado.errores["descripcion"] != null,
+                        supportingText = {
+                            val error = estado.errores["descripcion"]
+                            if (error != null) Text(error) else ContadorLetras(estado.descripcion.trim().length, Comunidad.MAX_DESCRIPCION)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    BloqueFoto(
+                        estado, vm, enviando,
+                        onTomar = { pedirCamara.launch(Manifest.permission.CAMERA) },
+                        onElegir = { elegirFoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    )
+                    BloqueEnviar(estado, vm, enviando, volver)
                 }
             }
             PieReferencial()
@@ -196,8 +185,8 @@ fun ReporteNuevoScreen(volver: () -> Unit, abrirReporte: (String) -> Unit, irCue
 }
 
 /**
- * Estado del GPS: cada caso se cruza con fundido; "lista" lleva icono, tinta verde legible en ambos temas
- * y la precision ("Precision: unos 12 m"). Mientras se afina se ve una rueda con texto; si la posicion
+ * Estado del GPS: cada caso se cruza con fundido; "lista" lleva una marca neutra y la precision
+ * ("Precision: unos 12 m"), en el color de texto (el verde queda para el nivel "normal" del semaforo). Mientras se afina se ve una rueda con texto; si la posicion
  * puede mejorar (peor que 30 m) hay un boton "Mejorar precision". Cada causa de no tener posicion trae
  * su accion: dar el permiso, activar la ubicacion del telefono (ajustes del sistema) o volver a buscar.
  */
@@ -206,7 +195,6 @@ private fun BloqueUbicacion(estado: EstadoNuevo, vm: ReporteNuevoViewModel, envi
     val vista = LocalView.current
     val contexto = LocalContext.current
     val avisador = LocalAvisador.current
-    val verde = if (temaOscuro()) Color(0xFF86EFAC) else Color(0xFF166534)
     fun abrirAjustes(intencion: Intent) {
         try {
             contexto.startActivity(intencion)
@@ -227,12 +215,12 @@ private fun BloqueUbicacion(estado: EstadoNuevo, vm: ReporteNuevoViewModel, envi
             when (gps) {
                 EstadoGps.LISTA -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
-                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = verde, modifier = Modifier.padding(top = 2.dp).size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
                         val precision = estado.precisionM?.let { Ubicacion.textoMetros(it) } ?: "sin dato"
                         Text(
                             "Ubicación lista (${String.format(Locale.US, "%.4f, %.4f", estado.lat, estado.lon)}). Precisión: $precision. El reporte se marcará ahí.",
-                            style = MaterialTheme.typography.bodyMedium, color = verde,
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                     if (estado.afinando) {
@@ -361,8 +349,9 @@ private fun MarcaTipo(t: TipoReporte, elegido: Boolean) {
         label = "marcaTipo",
     ) { marcado ->
         if (marcado) {
-            Box(Modifier.size(24.dp).background(Color(t.color), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Check, contentDescription = "Elegido", tint = Color.White, modifier = Modifier.size(16.dp))
+            val fondo = Color(t.color)
+            Box(Modifier.size(24.dp).background(fondo, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Check, contentDescription = "Elegido", tint = tintaSobre(fondo), modifier = Modifier.size(16.dp))
             }
         } else {
             GlifoReporte(t.id, tamano = 24)
@@ -390,12 +379,12 @@ private fun BloqueFoto(estado: EstadoNuevo, vm: ReporteNuevoViewModel, enviando:
                     val peticion = remember(uri) { ImageRequest.Builder(contexto).data(uri).crossfade(Transiciones.APARECER_MS).build() }
                     AsyncImage(
                         model = peticion, contentDescription = "Vista previa de tu foto", contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp)),
+                        modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)),
                     )
                     Spacer(Modifier.width(12.dp))
                     OutlinedButton(onClick = { Haptica.toque(vista); vm.ponerFoto(null) }, enabled = !enviando) {
                         Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text("Quitar")
                     }
                 }

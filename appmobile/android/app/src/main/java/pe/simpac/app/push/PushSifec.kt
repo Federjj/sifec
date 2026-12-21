@@ -9,16 +9,16 @@ import androidx.core.content.ContextCompat
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.tasks.await
-import pe.simpac.app.dominio.Departamentos
+import pe.simpac.app.SifecApp
 
 /**
- * Suscripcion a los temas de FCM segun el contrato con el backend:
- *   "pais"          -> alertas y emergencias de todo el pais
- *   "zona_<slug>"   -> las del departamento (Departamentos.slugTema)
+ * Firebase Cloud Messaging en esta instalacion. Que temas tocan lo decide push/SuscripcionPush (TemasPush.plan):
+ *   "zona_<slug>"   -> las alertas y emergencias del departamento (Departamentos.slugTema)
+ *   "pais"          -> las de todo el pais, solo si la persona lo pidio (AjustesApp.avisosPais)
  * El backend solo envia niveles alerta y emergencia (nunca aviso ni lluvia medida) y un mensaje
  * "SIFEC: vuelve la calma en <Departamento>" cuando baja de alerta a normal/aviso.
  */
-object PushSifec {
+object PushSifec : OperacionesTemas {
     /** true si Firebase quedo configurado en esta instalacion (hubo google-services.json al compilar). */
     fun disponible(contexto: Context): Boolean = try {
         FirebaseApp.getApps(contexto).isNotEmpty()
@@ -26,34 +26,39 @@ object PushSifec {
         false
     }
 
-    /** true si Android dejara mostrar la notificacion (permiso POST_NOTIFICATIONS en Android 13+ y canal no apagado). */
+    /**
+     * true si Android dejara mostrar la notificacion: permiso POST_NOTIFICATIONS en Android 13+, notificaciones de la
+     * app prendidas y el canal de alertas (SifecApp.CANAL_ALERTAS, el que tambien usa FCM en segundo plano) no apagado.
+     * Quien apaga solo ese canal en los ajustes del telefono no recibe nada, y Cuenta tiene que decirselo.
+     */
     fun notificacionesPermitidas(contexto: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(contexto, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return false
-        return NotificationManagerCompat.from(contexto).areNotificationsEnabled()
+        val conPermiso = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(contexto, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val gestor = NotificationManagerCompat.from(contexto)
+        val importancia = try {
+            gestor.getNotificationChannelCompat(SifecApp.CANAL_ALERTAS)?.importance
+        } catch (_: RuntimeException) {
+            null
+        }
+        return permitidas(conPermiso, gestor.areNotificationsEnabled(), importancia)
     }
 
-    suspend fun suscribir(tema: String) {
-        FirebaseMessaging.getInstance().subscribeToTopic(tema).await()
-    }
+    /**
+     * La regla de notificacionesPermitidas sin Android (se prueba en la JVM). `importanciaCanal` null = el canal aun
+     * no existe (SifecApp lo crea al arrancar con importancia alta) o no se pudo leer: no se da por apagado.
+     */
+    internal fun permitidas(conPermiso: Boolean, appActivada: Boolean, importanciaCanal: Int?): Boolean =
+        conPermiso && appActivada && importanciaCanal != NotificationManagerCompat.IMPORTANCE_NONE
 
-    suspend fun desuscribir(tema: String) {
-        FirebaseMessaging.getInstance().unsubscribeFromTopic(tema).await()
-    }
-
-    /** Suscribe a "pais" y a la zona; si antes habia otra zona, la deja. Devuelve el tema de zona suscrito. */
-    suspend fun activar(departamento: String, temaAnterior: String?): String {
-        val tema = Departamentos.slugTema(departamento)
-        if (temaAnterior != null && temaAnterior != tema) desuscribir(temaAnterior)
-        suscribir(Departamentos.TEMA_PAIS)
-        suscribir(tema)
-        return tema
-    }
-
-    suspend fun desactivar(temaAnterior: String?) {
-        if (temaAnterior != null) desuscribir(temaAnterior)
-        desuscribir(Departamentos.TEMA_PAIS)
+    /**
+     * Encola todas las operaciones en orden (bajas y despues altas) antes de esperar: FCM las guarda en su cola en
+     * disco y las manda en ese orden, aunque la espera se corte por falta de red. Esperar cada una antes de encolar
+     * la siguiente dejaba las altas sin encolar cuando no habia conexion.
+     */
+    override suspend fun aplicar(desuscribir: List<String>, suscribir: List<String>) {
+        val fcm = FirebaseMessaging.getInstance()
+        val tareas = desuscribir.map { fcm.unsubscribeFromTopic(it) } + suscribir.map { fcm.subscribeToTopic(it) }
+        tareas.forEach { it.await() }
     }
 
     /** Token de registro del dispositivo (solo para diagnostico; se guarda cifrado). */

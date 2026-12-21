@@ -56,6 +56,20 @@ class GeoJsonTest {
     }
 
     @Test
+    fun un_poligono_sin_anillos_no_contiene_nada_y_no_lanza() {
+        val cuadrado = listOf(listOf(Coord(0.0, 0.0), Coord(0.0, 10.0), Coord(10.0, 10.0), Coord(10.0, 0.0), Coord(0.0, 0.0)))
+        val soloVacio = Geometria.Poligonos(listOf(emptyList()))
+        assertFalse(GeoJson.contiene(soloVacio, 5.0, 5.0))
+        assertNull(GeoJson.centroideMayor(soloVacio))
+        // el vacio no tapa al poligono real que viene despues
+        val mixto = Geometria.Poligonos(listOf(emptyList(), cuadrado))
+        assertTrue(GeoJson.contiene(mixto, 5.0, 5.0))
+        val c = GeoJson.centroideMayor(mixto)!!
+        assertEquals(5.0, c.lat, 1e-9)
+        assertEquals(5.0, c.lon, 1e-9)
+    }
+
+    @Test
     fun feature_y_featurecollection() {
         val f = GeoJson.parsear(json("""{"type":"Feature","properties":{"a":1},"geometry":{"type":"Point","coordinates":[1,2]}}"""))
         assertTrue(f is Geometria.Punto)

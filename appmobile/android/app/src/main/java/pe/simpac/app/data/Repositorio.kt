@@ -1,9 +1,13 @@
 package pe.simpac.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import pe.simpac.app.dominio.Caja
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Geo
+import pe.simpac.app.dominio.Rios
+import pe.simpac.app.dominio.Salud
+import pe.simpac.app.dominio.Senamhi
 
 /**
  * Todas las consultas de la app en un solo lugar. Cada una pide a la red y guarda la respuesta en
@@ -40,14 +44,22 @@ class Repositorio(
             val dato = convertir(cuerpo)   // si no se entiende, no se guarda
             cache.guardar(clave, cuerpo)
             return Resultado(dato, System.currentTimeMillis(), false)
+        } catch (e: CancellationException) {
+            // la pantalla ya no quiere el dato (Http.get se cancela con la corrutina): ni copia ni error
+            throw e
         } catch (e: Exception) {
+            val consulta = clave.substringBefore(':')   // sin coordenadas ni ids: solo el nombre de la consulta
+            ErrorConsulta.registrar(consulta, e)
             val copia = cache.leer(clave)
             if (copia != null) {
+                // el motivo viaja con la copia: un 5xx es "SIFEC no responde", no "Sin conexión" (una respuesta que no
+                // se entiende, sin ser ErrorConsulta, es RESPUESTA)
+                val motivo = (e as? ErrorConsulta)?.motivo ?: ErrorConsulta.Motivo.RESPUESTA
                 try {
-                    return Resultado(convertir(copia.first), copia.second, true)
+                    return Resultado(convertir(copia.first), copia.second, true, motivo)
                 } catch (_: Exception) { }
             }
-            throw if (e is ErrorConsulta) e else ErrorConsulta("No se pudo leer la respuesta (${e.javaClass.simpleName})", e)
+            throw if (e is ErrorConsulta) e else ErrorConsulta.respuestaIlegible(e, "$consulta: ${e.javaClass.simpleName}")
         }
     }
 
@@ -67,7 +79,7 @@ class Repositorio(
     suspend fun alertas(): Resultado<List<AlertaActual>> = consultar(
         "alertas",
         { supabase.get("alerta_actual", mapOf(
-            "select" to "tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,ts,lat,lon",
+            "select" to "tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,ts,lat,lon,hasta,cobertura,en_capital,desde",
             "order" to "ts.desc", "limit" to "1000")) },
         { lista<AlertaActual>(it) },
     )
@@ -79,7 +91,7 @@ class Repositorio(
             "select" to "codigo,nombre,departamento,lat,lon,fecha,emision,tmax,tmin,texto,tipo,posible,lluvia_segura,intensidad,momento,cielo,url",
             "lat" to "gte.${caja.sur}", "and" to "(lat.lte.${caja.norte},lon.gte.${caja.oeste},lon.lte.${caja.este})",
             "order" to "codigo,fecha", "limit" to "1000")) },
-        { lista<PronosticoVigente>(it) },
+        { lista<PronosticoVigente>(it).map(Senamhi::conUrlActual) },
     )
 
     /** Puntos de "A donde acudir" dentro de la caja (nunca la tabla entera: hay mas de 12 000). */
@@ -92,14 +104,26 @@ class Repositorio(
         { lista<PuntoAcudir>(it) },
     )
 
-    /** Rios con trazo del departamento (rio_cauce_mapa sin geometria). */
-    suspend fun riosDelDepartamento(departamento: String): Resultado<List<RioCauceResumen>> = consultar(
-        "rios:$departamento",
+    /**
+     * Los ~100 rios con trazo del pais sin geometria (rio_cauce_mapa: nombre, rio de ANA, departamentos que cruza
+     * y estaciones; ~15 KB; 10 min). El filtro por departamento se hace en la app (riosDelDepartamento).
+     */
+    suspend fun rioResumenes(): Resultado<List<RioCauceResumen>> = consultarConPlazo(
+        "rios_resumen", TTL_RIOS_MS,
         { supabase.get("rio_cauce_mapa", mapOf(
-            "select" to "rio_ana,nombre,departamento",
-            "departamento" to "ilike.*${Departamentos.sinTildes(departamento)}*", "order" to "nombre", "limit" to "200")) },
+            "select" to "rio_ana,rio,nombre,departamento,estaciones", "order" to "nombre", "limit" to "300")) },
         { lista<RioCauceResumen>(it) },
     )
+
+    /**
+     * Rios con trazo del departamento. Antes se pedia con departamento=ilike.*Huanuco*: en Postgres ilike
+     * distingue tildes (Huánuco, Junín, Áncash, Apurímac y San Martín no encontraban ningun rio) y busca por
+     * pedazos (Ica traia los de Huancavelica). Ahora se compara nombre por nombre en la app (Rios.delDepartamento).
+     */
+    suspend fun riosDelDepartamento(departamento: String): Resultado<List<RioCauceResumen>> {
+        val todos = rioResumenes()
+        return todos.copy(dato = Rios.delDepartamento(todos.dato, departamento))
+    }
 
     /** Senales de hoy de esos rios (rio_cauce_senal). */
     suspend fun senalesRios(riosAna: List<String>): Resultado<List<RioCauceSenal>> {
@@ -108,7 +132,7 @@ class Repositorio(
         return consultar(
             "senales:${riosAna.sorted().joinToString("|")}",
             { supabase.get("rio_cauce_senal", mapOf("select" to "rio_ana,lecturas,avisos_hidro", "rio_ana" to "in.($enLista)")) },
-            { lista<RioCauceSenal>(it) },
+            { lista<RioCauceSenal>(it).map(Senamhi::conUrlActual) },
         )
     }
 
@@ -139,6 +163,10 @@ class Repositorio(
             val cercana = estaciones.minByOrNull { Geo.distanciaKm(lat, lon, it.lat!!, it.lon!!) }
             val nombre = cercana?.departamento?.let { Departamentos.porNombre(it)?.nombre }
             if (nombre != null) return nombre
+        } catch (e: CancellationException) {
+            // la carga que pregunto fue reemplazada: no sigue con la capital mas cercana (el Mapa seguia con ese
+            // departamento y escribia su centro y su posicion viejos, los del GPS, antes de notar la cancelacion)
+            throw e
         } catch (_: Exception) { }
         return Departamentos.masCercano(lat, lon).nombre
     }
@@ -151,7 +179,7 @@ class Repositorio(
         { supabase.get("aviso_vigente", mapOf(
             "select" to "id,tipo,anio,numero,mapa,nivel,titulo,tema,descripcion,inicio,fin,en_curso,departamentos,url,icono,texto_dia,anclas,geojson",
             "order" to "nivel", "limit" to "300")) },
-        { lista<AvisoVigente>(it) },
+        { lista<AvisoVigente>(it).map(Senamhi::conUrlActual) },
     )
 
     /** Ultima lectura de cada estacion de rio de ANA (caudal_actual; 10 min). */
@@ -184,7 +212,7 @@ class Repositorio(
     suspend fun senalesRioVigilado(): Resultado<List<RioSenal>> = consultarConPlazo(
         "senales_rio_vigilado", TTL_AVISOS_MS,
         { supabase.get("rio_senal", mapOf("select" to "rio,avisos_lluvia,lluvia_cuenca,avisos_hidro", "limit" to "20")) },
-        { lista<RioSenal>(it) },
+        { lista<RioSenal>(it).map(Senamhi::conUrlActual) },
     )
 
     /** Los ~100 rios del pais con el trazo de ~50 m (rio_cauce_mapa.cauce_lejos, ~750 KB; 10 min). */
@@ -207,7 +235,7 @@ class Repositorio(
     suspend fun senalesCauces(): Resultado<List<RioCauceSenal>> = consultarConPlazo(
         "senales_cauces", TTL_AVISOS_MS,
         { supabase.get("rio_cauce_senal", mapOf("select" to "rio_ana,lecturas,avisos_hidro", "limit" to "300")) },
-        { lista<RioCauceSenal>(it) },
+        { lista<RioCauceSenal>(it).map(Senamhi::conUrlActual) },
     )
 
     /** Zonas estimadas con el relieve de los rios pedidos (rio_cauce_zona_mapa), nunca el pais entero (10 min). */
@@ -253,7 +281,7 @@ class Repositorio(
      * Contenedor (SifecApp) al arrancar; null si la app no tiene Supabase configurado.
      */
     var comunidad: ComunidadSupabase? = null
-    private fun comunidadOFalla(): ComunidadSupabase = comunidad ?: throw ErrorConsulta("Falta la dirección o la llave pública de Supabase")
+    private fun comunidadOFalla(): ComunidadSupabase = comunidad ?: throw ErrorConsulta.sinConfigurar("falta la dirección o la llave pública de Supabase")
 
     /**
      * Reportes vigentes dentro de la caja (la RLS solo entrega los que no vencieron; sin la columna
@@ -310,7 +338,7 @@ class Repositorio(
         { supabase.get("pronostico_vigente", mapOf(
             "select" to "codigo,nombre,departamento,lat,lon,fecha,emision,tmax,tmin,texto,tipo,posible,por,lluvia_segura,granizo,intensidad,momento,cielo,url",
             "order" to "codigo,fecha", "limit" to "3000")) },
-        { lista<PronosticoLocalidad>(it) },
+        { lista<PronosticoLocalidad>(it).map(Senamhi::conUrlActual) },
     )
 
     /** Estado del nowcasting por horizonte (nowcast_estado). Siempre a la red: si falla, el error se muestra. */
@@ -370,41 +398,54 @@ class Repositorio(
     )
 
     /**
+     * Los latidos de las tareas que deciden lo que Inicio y el mapa pueden afirmar (Salud.SERVICIOS: avisos de SENAMHI,
+     * ingesta de ANA y avisos hidrologicos), en una sola consulta; 5 min. Lo lee Semaforo.zona: con el lector de avisos
+     * caido no se dice "no hay avisos" y la zona no queda en "Normal".
+     */
+    suspend fun latidos(servicios: List<String> = Salud.SERVICIOS): Resultado<List<Latido>> {
+        val nombres = servicios.sorted()
+        return consultarConPlazo(
+            "latidos:${nombres.joinToString("|")}", TTL_AVISOS_MS,
+            { supabase.get("latido", mapOf("select" to "servicio,ts,resumen", "servicio" to "in.(${nombres.joinToString(",")})", "limit" to "20")) },
+            { lista<Latido>(it) },
+        )
+    }
+
+    /**
      * Hora del dato mas reciente de la lluvia por satelite (NASA GIBS, IMERG 30 min), como la web: un
      * HEAD a "default" trae Layer-Time-Actual, pero a veces anuncia un paso que aun no publico (404):
      * se confirma con otro HEAD y, si falta, se retrocede de a 30 min hasta 6 veces. null si no hay
-     * hora confirmada (la capa usa "default"). Lanza ErrorConsulta si GIBS no responde.
+     * hora confirmada (la capa usa "default"). Lanza ErrorConsulta si GIBS no responde. Cada HEAD se
+     * puede cancelar (Http.pedir): una carga reemplazada no deja hilos esperando.
      */
-    suspend fun horaSatelite(): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    suspend fun horaSatelite(): String? {
         val base = pe.simpac.app.dominio.Lluvia.GIBS
         val matriz = pe.simpac.app.dominio.Lluvia.GIBS_MATRIZ
         val celda = "5/16/9"   // una celda (z/y/x) sobre el Peru
-        fun head(url: String): okhttp3.Response = Http.cliente.newCall(
-            okhttp3.Request.Builder().url(url).head().header("User-Agent", "SIFEC-Android").build(),
-        ).execute()
+        fun head(url: String): okhttp3.Request =
+            okhttp3.Request.Builder().url(url).head().header("User-Agent", "SIFEC-Android").build()
         val anunciada: Long = try {
-            head("$base/default/$matriz/$celda.png").use { r ->
-                if (!r.isSuccessful) throw ErrorConsulta("GIBS respondió ${r.code}")
-                pe.simpac.app.dominio.Tiempo.parsearMs(r.header("Layer-Time-Actual")) ?: return@withContext null
-            }
+            val (codigo, actual) = Http.pedir(head("$base/default/$matriz/$celda.png")) { it.code to it.header("Layer-Time-Actual") }
+            if (codigo !in 200..299) throw ErrorConsulta.porCodigo(codigo, "GIBS HEAD default -> $codigo")
+            pe.simpac.app.dominio.Tiempo.parsearMs(actual) ?: return null
         } catch (e: java.io.IOException) {
-            throw if (e is ErrorConsulta) e else ErrorConsulta("No se pudo conectar con gibs.earthdata.nasa.gov", e)
+            val error = if (e is ErrorConsulta) e else ErrorConsulta.sinConexion(e, "GIBS HEAD default")
+            ErrorConsulta.registrar("satelite", error)
+            throw error
         }
         for (i in 0 until 6) {
             val ms = anunciada - i * 30 * 60_000L
             val hora = java.time.Instant.ofEpochMilli(ms).toString().replace(".000Z", "Z")
-            val existe = try { head("$base/$hora/$matriz/$celda.png").use { it.isSuccessful } } catch (_: java.io.IOException) { false }
-            if (existe) return@withContext hora
+            val existe = try { Http.pedir(head("$base/$hora/$matriz/$celda.png")) { it.isSuccessful } } catch (_: java.io.IOException) { false }
+            if (existe) return hora
         }
-        null
+        return null
     }
 
-    /** GET de prueba de una imagen WMS de SENAMHI (una celda del pais): false si el servidor no responde. */
-    suspend fun pruebaWms(url: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        try {
-            Http.cliente.newCall(okhttp3.Request.Builder().url(url).get().header("User-Agent", "SIFEC-Android").build()).execute().use { r ->
-                r.isSuccessful && (r.header("Content-Type") ?: "").startsWith("image/")
-            }
-        } catch (_: java.io.IOException) { false }
-    }
+    /** GET de prueba de una imagen WMS de SENAMHI (una celda del pais): false si el servidor no responde. Cancelable. */
+    suspend fun pruebaWms(url: String): Boolean = try {
+        Http.pedir(okhttp3.Request.Builder().url(url).get().header("User-Agent", "SIFEC-Android").build()) { r ->
+            r.isSuccessful && (r.header("Content-Type") ?: "").startsWith("image/")
+        }
+    } catch (_: java.io.IOException) { false }
 }

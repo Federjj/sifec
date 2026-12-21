@@ -45,6 +45,11 @@ data class AlertaActual(
     val lat: Double? = null,
     val lon: Double? = null,
     val oficial: Boolean? = null,   // solo en el snapshot de la API
+    // migraciones 20261219000000_alertas_verdad y 20261219010000_alerta_desde (filas de un worker viejo: null)
+    val hasta: String? = null,      // hasta cuando vale (avisos: el fin oficial)
+    val cobertura: Double? = null,  // avisos: fraccion de las estaciones del departamento que cubre el area (0 a 1)
+    val en_capital: Boolean? = null,// el area o la estacion llega a la ciudad de referencia del departamento
+    val desde: String? = null,      // desde cuando vale (alerta_actual no muestra una fila antes)
 )
 
 /** pronostico_vigente: un dia del pronostico oficial de SENAMHI para una localidad. */
@@ -90,12 +95,17 @@ data class PuntoAcudir(
     val actualizado: String? = null,
 )
 
-/** Una fila de rio_cauce_mapa sin geometria: para saber que rios tiene un departamento. */
+/**
+ * Una fila de rio_cauce_mapa sin geometria: para saber que rios tiene un departamento (`departamento` trae la
+ * lista de los que cruza: "Huánuco, Loreto, San Martín"), el nombre del rio en ANA (`rio`) y sus estaciones.
+ */
 @Serializable
 data class RioCauceResumen(
     val rio_ana: String,
     val nombre: String? = null,
     val departamento: String? = null,
+    val rio: String? = null,
+    val estaciones: List<String> = emptyList(),
 )
 
 /** Una lectura de caudal_actual dentro de rio_cauce_senal.lecturas. */

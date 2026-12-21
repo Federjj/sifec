@@ -2,21 +2,20 @@ package pe.simpac.app.ui.inicio
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,7 +26,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,8 +43,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Create
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,28 +59,36 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import pe.simpac.app.dominio.Alertas
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Nivel
@@ -90,13 +98,9 @@ import pe.simpac.app.ui.EncuadreMapa
 import pe.simpac.app.ui.Intents
 import pe.simpac.app.ui.acudir.AcudirResumen
 import pe.simpac.app.ui.acudir.AcudirViewModel
-import pe.simpac.app.ui.componentes.AparecerEscalonado
+import pe.simpac.app.ui.componentes.Avisador
 import pe.simpac.app.ui.componentes.AvisoDato
 import pe.simpac.app.ui.componentes.BotonEnlace
-import pe.simpac.app.ui.componentes.ContenidoConEstado
-import pe.simpac.app.ui.componentes.EsqueletoBloque
-import pe.simpac.app.ui.componentes.EsqueletoCirculo
-import pe.simpac.app.ui.componentes.EsqueletoLinea
 import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LineaFuente
 import pe.simpac.app.ui.componentes.LocalAvisador
@@ -108,36 +112,49 @@ import pe.simpac.app.ui.componentes.bordeTarjeta
 import pe.simpac.app.ui.componentes.presionable
 import pe.simpac.app.ui.componentes.temaOscuro
 import pe.simpac.app.ubicacion.Ubicacion
+import kotlin.math.roundToInt
+
+private val PERMISOS_UBICACION = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
 
 /**
  * Pantalla Inicio con su ViewModel (la parte sin estado es InicioContenido, que prueba el androidTest).
- * "Tirar para actualizar" y "Reintentar" recargan tambien la seccion "A donde acudir" (mismo dueno de
- * ViewModel: la entrada de navegacion de la pestana), y una recarga fallida con datos en pantalla se
- * avisa abajo con el snackbar global en vez de tapar la pantalla.
+ * "Tirar para actualizar" y "Reintentar" recargan tambien "A donde acudir" (mismo dueno de ViewModel: la entrada de
+ * navegacion de la pestana), y una recarga fallida con datos en pantalla se avisa abajo con el snackbar global.
  */
 @Composable
 fun InicioScreen(irAlertas: () -> Unit, irReportar: () -> Unit, irMapa: (EncuadreMapa) -> Unit = {}, vm: InicioViewModel = viewModel()) {
     val estado by vm.estado.collectAsStateWithLifecycle()
     val vmAcudir: AcudirViewModel = viewModel()
     val avisador = LocalAvisador.current
+    val contexto = LocalContext.current
     val pedirPermiso = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         vm.gpsDecidido(r[Manifest.permission.ACCESS_FINE_LOCATION] == true || r[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
     }
     fun recargar() { vm.cargar(); vmAcudir.cargar() }
+    // "Usar mi ubicacion" sigue elegido pero el permiso se fue (se quito o era "solo esta vez"): se vuelve a pedir sin
+    // cambiar la decision guardada; si no se da, los ajustes de la app
+    val pedirDeNuevo = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        if (r.values.any { it }) recargar()
+        else avisador.avisar("SIFEC sigue sin permiso de ubicación", accion = "Ajustes") { abrirAjustesApp(contexto, avisador) }
+    }
     LaunchedEffect(estado.error, estado.tieneDatos) {
         val e = estado.error
         if (e != null && estado.tieneDatos) avisador.avisar(e, accion = "Reintentar") { recargar() }
     }
-    // al volver de los ajustes del telefono con la ubicacion ya prendida se recarga sola (la zona pasa a ser la del GPS)
-    val contexto = LocalContext.current
-    LifecycleResumeEffect(estado.ubicacionApagada) {
-        if (estado.ubicacionApagada && Ubicacion.ubicacionActiva(contexto)) recargar()
+    // al volver de los ajustes del telefono con la ubicacion prendida o el permiso dado, se recarga sola (la zona pasa a ser la del GPS)
+    LifecycleResumeEffect(estado.gps) {
+        val volvio = when (estado.gps) {
+            EstadoGps.UBICACION_APAGADA -> Ubicacion.ubicacionActiva(contexto)
+            EstadoGps.SIN_PERMISO -> Ubicacion.tienePermiso(contexto)
+            else -> false
+        }
+        if (volvio) recargar()
         onPauseOrDispose {}
     }
     InicioContenido(
         estado = estado,
         onReintentar = { recargar() },
-        onUsarGps = { pedirPermiso.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) },
+        onUsarGps = { pedirPermiso.launch(PERMISOS_UBICACION) },
         onSinGps = { vm.gpsDecidido(false) },
         onElegirDepartamento = { vm.elegirDepartamento(it) },
         irAlertas = irAlertas,
@@ -147,16 +164,32 @@ fun InicioScreen(irAlertas: () -> Unit, irReportar: () -> Unit, irMapa: (Encuadr
             val rio = estado.rioDestacado ?: estado.rios.firstOrNull()
             irMapa(EncuadreMapa(rio?.rioAna, estado.centroLat, estado.centroLon))
         },
+        onAccionGps = { gps ->
+            when (gps) {
+                EstadoGps.SIN_PERMISO -> pedirDeNuevo.launch(PERMISOS_UBICACION)
+                EstadoGps.UBICACION_APAGADA -> abrir(contexto, avisador, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "No se pudieron abrir los ajustes de ubicación del teléfono")
+                EstadoGps.SIN_SENAL -> recargar()
+                else -> {}
+            }
+        },
     )
 }
 
+private fun abrirAjustesApp(contexto: Context, avisador: Avisador) =
+    abrir(contexto, avisador, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", contexto.packageName, null)), "No se pudieron abrir los ajustes de la app")
+
+private fun abrir(contexto: Context, avisador: Avisador, intent: Intent, siFalla: String) {
+    try {
+        contexto.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        avisador.avisar(siFalla)
+    }
+}
+
 /**
- * Inicio sin estado propio. Mientras se leen los ajustes no se dibuja nada (asi la primera apertura no
- * muestra el esqueleto de los datos para despues cruzar a "Tu ubicacion"); despues, o la explicacion
- * del GPS o el esqueleto con la silueta de la pantalla hasta que llega el primer dato. Con datos,
- * recargar es "tirar para actualizar" (onReintentar) sin volver al esqueleto. Las secciones aparecen
- * escalonadas solo la primera vez; el semaforo, el titular y los chips cruzan con un fundido cuando
- * cambia la zona o el nivel.
+ * Inicio sin estado propio. Mientras se leen los ajustes no se dibuja nada; despues, la explicacion del GPS o la
+ * pantalla, que nunca se tapa entera: sin datos todavia, solo la tarjeta de la zona va en esqueleto (o con el error y
+ * "Reintentar"), y los botones de llamada, "A dónde acudir" y Comunidad estan desde el primer momento.
  */
 @Composable
 fun InicioContenido(
@@ -169,6 +202,7 @@ fun InicioContenido(
     irReportar: () -> Unit = {},
     seccionAcudir: @Composable () -> Unit = {},   // "A donde acudir" con su propio ViewModel (ui/acudir)
     verRioEnMapa: () -> Unit = {},
+    onAccionGps: (EstadoGps) -> Unit = {},
 ) {
     val vista = when {
         estado.leyendoAjustes -> VistaInicio.LEYENDO
@@ -182,18 +216,22 @@ fun InicioContenido(
         label = "inicio",
     ) { v ->
         when (v) {
-            // todavia no se sabe si toca explicar el GPS: solo el fondo, lo que dure leer los ajustes; lo que siga entra con fundido
+            // todavia no se sabe si toca explicar el GPS: solo el fondo, lo que dure leer los ajustes
             VistaInicio.LEYENDO -> Box(Modifier.fillMaxSize())
             VistaInicio.EXPLICAR_GPS -> ExplicacionGps(onUsarGps, onSinGps)
-            VistaInicio.CONTENIDO -> ContenidoInicio(estado, onReintentar, onElegirDepartamento, irAlertas, irReportar, seccionAcudir, verRioEnMapa)
+            VistaInicio.CONTENIDO -> ContenidoInicio(estado, onReintentar, onElegirDepartamento, irAlertas, irReportar, seccionAcudir, verRioEnMapa, onAccionGps)
         }
     }
 }
 
-/** Que se ve en Inicio: nada (leyendo los ajustes), la explicacion del GPS o el contenido (esqueleto, error o datos). */
+/** Que se ve en Inicio: nada (leyendo los ajustes), la explicacion del GPS o el contenido. */
 private enum class VistaInicio { LEYENDO, EXPLICAR_GPS, CONTENIDO }
 
-/** Esqueleto, error o la pantalla con datos (con "tirar para actualizar"), segun el estado. */
+/**
+ * La pantalla: avisos (copia guardada, ubicacion, resumen atrasado), la cabecera con el nivel, que hacer en alerta o
+ * emergencia, los botones de llamada, la zona, las mediciones cercanas, El Nino, el pronostico, "A dónde acudir",
+ * Comunidad y las fuentes. Sin entradas escalonadas ni movimiento en bucle: solo fundidos cortos al cambiar un dato.
+ */
 @Composable
 private fun ContenidoInicio(
     estado: EstadoInicio,
@@ -203,72 +241,100 @@ private fun ContenidoInicio(
     irReportar: () -> Unit,
     seccionAcudir: @Composable () -> Unit,
     verRioEnMapa: () -> Unit,
+    onAccionGps: (EstadoGps) -> Unit,
 ) {
-    val tieneDatos = estado.tieneDatos
-    ContenidoConEstado(
-        cargando = estado.cargando && !tieneDatos,
-        error = estado.error?.takeIf { !tieneDatos },
-        onReintentar = onReintentar,
-        modifier = Modifier.fillMaxSize(),
-        esqueleto = { EsqueletoInicio() },
-    ) {
-        RefrescarAlTirar(refrescando = estado.cargando && tieneDatos, onRefrescar = onReintentar, modifier = Modifier.fillMaxSize()) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp).testTag("inicio"),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                AnimatedVisibility(visible = estado.deCache, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
-                    AvisoDato("Sin conexión: se muestra lo último guardado, de las ${Tiempo.horaCorta(estado.obtenidoEn)}.", fuerte = true)
+    val scroll = rememberScrollState()
+    val alcance = rememberCoroutineScope()
+    var yAcudir by remember { mutableIntStateOf(-1) }
+    var menuZona by remember { mutableStateOf(false) }   // el menu de departamentos de la cabecera (lo abre tambien el aviso de ubicacion)
+    val sinDatos = !estado.tieneDatos
+    RefrescarAlTirar(refrescando = estado.cargando && estado.tieneDatos && !estado.copiaGuardada, onRefrescar = onReintentar, modifier = Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp).testTag("inicio"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // la copia guardada mientras se actualiza es pasajera; una copia que quedo (sin red, SIFEC caido) o que tiene mas
+            // de 90 min va marcada
+            estado.banner?.let { AvisoDato(it, Modifier.testTag("aviso_copia"), fuerte = !estado.copiaGuardada || estado.copiaVieja) }
+            estado.avisoGps?.let { texto ->
+                AvisoNeutro(texto, Modifier.testTag("aviso_gps"), accion = accionGps(estado.gps)) {
+                    if (estado.gps == EstadoGps.FUERA_DEL_PERU) menuZona = true else onAccionGps(estado.gps)
                 }
-                AnimatedVisibility(visible = estado.desactualizado, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
-                    AvisoDato("Dato desactualizado: SIFEC no actualiza esta zona desde hace ${Tiempo.haceTexto(estado.titularRevisadoMs).removePrefix("hace ")}. Verifica con los canales oficiales.")
-                }
-                AnimatedVisibility(visible = estado.ubicacionApagada, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
-                    AvisoUbicacionApagada(estado.departamento)
-                }
-                AparecerEscalonado(0) { Semaforo(estado, onElegirDepartamento) }
-                AparecerEscalonado(1) { TarjetaTitular(estado) }
-                AparecerEscalonado(2) { ChipsZona(estado, irAlertas, verRioEnMapa) }
-                AparecerEscalonado(3) { ContextoNino(estado) }
-                AparecerEscalonado(4) { PronosticoTresDias(estado) }
-                AparecerEscalonado(5) { BotonesLlamar() }
-                seccionAcudir()
-                TarjetaComunidad(irReportar)
-                Fuentes(estado)
-                PieReferencial()
-                Spacer(Modifier.height(8.dp))
             }
+            if (estado.desactualizado) {
+                val hace = estado.titularRevisadoMs?.let { Tiempo.haceTexto(it) }?.takeIf { it.startsWith("hace ") }
+                AvisoDato(
+                    (if (hace != null) "El resumen de SIFEC no se actualiza desde $hace" else "El resumen de SIFEC no dice cuándo se revisó") +
+                        ": las alertas pueden no estar al día. Verifica con los canales oficiales.",
+                    Modifier.testTag("aviso_resumen_viejo"),
+                    fuerte = true,
+                )
+            }
+            Cabecera(
+                estado, cargandoSinDatos = estado.cargando && sinDatos, menuAbierto = menuZona,
+                onMenu = { menuZona = it }, onElegirDepartamento = onElegirDepartamento,
+            )
+            if (estado.fuerte && estado.accion != null) {
+                BloqueAccion(estado) { if (yAcudir >= 0) alcance.launch { scroll.animateScrollTo(yAcudir) } }
+            }
+            BotonesLlamar(principal = !estado.fuerte)
+            when {
+                estado.cargando && sinDatos -> ZonaCargando(estado.departamento)
+                estado.error != null && sinDatos -> TarjetaError(estado.error, onReintentar)
+                else -> TarjetaZona(estado, irAlertas, verRioEnMapa)
+            }
+            TarjetaMediciones(estado)
+            ContextoNino(estado)
+            PronosticoTresDias(estado)
+            Box(Modifier.fillMaxWidth().onGloballyPositioned { yAcudir = it.positionInParent().y.roundToInt() }) { seccionAcudir() }
+            TarjetaComunidad(irReportar)
+            Fuentes(estado)
+            PieReferencial()
+            Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+/** El texto del boton de cada aviso de ubicacion: dar el permiso, prender la ubicacion, otro intento o elegir la zona. */
+private fun accionGps(gps: EstadoGps): String? = when (gps) {
+    EstadoGps.SIN_PERMISO -> "Dar permiso"
+    EstadoGps.UBICACION_APAGADA -> "Activar"
+    EstadoGps.SIN_SENAL -> "Volver a intentar"
+    EstadoGps.FUERA_DEL_PERU -> "Elegir departamento"
+    EstadoGps.SIN_USAR, EstadoGps.UBICADO -> null
 }
 
 /**
- * "Usar mi ubicacion" esta elegido y la app tiene el permiso, pero el interruptor de ubicacion del telefono
- * esta apagado: se dice por que se ve el departamento guardado, con el mismo texto y la misma accion
- * ("Activar", ajustes del sistema) que el boton del mapa. Al volver con la ubicacion prendida, InicioScreen recarga.
+ * Aviso de la ubicacion con su boton: como AvisoDato (la franja neutra de la app: fondo surfaceVariant, texto del tema,
+ * borde fino; nunca los tonos del semaforo, que solo dicen niveles de peligro), mas la accion que lo resuelve.
  */
 @Composable
-private fun AvisoUbicacionApagada(departamento: String) {
-    val contexto = LocalContext.current
+private fun AvisoNeutro(texto: String, modifier: Modifier = Modifier, accion: String? = null, onAccion: () -> Unit = {}) {
     val vista = LocalView.current
-    val avisador = LocalAvisador.current
-    Column(Modifier.fillMaxWidth()) {
-        AvisoDato("La ubicación del teléfono está apagada: por ahora se muestra $departamento. Actívala para ver la zona donde estás.")
-        BotonEnlace("Activar", modifier = Modifier.align(Alignment.End)) {
-            Haptica.toque(vista)
-            try {
-                contexto.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-            } catch (_: ActivityNotFoundException) {
-                avisador.avisar("No se pudieron abrir los ajustes de ubicación del teléfono")
-            }
+    val esquema = MaterialTheme.colorScheme
+    val forma = MaterialTheme.shapes.small
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(esquema.surfaceVariant, forma)
+            .border(1.dp, esquema.outlineVariant, forma)
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (accion != null) 0.dp else 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.Outlined.Info, contentDescription = null, tint = esquema.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(texto, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = esquema.onSurface, modifier = Modifier.weight(1f))
+        }
+        if (accion != null) {
+            BotonEnlace(accion, modifier = Modifier.align(Alignment.End)) { Haptica.toque(vista); onAccion() }
         }
     }
 }
 
-/** Cruce con fundido (220 ms entra, 150 ms sale) y tamano animado, para textos y chips que cambian. */
+/** Cruce con fundido (Transiciones: entra y sale en menos de 200 ms); el tamano cambia de golpe, sin animar el alto. */
 private fun <T> AnimatedContentTransitionScope<T>.fundido(): ContentTransform =
-    (fadeIn(tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(150, easing = FastOutSlowInEasing)))
-        .using(SizeTransform(clip = false) { _, _ -> tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing) })
+    (fadeIn(tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(Transiciones.DESAPARECER_MS, easing = FastOutSlowInEasing)))
+        .using(SizeTransform(clip = false) { _, _ -> snap() })
 
 /** Pantalla previa al permiso de ubicacion: icono, por que se pide y las dos salidas. */
 @Composable
@@ -284,12 +350,12 @@ private fun ExplicacionGps(onUsarGps: () -> Unit, onSinGps: () -> Unit) {
             Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(36.dp))
         }
         Spacer(Modifier.height(16.dp))
-        Text("Tu ubicación", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+        Text("Tu ubicación", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
         Text(
             "SIFEC usa tu ubicación solo mientras la app está abierta, para saber en qué departamento estás, " +
                 "darte el pronóstico de la localidad más cercana y calcular a cuánto quedan la posta, la comisaría y los bomberos. " +
-                "No la guarda ni la comparte. Si prefieres, elige tu departamento a mano.",
+                "No guarda tu posición ni la comparte: solo recuerda el departamento, para tus notificaciones. Si prefieres, elige tu departamento a mano.",
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
         )
@@ -309,27 +375,40 @@ private fun ExplicacionGps(onUsarGps: () -> Unit, onSinGps: () -> Unit) {
 }
 
 /**
- * Cabecera: el disco del nivel (96 dp, con la etiqueta adentro: ya dice el nivel, asi que no se repite
- * en una pastilla debajo), el departamento y el enlace "cambiar" con su menu. Espaciados de 8 dp para
- * que la primera tarjeta quede a la vista sin desplazar.
+ * Cabecera: el disco del nivel (96 dp, con la etiqueta adentro), el departamento y "cambiar" con su menu. Sin datos
+ * todavia, el disco va en esqueleto (no se dice "sin datos" mientras se consulta); el departamento ya se sabe.
  */
 @Composable
-private fun Semaforo(estado: EstadoInicio, onElegirDepartamento: (String) -> Unit) {
-    var abierto by remember { mutableStateOf(false) }
+private fun Cabecera(
+    estado: EstadoInicio,
+    cargandoSinDatos: Boolean,
+    menuAbierto: Boolean,
+    onMenu: (Boolean) -> Unit,
+    onElegirDepartamento: (String) -> Unit,
+) {
     val vista = LocalView.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        DiscoNivelAnimado(estado.nivel, Modifier.testTag("semaforo"))
+        if (cargandoSinDatos) {
+            Box(
+                Modifier
+                    .size(96.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                    .semantics { contentDescription = "Consultando el nivel de la zona" },
+            )
+        } else {
+            DiscoNivelAnimado(estado.nivel, Modifier.testTag("semaforo"))
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             AnimatedContent(targetState = estado.departamento, transitionSpec = { fundido() }, label = "departamento") { nombre ->
-                Text(nombre, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("departamento"))
+                Text(nombre, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("departamento"))
             }
             Spacer(Modifier.width(8.dp))
             Box {
-                BotonEnlace(if (estado.porGps) "por GPS, cambiar" else "cambiar") { Haptica.toque(vista); abierto = true }
-                DropdownMenu(expanded = abierto, onDismissRequest = { abierto = false }) {
+                BotonEnlace(if (estado.porGps) "por GPS, cambiar" else "cambiar") { Haptica.toque(vista); onMenu(true) }
+                DropdownMenu(expanded = menuAbierto, onDismissRequest = { onMenu(false) }) {
                     Departamentos.TODOS.forEach { d ->
-                        DropdownMenuItem(text = { Text(d.nombre) }, onClick = { abierto = false; onElegirDepartamento(d.nombre) })
+                        DropdownMenuItem(text = { Text(d.nombre) }, onClick = { onMenu(false); onElegirDepartamento(d.nombre) })
                     }
                 }
             }
@@ -338,36 +417,29 @@ private fun Semaforo(estado: EstadoInicio, onElegirDepartamento: (String) -> Uni
 }
 
 /**
- * Disco del semaforo (misma silueta y textos que DiscoNivel del kit, en 96 dp): entra con escala de 0,9
- * a 1 la primera vez (el fundido lo pone la seccion escalonada) y su color cruza en 300 ms cuando cambia
- * el nivel. Siempre color + etiqueta; "EMERGENCIA" y "SIN DATOS" van un poco mas chicos para caber.
+ * Disco del semaforo (96 dp): color + etiqueta en tipo oracion ("Alerta", "Sin datos"); su color cruza con un fundido
+ * corto cuando cambia el nivel (con las animaciones del sistema apagadas, cambia de golpe). Sin entrada con escala.
+ * TalkBack lo lee una sola vez ("Nivel de la zona: Alerta"): clearAndSetSemantics quita la etiqueta del texto de adentro
+ * (antes decia el nivel dos veces, y otra mas durante el fundido de AnimatedContent).
  */
 @Composable
 private fun DiscoNivelAnimado(nivel: Nivel, modifier: Modifier = Modifier, tamano: Int = 96) {
-    val fondo = animateColorAsState(Color(nivel.fondo), tween(300, easing = FastOutSlowInEasing), label = "fondoNivel")
-    val tinta by animateColorAsState(Color(nivel.textoSobreFondo), tween(300, easing = FastOutSlowInEasing), label = "tintaNivel")
-    var yaAparecio by rememberSaveable { mutableStateOf(false) }
-    val escala = remember { Animatable(if (yaAparecio) 1f else 0.9f) }
-    LaunchedEffect(Unit) {
-        if (yaAparecio) return@LaunchedEffect
-        escala.animateTo(1f, tween(Transiciones.APARECER_MS, easing = EaseOutCubic))
-        yaAparecio = true
-    }
+    val fondo = animateColorAsState(Color(nivel.fondo), tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing), label = "fondoNivel")
+    val tinta by animateColorAsState(Color(nivel.textoSobreFondo), tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing), label = "tintaNivel")
     Box(
         modifier = modifier
             .size(tamano.dp)
-            .graphicsLayer { scaleX = escala.value; scaleY = escala.value }
             .drawBehind { drawCircle(fondo.value) }
-            .semantics { contentDescription = "Nivel de la zona: ${nivel.etiqueta}" },
+            .clearAndSetSemantics { contentDescription = "Nivel de la zona: ${nivel.etiqueta}" },
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(targetState = nivel, transitionSpec = { fundido() }, label = "textoNivel") { n ->
             Text(
-                n.etiqueta.uppercase(),
+                n.etiqueta,
                 color = tinta,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = when (n) {
-                    Nivel.EMERGENCIA -> 13.sp
+                    Nivel.EMERGENCIA -> 14.sp
                     Nivel.SIN_DATO -> 15.sp
                     else -> 16.sp
                 },
@@ -377,24 +449,118 @@ private fun DiscoNivelAnimado(nivel: Nivel, modifier: Modifier = Modifier, taman
     }
 }
 
+/**
+ * En alerta o emergencia, que hacer ahora (la frase del rio si la causa es un rio; la del aviso de SENAMHI si no) y
+ * "A dónde acudir" como boton principal, que baja a esa seccion.
+ */
 @Composable
-private fun TarjetaTitular(estado: EstadoInicio) {
+private fun BloqueAccion(estado: EstadoInicio, irAcudir: () -> Unit) {
+    val vista = LocalView.current
+    val fuente = remember { MutableInteractionSource() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .border(2.dp, Color(estado.nivel.fondo), MaterialTheme.shapes.medium)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(estado.accion ?: "", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("accion_zona"))
+        Button(
+            onClick = { Haptica.toque(vista); irAcudir() },
+            interactionSource = fuente,
+            modifier = Modifier.fillMaxWidth().presionable(fuente).testTag("ir_acudir"),
+        ) {
+            Icon(Icons.Outlined.Place, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("A dónde acudir")
+        }
+    }
+}
+
+/**
+ * "Llamar 105" y "Llamar 116" (abren el marcador; la persona confirma). En alerta o emergencia los dos van con borde:
+ * el boton principal es "A dónde acudir".
+ */
+@Composable
+private fun BotonesLlamar(principal: Boolean) {
+    val contexto = LocalContext.current
+    val vista = LocalView.current
+    val fuente105 = remember { MutableInteractionSource() }
+    val fuente116 = remember { MutableInteractionSource() }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val contenido105: @Composable () -> Unit = {
+            Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Llamar 105")
+        }
+        if (principal) {
+            Button(
+                onClick = { Haptica.toque(vista); Intents.marcar(contexto, "105") },
+                interactionSource = fuente105,
+                modifier = Modifier.weight(1f).presionable(fuente105),
+            ) { contenido105() }
+        } else {
+            OutlinedButton(
+                onClick = { Haptica.toque(vista); Intents.marcar(contexto, "105") },
+                interactionSource = fuente105,
+                modifier = Modifier.weight(1f).presionable(fuente105),
+            ) { contenido105() }
+        }
+        OutlinedButton(
+            onClick = { Haptica.toque(vista); Intents.marcar(contexto, "116") },
+            interactionSource = fuente116,
+            modifier = Modifier.weight(1f).presionable(fuente116),
+        ) {
+            Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Llamar 116")
+        }
+    }
+}
+
+/**
+ * "Tu zona ahora": el resumen de SIFEC si esta al dia y dice el mismo nivel que el disco; si no, la frase de reglas
+ * (por que el disco dice lo que dice). Debajo, los chips de alertas y del rio, y los enlaces.
+ */
+@Composable
+private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit) {
+    val t = estado.titular
     Seccion("Tu zona ahora") {
-        AnimatedContent(targetState = estado.titular, modifier = Modifier.fillMaxWidth(), transitionSpec = { fundido() }, label = "titular") { t ->
-            if (t == null) {
-                Text("SIFEC todavía no tiene un titular para ${estado.departamento}. No significa que todo esté en calma: revisa las alertas y los canales oficiales.", style = MaterialTheme.typography.bodyLarge)
-            } else {
-                Column(Modifier.fillMaxWidth()) {
-                    Text(t.titular_corto ?: t.titular ?: "", style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("titular"))
-                    if (!t.detalle.isNullOrBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        DetalleDesplegable(t.detalle)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LineaFuente("Generado el ${Tiempo.horaCorta(estado.titularGeneradoMs)} (${Tiempo.haceTexto(estado.titularGeneradoMs)}), " +
-                        if (t.origen == "llm") "redactado por un modelo de lenguaje con cifras oficiales y validado" else "por reglas de SIFEC con datos oficiales")
+        Column(Modifier.fillMaxWidth()) {
+            if (t != null && estado.titularUsable) {
+                Text(t.titular_corto ?: t.titular ?: "", style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("titular"))
+                if (!t.detalle.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    DetalleDesplegable(t.detalle)
                 }
+                Spacer(Modifier.height(8.dp))
+                LineaFuente(
+                    "Resumen de SIFEC revisado ${Tiempo.diaHora(estado.titularRevisadoMs ?: estado.titularGeneradoMs)} " +
+                        "(${Tiempo.haceTexto(estado.titularRevisadoMs ?: estado.titularGeneradoMs)}), " +
+                        if (t.origen == "llm") "redactado por un modelo de lenguaje con cifras oficiales y validado." else "por reglas, con datos oficiales.",
+                )
+            } else {
+                Text(
+                    estado.frase ?: "SIFEC todavía no tiene un resumen para ${estado.departamento}. No significa que todo esté en calma: revisa las alertas y los canales oficiales.",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.testTag("frase_zona"),
+                )
+                estado.fraseDetalle?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(8.dp))
+                LineaFuente(
+                    when {
+                        estado.frase == null -> "Sin resumen de SIFEC para esta zona."
+                        t == null -> "Frase de SIFEC con las alertas y los ríos de ahora."
+                        Nivel.desde(t.nivel) != estado.nivel -> "Frase de SIFEC con las alertas y los ríos de ahora: el resumen guardado dice otro nivel."
+                        else -> "Frase de SIFEC con las alertas y los ríos de ahora: el resumen guardado ya no está al día."
+                    },
+                )
             }
+            Spacer(Modifier.height(12.dp))
+            ChipsZona(estado, irAlertas, verRioEnMapa)
         }
     }
 }
@@ -402,18 +568,14 @@ private fun TarjetaTitular(estado: EstadoInicio) {
 /** Lineas del detalle del titular que se ven plegadas; "Leer mas" despliega el resto. */
 private const val LINEAS_DETALLE = 5
 
-/**
- * Detalle del titular plegado a 5 lineas con puntos suspensivos y "Leer mas" / "Leer menos" (solo si
- * hay mas texto que eso), con el alto animado. No cambia el texto, solo cuanto se despliega; para el
- * lector de pantalla el parrafo entero sigue ahi. Si el titular cambia, vuelve a verse plegado.
- */
+/** Detalle del titular plegado a 5 lineas con "Leer más" / "Leer menos" (solo si hay mas texto que eso). */
 @Composable
 private fun DetalleDesplegable(detalle: String) {
     val vista = LocalView.current
     var expandido by rememberSaveable { mutableStateOf(false) }
     var desborda by remember { mutableStateOf(false) }
     val giro by animateFloatAsState(if (expandido) 180f else 0f, tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing), label = "giroLeerMas")
-    Column(Modifier.fillMaxWidth().animateContentSize(tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing))) {
+    Column(Modifier.fillMaxWidth()) {
         Text(
             detalle,
             style = MaterialTheme.typography.bodyMedium,
@@ -426,107 +588,102 @@ private fun DetalleDesplegable(detalle: String) {
             BotonEnlace(
                 if (expandido) "Leer menos" else "Leer más",
                 iconoFinal = {
-                    Icon(
-                        Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = giro },
-                    )
+                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = giro })
                 },
             ) { Haptica.toque(vista); expandido = !expandido }
         }
     }
 }
 
+/**
+ * Chips de la zona: cuantas alertas oficiales hay y el rio destacado (con cuando y donde se midio). Sin rio destacado,
+ * lo que se sabe de los rios (Rios.lineaSinDestacado: "ANA no envía mediciones de estos ríos (última: ...)"), nunca
+ * "sin señales"; si no se pudieron leer, se dice.
+ */
 @Composable
 private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit) {
     val vista = LocalView.current
     val contexto = LocalContext.current
-    // la tinta del nivel (oscura, para fondo claro) no se lee sobre el tema oscuro: ahi va el color del disco
     val oscuro = temaOscuro()
-    fun tintaDe(n: Nivel): Color = Color(if (oscuro) n.fondo else n.tinta)
-    // texto y tinta de cada chip, calculados una vez por cambio de datos (el cruce anima el cambio)
-    val chipAlertas: Pair<String, Color?>? = remember(estado.alertasLeidas, estado.alertasZona, oscuro) {
-        if (!estado.alertasLeidas) null else {
-            val oficiales = Alertas.cuantasOficiales(estado.alertasZona)
-            val peor = estado.alertasZona.filter { Alertas.esOficial(it) }.minOfOrNull { Alertas.nivelDe(it).orden }?.let { o -> Nivel.entries.first { it.orden == o } }
-            val texto = when (oficiales) {
-                0 -> "Sin alertas oficiales vigentes"
-                1 -> "1 alerta oficial"
-                else -> "$oficiales alertas oficiales"
-            }
-            texto to peor?.let { tintaDe(it) }
-        }
-    }
-    val chipRio: Pair<String, Color?>? = remember(estado.rioDestacado, estado.rios, oscuro) {
-        val r = estado.rioDestacado
+    val chipAlertas: Pair<String, Nivel?>? = if (!estado.alertasLeidas) null else {
+        val oficiales = Alertas.cuantasOficiales(estado.alertasZona)
+        // el color es el nivel que la alerta pone en tu zona (Alertas.nivelEnZona, el del disco): un aviso hidrologico de
+        // otro tramo del departamento no pinta el chip de rojo
+        val peor = estado.alertasZona.filter { Alertas.esOficial(it) }.map { Alertas.nivelEnZona(it) }.minByOrNull { it.orden }
         when {
-            r != null -> {
-                // rio_cauce.nombre ya suele traer "Río ..."; no se duplica la palabra
-                val nombre = if (r.nombre.trim().lowercase().startsWith("río") || r.nombre.trim().lowercase().startsWith("rio")) r.nombre.trim() else "Río ${r.nombre}"
-                // con una senal de lluvia sobre la cuenca, el chip dice lo que mide ANA con su estacion
-                // ("Estación Mashcón (ANA): tranquila") y la linea de abajo lo que puede pasar: dos cosas ciertas a la vez
-                val texto = if (r.cuenca != null && r.medicion != null) "$nombre · ${r.medicion}" else "$nombre: ${r.texto}"
-                texto to tintaDe(r.nivel)
-            }
-            estado.rios.isNotEmpty() -> "${estado.rios.size} ríos con estación, sin señales hoy" to null
-            else -> null
-        }
+            // el lector de avisos de SENAMHI de SIFEC fallo: no se dice "sin alertas" (puede haber avisos que no se leyeron)
+            oficiales == 0 && estado.avisosSinLeer != null -> estado.avisosSinLeer
+            oficiales == 0 -> "Sin alertas oficiales vigentes"
+            oficiales == 1 -> "1 alerta oficial"
+            else -> "$oficiales alertas oficiales"
+        } to peor
+    }
+    val r = estado.rioDestacado
+    val chipRio: Pair<String, Nivel>? = r?.let {
+        // con una senal de lluvia sobre la cuenca, el chip dice lo que mide ANA y la linea de abajo lo que puede pasar
+        val nombre = ArmadoInicio.nombreRio(it.nombre)
+        (if (it.cuenca != null && it.medicion != null) "$nombre · ${it.medicion}" else "$nombre: ${it.texto}") to it.nivelDestacar
     }
     val hayAlertas = estado.alertasLeidas && estado.alertasZona.isNotEmpty()
     val hayRios = estado.rios.isNotEmpty()
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // cada chip con su alto natural: si no caben juntos, el segundo baja a la linea siguiente
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (chipAlertas != null) {
-                AnimatedContent(targetState = chipAlertas, transitionSpec = { fundido() }, label = "chipAlertas") { (texto, tinta) ->
-                    ChipZona(texto, Modifier.testTag("chip_alertas"), color = tinta)
+                AnimatedContent(targetState = chipAlertas, transitionSpec = { fundido() }, label = "chipAlertas") { (texto, nivel) ->
+                    ChipZona(texto, Modifier.testTag("chip_alertas"), color = nivel?.let { tintaNivel(it, oscuro) })
                 }
+            } else if (!estado.cargando) {
+                ChipZona("No se pudieron leer las alertas oficiales", Modifier.testTag("chip_alertas"))
             }
             if (chipRio != null) {
-                AnimatedContent(targetState = chipRio, transitionSpec = { fundido() }, label = "chipRio") { (texto, tinta) ->
-                    // hasta dos lineas: el caudal va al final y no se pierde en un telefono angosto
-                    ChipZona(texto, color = tinta, maxLines = 2)
+                AnimatedContent(targetState = chipRio, transitionSpec = { fundido() }, label = "chipRio") { (texto, nivel) ->
+                    ChipZona(texto, Modifier.testTag("chip_rio"), color = tintaNivel(nivel, oscuro), maxLines = 2)
                 }
             }
         }
-        // la senal de la cuenca del rio destacado, debajo de la medicion: "Cuenca: aviso naranja de SENAMHI por
-        // lluvias vigente hoy; el caudal puede subir." (punto ámbar de "atentos" + texto; el color nunca va solo)
-        val cuenca = estado.rioDestacado?.cuenca
-        if (cuenca != null) {
-            AnimatedContent(targetState = cuenca.linea, transitionSpec = { fundido() }, label = "cuencaRio") { linea ->
+        if (r != null) {
+            estado.metaDestacado?.let { LineaFuente(it, Modifier.testTag("rio_medido")) }
+            if (estado.atrasoDestacado) LineaFuente("Hace más de 3 h: ANA publica por horas y a veces con atraso.")
+            estado.detalleDestacado?.let { LineaFuente(it) }
+            r.otraEstacion?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            // la senal de la cuenca: punto ambar de "atentos" + texto (el color nunca va solo)
+            r.cuenca?.let { c ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.padding(top = 4.dp).size(10.dp).background(Color(Nivel.AVISO.fondo), CircleShape))
+                    Box(Modifier.padding(top = 4.dp).size(8.dp).background(Color(Nivel.AVISO.fondo), CircleShape))
                     Spacer(Modifier.width(8.dp))
-                    Text(linea, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = tintaDe(Nivel.AVISO), modifier = Modifier.testTag("cuenca_rio"))
+                    Text(c.linea, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = tintaNivel(Nivel.AVISO, oscuro), modifier = Modifier.testTag("cuenca_rio"))
                 }
             }
+        } else {
+            // en la copia del arranque los rios pueden no estar guardados: se dice que se consultan, no se calla
+            val linea = estado.avisoRios ?: estado.lineaRios ?: if (estado.cargando && !estado.riosLeidos) "Consultando los ríos de ANA…" else null
+            linea?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("linea_rios")) }
         }
-        if (hayAlertas || hayRios) {
+        estado.notaRios?.let { LineaFuente(it) }
+        val urlCuenca = r?.cuenca?.url?.takeIf { it.startsWith("https://") }
+        val urlHidro = r?.urlAvisoHidro?.takeIf { it.startsWith("https://") }
+        if (hayAlertas || hayRios || urlCuenca != null || urlHidro != null) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (hayAlertas) EnlacePestana("Ver las alertas de ${estado.departamento}") { Haptica.toque(vista); irAlertas() }
                 if (hayRios) EnlacePestana("Ver el río en el mapa") { Haptica.toque(vista); verRioEnMapa() }
-                cuenca?.url?.takeIf { it.startsWith("https://") }?.let { url ->
-                    EnlacePestana("Ver el aviso oficial") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) }
-                }
+                urlHidro?.let { url -> EnlacePestana("Ver el aviso hidrológico") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
+                urlCuenca?.takeIf { it != urlHidro }?.let { url -> EnlacePestana("Ver el aviso oficial") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
             }
         }
     }
 }
 
-/**
- * Pastilla de texto con borde (la silueta de `Chip` del kit) acotada a `maxLines` con puntos
- * suspensivos, para que un texto largo no deforme la fila. El lector de pantalla recibe el texto entero.
- */
+/** Pastilla de texto con borde acotada a `maxLines` con puntos suspensivos; el lector de pantalla recibe el texto entero. */
 @Composable
 private fun ChipZona(texto: String, modifier: Modifier = Modifier, color: Color? = null, maxLines: Int = 1) {
     Box(
         modifier = modifier
             .border(1.dp, color ?: MaterialTheme.colorScheme.outline, Pastilla)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Text(
             texto,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = color ?: MaterialTheme.colorScheme.onSurface,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
@@ -534,7 +691,7 @@ private fun ChipZona(texto: String, modifier: Modifier = Modifier, color: Color?
     }
 }
 
-/** Enlace a otra pestana: texto sin relleno (empieza donde empieza el chip de arriba) y flecha de 16 dp al final. */
+/** Enlace a otra pestana: texto sin relleno y flecha de 16 dp al final. */
 @Composable
 private fun EnlacePestana(texto: String, onClick: () -> Unit) {
     BotonEnlace(
@@ -544,65 +701,113 @@ private fun EnlacePestana(texto: String, onClick: () -> Unit) {
     )
 }
 
+/**
+ * Lo medido cerca: el medidor de la estacion de ANA del rio de la zona, a cuanto queda el rio vigilado y su zona, y la
+ * estacion de lluvia de SENAMHI mas cercana. No se muestra si no hay nada de eso.
+ */
+@Composable
+private fun TarjetaMediciones(estado: EstadoInicio) {
+    val m = estado.medidor
+    val l = estado.lluvia
+    if (m == null && estado.distancias.isEmpty() && l == null && estado.notaLluvia == null) return
+    val oscuro = temaOscuro()
+    Seccion("Medido cerca") {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (m != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MedidorRioVista(m)
+                    if (m.atrasada) LineaFuente("Hace más de 3 h: ANA publica por horas y a veces con atraso.")
+                }
+            }
+            if (estado.distancias.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        estado.distancias.forEach { c -> ChipZona(c.texto, color = c.nivel?.let { tintaNivel(it, oscuro) }, maxLines = 2) }
+                    }
+                    estado.origenDistancias?.let { LineaFuente(it) }
+                }
+            }
+            if (l != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Lluvia medida", style = MaterialTheme.typography.labelLarge)
+                    Text(l.texto, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                    l.referencia?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    l.cuando?.let { LineaFuente(it) }
+                }
+            }
+            estado.notaLluvia?.let { LineaFuente(it) }
+        }
+    }
+}
+
 @Composable
 private fun ContextoNino(estado: EstadoInicio) {
     Seccion("El Niño ahora") {
         val e = estado.enfen
-        if (e != null) {
-            Text(e.estado ?: "Sin estado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text("Comunicado oficial ${e.numero}-${e.anio}${if (e.extraordinario) " (extraordinario)" else ""} del ENFEN, ${Tiempo.fechaLarga(e.fecha)}." +
-                (e.proximo?.let { " Próximo: ${Tiempo.fechaLarga(it)}." } ?: ""), style = MaterialTheme.typography.bodyMedium)
-        } else {
-            Text(estado.errorApi ?: "Sin contexto El Niño por ahora.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when {
+            e != null -> Column {
+                Text(e.estado ?: "Sin estado", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Comunicado oficial ${e.numero}-${e.anio}${if (e.extraordinario) " (extraordinario)" else ""} del ENFEN, ${Tiempo.fechaLarga(e.fecha)}." +
+                        (e.proximo?.let { " Próximo: ${Tiempo.fechaLarga(it)}." } ?: ""),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                )
+                estado.notaNino?.let {
+                    Spacer(Modifier.height(4.dp))
+                    LineaFuente(it)
+                }
+            }
+            estado.errorApi != null -> Text(estado.errorApi, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            estado.cargando && !estado.ninoLeido -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Marcador(0.6f, 16.dp)
+                Marcador(0.9f, 12.dp)
+            }
+            else -> Text("Sin contexto El Niño por ahora.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
+/**
+ * Pronostico de SENAMHI de la localidad mas cercana: cuando se emitio, si SENAMHI no publica uno nuevo hace dias y que
+ * dias faltan. Sin leerlo todavia, esqueleto; si la consulta fallo, se dice (no es lo mismo que no tener pronostico).
+ */
 @Composable
 private fun PronosticoTresDias(estado: EstadoInicio) {
     Seccion(if (estado.localidad != null) "Pronóstico de SENAMHI en ${estado.localidad}" else "Pronóstico de SENAMHI") {
-        if (estado.pronostico.isEmpty()) {
-            Text("No hay pronóstico de SENAMHI para una localidad cercana.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                estado.pronostico.forEach { f ->
-                    Column(Modifier.weight(1f)) {
-                        Text(Tiempo.etiquetaDia(f.fecha ?: ""), style = MaterialTheme.typography.labelLarge)
-                        Text(Pronostico.resumenDia(f), style = MaterialTheme.typography.bodyMedium)
-                        Text(Pronostico.temperaturas(f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                estado.pronostico.isNotEmpty() -> {
+                    estado.pronosticoEmitido?.let { LineaFuente(it, Modifier.testTag("pronostico_emitido")) }
+                    estado.pronosticoAtraso?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        estado.pronostico.forEach { f ->
+                            Column(Modifier.weight(1f)) {
+                                Text(Tiempo.etiquetaDia(f.fecha ?: ""), style = MaterialTheme.typography.labelLarge)
+                                Text(Pronostico.resumenDia(f), style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    Pronostico.temperaturas(f),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    estado.pronosticoFalta?.let { LineaFuente(it) }
+                }
+                estado.errorPronostico != null -> Text(estado.errorPronostico, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                estado.cargando && !estado.pronosticoLeido -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(3) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Marcador(0.6f, 12.dp)
+                            Marcador(1f, 12.dp)
+                            Marcador(0.8f, 12.dp)
+                        }
                     }
                 }
+                else -> Text("SENAMHI no tiene pronóstico para una localidad cercana.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        }
-    }
-}
-
-/** "Llamar 105" y "Llamar 116" (abren el marcador; la persona confirma), con icono y respuesta al pulsar. */
-@Composable
-private fun BotonesLlamar() {
-    val contexto = LocalContext.current
-    val vista = LocalView.current
-    val fuente105 = remember { MutableInteractionSource() }
-    val fuente116 = remember { MutableInteractionSource() }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Button(
-            onClick = { Haptica.toque(vista); Intents.marcar(contexto, "105") },
-            interactionSource = fuente105,
-            modifier = Modifier.weight(1f).presionable(fuente105),
-        ) {
-            Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Llamar 105")
-        }
-        OutlinedButton(
-            onClick = { Haptica.toque(vista); Intents.marcar(contexto, "116") },
-            interactionSource = fuente116,
-            modifier = Modifier.weight(1f).presionable(fuente116),
-        ) {
-            Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Llamar 116")
+            estado.notaPronostico?.let { LineaFuente(it) }
         }
     }
 }
@@ -624,18 +829,43 @@ private fun TarjetaComunidad(irReportar: () -> Unit) {
 
 @Composable
 private fun Fuentes(estado: EstadoInicio) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    if (estado.fuentes.isEmpty() && estado.avisos.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Fuentes y hora", style = MaterialTheme.typography.labelLarge)
         estado.fuentes.forEach { LineaFuente("${it.nombre}: ${it.hora}") }
         estado.avisos.forEach { LineaFuente(it) }
     }
 }
 
-/* ---------- Esqueleto de Inicio: la misma silueta que la pantalla con datos ---------- */
-
-/** Tarjeta con el mismo borde, forma y relleno que Seccion, para dibujar su silueta mientras carga. */
+/** Sin datos y sin copia guardada, la tarjeta de la zona no se puede leer: "No se pudo cargar", el motivo y "Reintentar". */
 @Composable
-private fun TarjetaEsqueleto(contenido: @Composable ColumnScope.() -> Unit) {
+private fun TarjetaError(error: String, onReintentar: () -> Unit) {
+    val vista = LocalView.current
+    Seccion("Tu zona ahora") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("No se pudo cargar", style = MaterialTheme.typography.titleMedium)
+            Text(error, style = MaterialTheme.typography.bodyMedium)
+            OutlinedButton(onClick = { Haptica.toque(vista); onReintentar() }) { Text("Reintentar") }
+        }
+    }
+}
+
+/* ---------- Mientras llega el primer dato (sin copia guardada) ---------- */
+
+private val Pastilla = RoundedCornerShape(999.dp)
+
+/**
+ * Silueta quieta de una linea de texto que todavia no llego: sin brillo que recorra la pantalla (en una pantalla de
+ * datos nada se mueve en bucle); lo que se esta haciendo lo dice el texto de la tarjeta.
+ */
+@Composable
+private fun Marcador(anchoFraccion: Float, alto: Dp, modifier: Modifier = Modifier, forma: Shape = RoundedCornerShape(alto / 2)) {
+    Box(modifier.fillMaxWidth(anchoFraccion).height(alto).background(MaterialTheme.colorScheme.surfaceContainerHigh, forma))
+}
+
+/** La tarjeta de la zona mientras se consulta por primera vez: dice que se esta consultando (nunca parece calma). */
+@Composable
+private fun ZonaCargando(departamento: String) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -643,92 +873,34 @@ private fun TarjetaEsqueleto(contenido: @Composable ColumnScope.() -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = bordeTarjeta(),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = contenido)
+        Column(Modifier.padding(16.dp).testTag("zona_cargando"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Tu zona ahora", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Consultando las alertas y los ríos de $departamento…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Marcador(1f, 20.dp)
+            Marcador(0.75f, 20.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Marcador(1f, 28.dp, Modifier.width(140.dp), Pastilla)
+                Marcador(1f, 28.dp, Modifier.width(120.dp), Pastilla)
+            }
+        }
     }
 }
 
-private val Pastilla = RoundedCornerShape(999.dp)
-
-/** Silueta de Inicio: semaforo, titular, chips, El Nino, pronostico de 3 dias, botones, a donde acudir y comunidad. */
-@Composable
-private fun EsqueletoInicio() {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            EsqueletoCirculo(96.dp)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                EsqueletoLinea(alto = 22.dp, modifier = Modifier.width(150.dp))
-                EsqueletoLinea(alto = 12.dp, modifier = Modifier.width(56.dp))
-            }
-        }
-        TarjetaEsqueleto {
-            EsqueletoLinea(anchoFraccion = 0.4f, alto = 16.dp)
-            Spacer(Modifier.height(2.dp))
-            EsqueletoLinea(anchoFraccion = 1f, alto = 18.dp)
-            EsqueletoLinea(anchoFraccion = 0.75f, alto = 18.dp)
-            Spacer(Modifier.height(2.dp))
-            EsqueletoLinea(anchoFraccion = 1f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.95f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 1f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.9f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.7f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.2f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.6f, alto = 10.dp)
-        }
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EsqueletoBloque(30.dp, Modifier.width(140.dp), Pastilla)
-            EsqueletoBloque(30.dp, Modifier.fillMaxWidth(0.85f), Pastilla)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            EsqueletoLinea(alto = 14.dp, modifier = Modifier.width(170.dp))
-            EsqueletoLinea(alto = 14.dp, modifier = Modifier.width(130.dp))
-        }
-        TarjetaEsqueleto {
-            EsqueletoLinea(anchoFraccion = 0.35f, alto = 16.dp)
-            EsqueletoLinea(anchoFraccion = 0.6f, alto = 14.dp)
-            EsqueletoLinea(anchoFraccion = 1f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.8f, alto = 12.dp)
-        }
-        TarjetaEsqueleto {
-            EsqueletoLinea(anchoFraccion = 0.7f, alto = 16.dp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                repeat(3) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        EsqueletoLinea(anchoFraccion = 0.6f, alto = 12.dp)
-                        EsqueletoLinea(anchoFraccion = 1f, alto = 12.dp)
-                        EsqueletoLinea(anchoFraccion = 0.8f, alto = 10.dp)
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            EsqueletoBloque(40.dp, Modifier.weight(1f), Pastilla)
-            EsqueletoBloque(40.dp, Modifier.weight(1f), Pastilla)
-        }
-        TarjetaEsqueleto {
-            EsqueletoLinea(anchoFraccion = 0.4f, alto = 16.dp)
-            EsqueletoLinea(anchoFraccion = 0.9f, alto = 12.dp)
-            repeat(3) {
-                Spacer(Modifier.height(2.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    EsqueletoLinea(anchoFraccion = 0.75f, alto = 14.dp, modifier = Modifier.weight(1f))
-                    EsqueletoLinea(alto = 12.dp, modifier = Modifier.width(48.dp))
-                }
-                EsqueletoLinea(anchoFraccion = 0.85f, alto = 12.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EsqueletoBloque(36.dp, Modifier.width(120.dp), Pastilla)
-                    EsqueletoBloque(36.dp, Modifier.width(100.dp), Pastilla)
-                }
-            }
-        }
-        TarjetaEsqueleto {
-            EsqueletoLinea(anchoFraccion = 0.3f, alto = 16.dp)
-            EsqueletoLinea(anchoFraccion = 1f, alto = 12.dp)
-            EsqueletoLinea(anchoFraccion = 0.7f, alto = 12.dp)
-            EsqueletoBloque(40.dp, Modifier.width(120.dp), Pastilla)
-        }
-    }
-}
+/**
+ * Tinta de texto de un nivel: la de Nivel (para fondo claro) en el tema claro; en el oscuro, una version clara del
+ * mismo tono (el relleno del disco no llega a 4,5:1 sobre el fondo oscuro: el rojo da 3,6:1). Solo texto y bordes:
+ * los rellenos del semaforo no cambian.
+ */
+internal fun tintaNivel(n: Nivel, oscuro: Boolean): Color = if (!oscuro) Color(n.tinta) else Color(
+    when (n) {
+        Nivel.EMERGENCIA -> 0xFFF87171
+        Nivel.ALERTA -> 0xFFFB923C
+        Nivel.AVISO -> 0xFFFACC15
+        Nivel.NORMAL -> 0xFF4ADE80
+        Nivel.SIN_DATO -> 0xFF9CA3AF
+    },
+)

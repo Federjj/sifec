@@ -18,16 +18,19 @@ repo el 24-10-2026.
 
 | Pestaña | Qué muestra | De dónde sale |
 |---|---|---|
-| **Inicio** | Semáforo grande del departamento (elegido o detectado por GPS), `titular_corto` y detalle con "Generado el <hora>" y origen (reglas o modelo), chips con cuántas alertas oficiales hay y el río con señales (primero el río vigilado del departamento, el Mashcón, que no tiene fila en `rio_cauce` y se arma con `rio_vigilado_mapa`, `rio_senal` y su lectura en `caudal_actual`; en empate de nivel manda el río con señal de cuenca, el mismo que nombra el titular. Si su cuenca tiene un aviso de lluvias de SENAMHI en curso o lluvia medida sobre la referencia, el chip dice la medición con su estación, «Río Mashcón · Estación Mashcón (ANA): tranquila (0.34 m³/s)», y debajo va la línea «Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir.» con «Ver el aviso oficial»: las dos cosas son ciertas a la vez), estado El Niño del ENFEN, pronóstico de 3 días de la localidad más cercana, botones "Llamar 105" y "Llamar 116", la sección **"A dónde acudir"** (antes era una pestaña: los 3 puntos más cercanos, salud 24 h si está a menos de 15 km o el más cercano, comisaría y bomberos, en 30 km alrededor de la posición, con distancia en línea recta, teléfono, "Cómo llegar", fuente y fecha, y los números 105, 116, 115 y 106), la tarjeta "Comunidad" con el botón **"Reportar"** (lleva al formulario de reporte), fuentes con hora y el pie "Información referencial..." | `titular_zona`, `alerta_actual`, `rio_cauce_mapa` + `rio_cauce_senal`, `rio_vigilado_mapa` + `rio_senal` + `caudal_actual` (el río vigilado), `pronostico_vigente` (caja alrededor de la posición), `estacion` (para saber el departamento por GPS), `punto_acudir` y `GET /api/snapshot` (contexto ENFEN) |
+| **Inicio** | Semáforo grande del departamento (elegido o detectado por GPS), `titular_corto` y detalle con "Generado el <hora>" y origen (reglas o modelo), chips con cuántas alertas oficiales hay y el río con señales (primero el río vigilado del departamento, el Mashcón, que no tiene fila en `rio_cauce` y se arma con `rio_vigilado_mapa`, `rio_senal` y su lectura en `caudal_actual`; en empate de nivel manda el río con señal de cuenca, el mismo que nombra el titular. Si su cuenca tiene un aviso de lluvias de SENAMHI en curso o lluvia medida sobre la referencia, el chip dice la medición con su estación, «Río Mashcón · Estación Mashcón (ANA): tranquila (0.34 m³/s)», y debajo va la línea «Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir.» con «Ver el aviso oficial»: las dos cosas son ciertas a la vez), estado El Niño del ENFEN, pronóstico de 3 días de la localidad más cercana, botones "Llamar 105" y "Llamar 116", la sección **"A dónde acudir"** (antes era una pestaña: los 3 puntos más cercanos, salud 24 h si está a menos de 15 km o el más cercano, comisaría y bomberos, en 30 km alrededor de la posición, con distancia en línea recta, teléfono, "Cómo llegar", fuente y fecha, y los números 105, 116, 115 y 106; la nota del 106 depende del departamento: `NumerosEmergencia.notaSamu` solo la pone donde gob.pe no lista un SAMU), la tarjeta "Comunidad" con el botón **"Reportar"** (lleva al formulario de reporte), fuentes con hora y el pie "Información referencial..." | `titular_zona`, `alerta_actual`, `rio_cauce_mapa` + `rio_cauce_senal`, `rio_vigilado_mapa` + `rio_senal` + `caudal_actual` (el río vigilado), `pronostico_vigente` (caja alrededor de la posición), `estacion` (para saber el departamento por GPS), `punto_acudir` y `GET /api/snapshot` (contexto ENFEN) |
 | **Alertas** | Lista ordenada emergencia > alerta > aviso, oficiales primero; la "Lluvia medida" va aparte y marcada como no oficial; filtro "Mi zona / Todo el país"; cada tarjeta con color + etiqueta, referencia, zona, detalle, hora y fuente; vacío amable con la hora de la revisión | `alerta_actual` |
 | **Mapa** | Mapa **nativo** con osmdroid (ver "Mapa nativo"): chip arriba con el nivel de tu zona, 5 capas con interruptor (avisos de SENAMHI, ríos, zonas que podrían inundarse, estaciones de SENAMHI, a dónde acudir), nombres de los ríos desde zoom 11, punto azul de tu ubicación y botón "centrar"; al tocar un área, un río, una zona o un punto se abre una hoja inferior de Material 3 en lenguaje claro con su fuente y hora; "Ver el aviso oficial" y "Ver el aviso de SENAMHI" abren el navegador. Solo la barra inferior de la app: no hay barras duplicadas | `aviso_vigente`, `caudal_actual`, `rio_vigilado_mapa`, `rio_zona_mapa`, `rio_senal`, `rio_cauce_mapa` (`cauce_lejos` y `cauce`), `rio_cauce_senal`, `rio_cauce_zona_mapa`, `estacion`, `punto_acudir`, `titular_zona`; tiles de Stadia Maps (o de OSM sin llave) |
 | **Comunidad** | Reportes de vecinos vigentes (12 h) ordenados por confianza y cercanía, cada uno con el glifo y color de su tipo, descripción, foto, "hace X", distancia, estado según la comunidad y vencimiento, votos a favor / en contra (con sesión) y "Ver en el mapa"; "Reportar incidente" (formulario con GPS real, tipo, subtipo del atasco, descripción, foto por cámara o galería); detalle con comentarios y caja para comentar (con sesión). Sin sesión se consulta todo y se invita a entrar para reportar, votar y comentar (ver "Comunidad y cuentas") | `report`, `comentario`, `voto`, bucket `reportes` (Storage) |
 | **Cuenta** | **Nativa** (Supabase Auth por correo y contraseña): pestañas Entrar / Crear cuenta, "Olvidé mi contraseña" y la pantalla "Revisa tu correo"; con sesión: nombre, correo, reputación del perfil, "Mis reportes" (vigentes y vencidos, con estado y votos) y cerrar sesión. Debajo siguen Ajustes (departamento e interruptor de notificaciones por zona) y "Acerca de" con fuentes y licencias. Las direcciones de la API y la web no se pueden cambiar desde la app: vienen fijas del build (`-Psimpac.apiUrl` y `-Psimpac.webUrl`) | GoTrue (`/auth/v1`), `perfil`, `rpc mis_reportes`, DataStore (ajustes) y FCM |
 
 Estados cubiertos: cargando, error con "Reintentar", **dato desactualizado** (el titular lleva más
-de 3 h sin revisarse: franja amarilla) y **sin conexión** (cada consulta guarda su última respuesta
-en disco y, si la red falla, se muestra con franja naranja y la hora en que se guardó). Nunca se
-muestra "Normal" por algo no medido: sin titular el semáforo dice "Sin datos" y lo explica.
+de 3 h sin revisarse) y **copia guardada** (cada consulta guarda su última respuesta en disco y, si la
+consulta falla, se muestra la copia con la hora en que se guardó: "No se pudo actualizar: se muestra lo
+guardado el …"; Inicio dice "Sin conexión" o "SIFEC no responde" solo cuando lo sabe, por la red del
+teléfono o por el motivo de la copia, `Resultado.motivoCopia`). Las franjas (`AvisoDato`) son neutras:
+los colores del semáforo solo dicen el nivel de peligro. Nunca se muestra "Normal" por algo no medido:
+sin titular el semáforo dice "Sin datos" y lo explica.
 
 Colores del semáforo iguales a la web (`dominio/Nivel.kt`): normal `#15803D`, aviso `#EAB308`
 (tinta `#A16207`), alerta `#F58E27` (`#C2410C`), emergencia `#DB0404` (`#B91C1C`), sin dato gris.
@@ -248,6 +251,44 @@ segundo plano.
 Prueba en el emulador: `adb emu geo fix -78.5003 -7.1638` (Cajamarca) y tocar el botón de ubicación del
 mapa; con la ubicación del sistema apagada debe salir el aviso con "Activar".
 
+## Zona elegida y cargas (una a la vez)
+
+La zona que eligió la persona vive en Ajustes (`data/Ajustes.kt`): un departamento a mano o "Usar mi
+ubicación" (`usarGps`). Desde el 27-11-2026:
+
+- **Una sola escritura por elección.** `guardarZona(departamento)` (Inicio "cambiar" y Cuenta > Ajustes)
+  guarda el departamento y apaga `usarGps` juntos; `guardarDecisionGps(usar)` (la pantalla que explica el
+  GPS) guarda `gpsExplicado` y `usarGps` juntos. Con dos escrituras, quien sigue la zona veía un paso
+  intermedio ("Lima con GPS") y el Mapa empezaba una carga por GPS que enseguida se cancelaba.
+- **Quien muestra la zona la sigue desde Ajustes** (`Ajustes.zona` o `Ajustes.flujo`), venga el cambio de
+  Inicio o de Cuenta: Inicio, "A dónde acudir" (`AcudirViewModel`), Comunidad (vuelve a pedir los reportes
+  y los ordena desde el nuevo origen), Alertas ("Mi zona" re-filtra por el departamento guardado sin volver a
+  pedir nada) y el Mapa (ya lo hacía). Si la elección hecha en Inicio no cambia la zona (el mismo departamento
+  ya elegido a mano, sin GPS, o repetir la decisión del GPS), nadie recarga solo e Inicio pide la recarga
+  (`AjustesApp.yaEsLaZona`, `yaDecidioGps`). Antes "A dónde acudir" seguía
+  con los puntos y el "desde ..." de la zona anterior hasta tirar para actualizar (en la primera apertura,
+  medía desde el centro de Cajamarca aunque Inicio ya fuera por GPS en otro departamento) y un cambio en
+  Cuenta no llegaba a Inicio ni a Alertas. Al cambiar de zona, "A dónde acudir" vuelve a la silueta
+  mientras busca y, si la nueva carga falla, no deja los puntos de la zona anterior.
+- **Una sola carga viva por pantalla** (`ui/CargaUnica.kt`, el mismo patrón que `MapaViewModel.trabajoCarga`):
+  cada carga nueva de Inicio, "A dónde acudir" y Comunidad cancela la anterior. Una recarga por GPS espera
+  la posición hasta ~22 s (`paraZona`); antes, si en ese tiempo la persona elegía un departamento, la
+  recarga por GPS terminaba después y volvía a pintar su zona ("Cajamarca · por GPS" con Ajustes en Lima).
+- **Cancelar no alcanza si algo atrapa la cancelación** (`runCatching`, `catch (e: Exception)`): cada
+  carga llama a `ensureActive()` justo antes de escribir el estado y sus `catch` dejan pasar la
+  `CancellationException` (si no, una carga reemplazada pintaría "No se pudo..."). `Repositorio.departamentoDe`
+  ya no convierte la cancelación en "la capital más cercana" y el Mapa ya no la envuelve en `runCatching`:
+  una carga del Mapa reemplazada mientras esperaba la red escribía su centro y su posición viejos, y la carga
+  nueva los conservaba.
+- Pruebas: `CargaUnicaTest` (JVM, tiempo virtual) prueba el mecanismo con dobles locales del caso de Inicio,
+  cada uno con su control que muestra lo que pasaba antes, y cuándo hay que recargar a mano. El cableado de
+  los ViewModel no tiene prueba JVM (piden Application, DataStore y el GPS): se verifica en el emulador. Con
+  "Usar mi ubicación" y la última posición de hace más de 2 min (el emulador no manda una nueva sin
+  `geo fix`, así que la recarga espera 10 s), tirar para actualizar y elegir otro departamento en "por GPS,
+  cambiar": debe quedar ese departamento, sin "por GPS", con "A dónde acudir" desde su centro. Y en la
+  primera apertura con `geo fix` fuera de Cajamarca, tras "Usar mi ubicación", "A dónde acudir" debe decir
+  "desde tu ubicación" con los puntos de ese lugar.
+
 ## Estructura
 
 ```
@@ -286,8 +327,9 @@ appmobile/android/
     push/                              PushSifec (temas "pais" y "zona_<slug>"), ServicioMensajes
     ubicacion/                         ubicacion en primer plano (fused o LocationManager): lectura con
                                        motivo, afinado por precision, posicion para la zona
-    ui/                                Navegacion (barra de 5 y rutas de comunidad), tema, componentes y
-                                       las pantallas: inicio (con la seccion de acudir), alertas, mapa,
+    ui/                                Navegacion (barra de 5 y rutas de comunidad), tema, componentes,
+                                       CargaUnica (una sola carga viva por pantalla: la nueva cancela la
+                                       anterior) y las pantallas: inicio (con la seccion de acudir), alertas, mapa,
                                        comunidad (lista, reporte nuevo, detalle, fotos), cuenta
                                        (sesion nativa y ajustes), acudir (seccion reutilizable)
                                        inicio/, alertas/, mapa/, acudir/, cuenta/ con sus ViewModel;
@@ -336,7 +378,7 @@ Desde `appmobile/android/`:
 | Comando | Qué hace |
 |---|---|
 | `.\gradlew.bat assembleDebug` | APK de prueba firmado con la llave de depuración: `app/build/outputs/apk/debug/app-debug.apk`. Con `-Psimpac.stadiaKey=<llave>` el mapa usa Stadia Maps; sin ella, OSM (solo para desarrollar) |
-| `.\gradlew.bat testDebugUnitTest` | Pruebas JVM (`app/src/test`): parseo de las respuestas, orden de alertas, distancia, slug del tema, "hace X", regla de "a dónde acudir", pronóstico, ríos, GeoJSON y cauces, y la comunidad (peticiones de Auth y de escritura sin red, errores claros, orden y validaciones). Informe en `app/build/reports/tests/testDebugUnitTest/index.html` |
+| `.\gradlew.bat testDebugUnitTest` | Pruebas JVM (`app/src/test`): parseo de las respuestas, orden de alertas, distancia, slug del tema, "hace X", regla de "a dónde acudir", pronóstico, ríos, GeoJSON y cauces, la comunidad (peticiones de Auth y de escritura sin red, errores claros, orden y validaciones) y una sola carga viva por pantalla (`CargaUnicaTest`: la zona elegida a mano no la pisa una recarga por GPS lenta). Informe en `app/build/reports/tests/testDebugUnitTest/index.html` |
 | `.\gradlew.bat connectedDebugAndroidTest` | Prueba de Compose UI (`app/src/androidTest/InicioScreenTest.kt`) en el emulador o teléfono conectado |
 | `.\gradlew.bat bundleRelease -Psimpac.apiUrl=... -Psimpac.webUrl=...` | AAB para Play Console: `app/build/outputs/bundle/release/app-release.aab` (firmado si hay keystore). Sin las dos propiedades el build se detiene con un mensaje claro (ver "Direcciones de producción") |
 | `.\gradlew.bat assembleRelease -Psimpac.apiUrl=... -Psimpac.webUrl=...` | APK release firmado para repartir fuera de la tienda (misma regla) |
@@ -410,11 +452,22 @@ está tu zona". Sin excepciones de `pe.simpac.app` en logcat.
   "Notificaciones no configuradas en esta instalación". El plugin `com.google.gms.google-services`
   se aplica en `app/build.gradle.kts` solo si ese archivo existe.
 - Con el archivo, al prender el interruptor la app pide el permiso `POST_NOTIFICATIONS` (Android
-  13+) y se suscribe a los temas **`pais`** y **`zona_<slug>`**, donde el slug es el departamento en
+  13+) y se suscribe al tema **`zona_<slug>`** de la zona efectiva (con "Usar mi ubicación", el
+  departamento donde está el teléfono; si no, el elegido), donde el slug es el departamento en
   minúsculas, sin tildes y con los espacios como guion bajo (`zona_cajamarca`, `zona_la_libertad`,
   `zona_madre_de_dios`, `zona_callao`, `zona_lima`; `dominio/Departamentos.kt slugTema`). Al cambiar
-  de departamento se desuscribe del anterior; al apagar, de los dos.
-- `push/ServicioMensajes.kt` muestra la notificación en el canal **`alertas`** (importancia alta) con
+  de zona se desuscribe de la anterior; al apagar, de todo (`push/SuscripcionPush.kt`, un solo plan de
+  temas que se rehace al arrancar).
+- **"Avisos de todo el país"** (tema **`pais`**) es un segundo interruptor, apagado por defecto y gris
+  mientras las notificaciones de la zona están apagadas; su texto dice lo que hoy manda el backend
+  (`MensajesAjustes.DETALLE_PAIS`).
+- Si Android no da el permiso, un snackbar ofrece **"Abrir ajustes"** (la pantalla de notificaciones de
+  SIFEC). Cuenta vuelve a mirar lo que Android permite cada vez que la pantalla vuelve al frente
+  (`LifecycleResumeEffect`): al regresar con el permiso dado, se prende lo que la persona quiso prender.
+  `PushSifec.notificacionesPermitidas` también da apagado si la persona apagó solo el canal
+  "Alertas y emergencias" (importancia `NONE`), y Cuenta lo dice.
+- `push/ServicioMensajes.kt` muestra la notificación en el canal **`alertas`** (nombre visible
+  **"Alertas y emergencias"**, importancia alta) con
   la gota como ícono y el color del nivel, y al tocarla abre la app en la pestaña **Alertas** (extra
   `ruta`). Con la app en segundo plano la muestra FCM con el canal e ícono por defecto del manifest.
   El token de registro se guarda cifrado (`AlmacenSeguro`, EncryptedSharedPreferences).
@@ -628,12 +681,13 @@ y ninguna animación se repite al recomponer ni al volver a una pestaña.
 
 | Archivo | Qué hay | Cuándo usarlo |
 |---|---|---|
-| `Esqueletos.kt` | `Modifier.esqueleto(forma)` con brillo (shimmer) sobre `surfaceVariant`, correcto en modo oscuro; `EsqueletoLinea`, `EsqueletoBloque`, `EsqueletoCirculo`, `EsqueletoTarjeta` (mismo borde que `Seccion`) y `EsqueletoLista`; `ProveedorEsqueleto` / `rememberEsqueleto` (una sola transición infinita por pantalla, compartida por `LocalEsqueleto`; la banda de luz se calcula con la posición en la ventana, así que recorre toda la pantalla como una sola) | Primer cargado de una pantalla: en vez de "Cargando..." se dibuja la silueta de lo que va a aparecer. `ContenidoConEstado` ya pone el proveedor; fuera de él, envolver con `ProveedorEsqueleto` |
-| `Estados.kt` | `ContenidoConEstado(cargando, error, onReintentar, esqueleto, contenido)` cruza esqueleto, error y contenido con fundido de 220 ms y tamaño animado; `ErrorReintentar(mensaje, onReintentar)` (icono, título, mensaje, botón, aparece con fundido; antes estaba en `Comunes.kt`); `EstadoVacio(icono, titulo, texto, accionTexto, onAccion)` sobrio y centrado | Toda pantalla que lea datos; listas sin resultados ("No hay alertas vigentes...") y pantallas sin sesión |
-| `Animaciones.kt` | `Transiciones` (pestañas: fundido 200 ms; detalle: deslizamiento del 30 % + fundido 250 ms con sus inversos al volver; `aparecer` / `desaparecer` para `AnimatedVisibility`); `AparecerEscalonado(indice)` (fundido + subida de 12 dp con 35 ms por elemento, hasta 6, solo la primera vez: `rememberSaveable`); `Modifier.presionable(interactionSource)` (escala a 0,97 al pulsar); `ContadorAnimado(valor)` (el número sube o baja); `Haptica.toque / confirmar / rechazar(view)` con `HapticFeedbackConstants`, sin permisos | Entrada escalonada de las primeras tarjetas de cada pantalla, tarjetas que se tocan, contadores de votos y comentarios, vibración al votar, enviar o fallar |
+| `Esqueletos.kt` | `Modifier.esqueleto(forma)` con brillo (shimmer) sobre `surfaceVariant`, correcto en modo oscuro; `EsqueletoTexto(estilo, anchoFraccion)` (una línea que reserva el alto de línea del estilo y crece con la letra del teléfono: al llegar el texto nada salta), `EsqueletoSeccion { }` (el marco de `Seccion` para armar adentro la silueta de una tarjeta), `EsqueletoLinea` (barra de alto fijo), `EsqueletoBloque`, `EsqueletoCirculo`, `EsqueletoTarjeta` (mismo borde que `Seccion`) y `EsqueletoLista`; `ProveedorEsqueleto` / `rememberEsqueleto` (una sola transición infinita por pantalla, compartida por `LocalEsqueleto`; la banda de luz se calcula con la posición en la ventana, así que recorre toda la pantalla como una sola) | Primer cargado de una pantalla: en vez de "Cargando..." se dibuja la silueta de lo que va a aparecer. `ContenidoConEstado` ya pone el proveedor; fuera de él, envolver con `ProveedorEsqueleto` |
+| `Estados.kt` | `ContenidoConEstado(cargando, error, onReintentar, esqueleto, contenido)` cruza esqueleto, error y contenido con fundido de 220 ms y tamaño animado; `ErrorReintentar(mensaje, onReintentar, titulo)` (icono, título, mensaje, botón, aparece con fundido; neutro, sin el rojo del tema, que se confunde con el de emergencia; antes estaba en `Comunes.kt`); `EstadoVacio(icono, titulo, texto, accionTexto, onAccion)` sobrio y centrado | Toda pantalla que lea datos; listas sin resultados ("No hay alertas vigentes...") y pantallas sin sesión |
+| `Animaciones.kt` | `Transiciones` (pestañas: fundido 200 ms; detalle: deslizamiento del 30 % + fundido 250 ms con sus inversos al volver; `aparecer` / `desaparecer` para `AnimatedVisibility`); `AparecerEscalonado(indice)` (solo un fundido de 180 ms la primera vez, con `rememberSaveable`; ya no escalona ni sube, e `indice` no se usa: ninguna pantalla de datos lo llama); `Modifier.presionable(interactionSource)` (escala a 0,97 al pulsar); `ContadorAnimado(valor)` (el número sube o baja); `Haptica.toque / confirmar / rechazar(view)` con `HapticFeedbackConstants`, sin permisos | Tarjetas que se tocan, contadores de votos y comentarios, vibración al votar, enviar o fallar |
 | `Refrescar.kt` | `RefrescarAlTirar(refrescando, onRefrescar) { ... }` sobre `PullToRefreshBox` de Material 3 | Listas y pantallas con scroll que se recargan; `refrescando` es "recargando con datos ya en pantalla" (el primer cargado va con esqueleto) |
 | `Avisador.kt` | `LocalAvisador` (un `SnackbarHostState` en el `Scaffold` de `AppSifec`, encima de la barra inferior) y `Avisador.avisar(mensaje, accion, duracion, onAccion)`, con un ámbito que vive lo que la app | Confirmaciones y errores breves ("Voto registrado", "Sin conexión" con "Reintentar") desde cualquier pantalla, también justo antes de navegar |
-| `Comunes.kt` | `Seccion(titulo, modifier, accion) { ... }` (forma `medium` 14 dp, sin sombra, borde fino `outline`; `accion` opcional a la derecha del título), `bordeTarjeta()`, `AvisoDato` con tintas para claro y oscuro, `temaOscuro()`, `Cargando` (rueda, solo para esperas cortas sin silueta, como "Revisando tu sesión...") | Secciones de todas las pantallas |
+| `Comunes.kt` | `Seccion(titulo, modifier, accion) { ... }` (forma `medium` 14 dp, sin sombra, borde fino `outline`; `accion` opcional a la derecha del título), `bordeTarjeta()`, `AvisoDato(texto, fuerte)` (franja neutra sobre `surfaceVariant` con icono y borde; `fuerte`, el de atención y un borde más marcado, para una copia guardada: los colores del semáforo no se usan para avisos de la app), `temaOscuro()`, `Cargando` (rueda, solo para esperas cortas sin silueta, como "Revisando tu sesión...") | Secciones de todas las pantallas |
+| `Errores.kt` | `Errores.frase(e, base)` (la frase para la persona, nunca el mensaje crudo de la excepción), `Errores.conLoUltimo(frase)` (agrega "Se muestra lo último leído.") y `Errores.copiaGuardada(obtenidoEn)` ("No se pudo actualizar: se muestra lo guardado el …", sin culpar a la conexión) | Mensajes de error y avisos de copia guardada de los ViewModels y pantallas |
 
 `ui/Navegacion.kt` aplica `Transiciones` al `NavHost` (pestañas con fundido; `comunidad/nuevo` y
 `comunidad/{id}` entran deslizando desde la derecha y vuelven hacia la derecha) y provee el snackbar

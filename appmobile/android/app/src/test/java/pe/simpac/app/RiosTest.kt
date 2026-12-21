@@ -24,13 +24,14 @@ import pe.simpac.app.dominio.Tiempo
  */
 class RiosTest {
     private val AHORA = Tiempo.parsearMs("2026-11-23T15:00:00-05:00")!!
-    private val MASHCON = LecturaRio(estacion = "Mashcón", valor = 0.13, unidad = "m3/s", umbral_alerta = 14.0, umbral_emergencia = 18.0, estado = "normal", tendencia = "Estable")
+    // lecturas de las 14:00 del 23-11-2026; AHORA son las 15:00: al dia
+    private val MASHCON = LecturaRio(estacion = "Mashcón", fecha = "2026-11-23", hora = "14:00", valor = 0.13, unidad = "m3/s", umbral_alerta = 14.0, umbral_emergencia = 18.0, estado = "normal", tendencia = "Estable")
     private val NARANJA_HOY = AvisoLluviaSenal(tipo = "meteorologico", numero = 412, nivel = 3, en_curso = true, inicio = "2026-11-23T05:00:00+00:00", fin = null, url = "https://www.senamhi.gob.pe/?p=aviso-meteorologico-detalle&a=2026&b=412")
     // el Maranon en Borja vigila nivel bajo (umbral de emergencia por debajo del de alerta): "muy bajo" cuenta como "aviso"
-    private val BORJA = LecturaRio(estacion = "Borja", valor = 163.8, unidad = "m.s.n.m", umbral_alerta = 163.89, umbral_emergencia = 163.28, estado = "alerta", tendencia = "Descendente")
+    private val BORJA = LecturaRio(estacion = "Borja", fecha = "2026-11-23", hora = "14:00", valor = 163.8, unidad = "m.s.n.m", umbral_alerta = 163.89, umbral_emergencia = 163.28, estado = "alerta", tendencia = "Descendente")
     private val VIGILADO = RioVigiladoMapa(id = "mashcon", nombre = "Río Mashcón", departamento = "Cajamarca", estacion_ana = "Mashcón", rio_ana = "Mashcon")
-    private val CAUDAL_MASHCON = CaudalActual(estacion = "Mashcón", rio = "Mashcon", departamento = "Cajamarca", valor = 0.34, unidad = "m³/s", umbral_alerta = 14.0, umbral_emergencia = 18.0, estado = "normal", tendencia = "Descendente")
-    private val CAUDAL_BORJA = CaudalActual(estacion = "Borja", rio = "Marañón", departamento = "Loreto", valor = 163.8, unidad = "m.s.n.m", umbral_alerta = 163.89, umbral_emergencia = 163.28, estado = "alerta", tendencia = "Descendente")
+    private val CAUDAL_MASHCON = CaudalActual(estacion = "Mashcón", rio = "Mashcon", departamento = "Cajamarca", fecha = "2026-11-23", hora = "14:00", valor = 0.34, unidad = "m³/s", umbral_alerta = 14.0, umbral_emergencia = 18.0, estado = "normal", tendencia = "Descendente")
+    private val CAUDAL_BORJA = CaudalActual(estacion = "Borja", rio = "Marañón", departamento = "Loreto", fecha = "2026-11-23", hora = "14:00", valor = 163.8, unidad = "m.s.n.m", umbral_alerta = 163.89, umbral_emergencia = 163.28, estado = "alerta", tendencia = "Descendente")
 
     @Test
     fun aviso_naranja_en_curso_da_la_linea_de_la_cuenca_con_su_url() {

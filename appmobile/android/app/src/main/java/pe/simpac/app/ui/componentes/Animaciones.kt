@@ -36,25 +36,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.dp
 import androidx.navigation.NavBackStackEntry
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Specs de movimiento de la app. Cortas (150 a 300 ms) y con el easing de Material; nunca bloquean.
+ * Specs de movimiento de la app. Cortas (150 a 250 ms) y con el easing de Material; nunca bloquean y
+ * siguen la escala de animacion del sistema: con "Quitar animaciones" todo queda en su sitio al instante.
  * - Pestanas de la barra inferior: fundido de 200 ms.
  * - Detalle (comunidad/nuevo y comunidad/{id}): deslizamiento horizontal del 30 % + fundido, 250 ms,
  *   con sus inversos al volver (pop).
- * - `aparecer` / `desaparecer`: para `AnimatedVisibility` dentro de una pantalla (franjas, avisos).
+ * - `aparecerDato` / `desaparecerDato`: un aviso de datos que aparece en una pantalla (copia guardada, error de una
+ *   seccion, chips del mapa): solo fundido, 180 ms al entrar y 150 ms al salir.
+ * - `aparecer` / `desaparecer`: lo que la persona abre (un formulario, "Ver fuentes"): fundido + expandir.
+ * En las pantallas de datos nada entra escalonado, crece, rebota ni se repite: solo fundidos cortos.
  */
 object Transiciones {
     const val PESTANA_MS = 200
     const val DETALLE_MS = 250
-    const val APARECER_MS = 220
+    const val APARECER_MS = 180
+    const val DESAPARECER_MS = 150
+    /** Ya no se usa: AparecerEscalonado no escalona (queda para no romper a quien lo lea). */
     const val ESCALON_MS = 35L
+    /** Hasta cuantos elementos de una lista llevan AparecerEscalonado (el fundido de la primera vez). */
     const val MAX_ESCALONADOS = 6
     private const val FRACCION_DESLIZ = 0.3f
 
@@ -86,36 +90,43 @@ object Transiciones {
             fadeOut(tween(DETALLE_MS, easing = FastOutSlowInEasing))
     }
 
-    /** Para `AnimatedVisibility(visible, enter = Transiciones.aparecer, exit = Transiciones.desaparecer)`. */
+    /**
+     * Un aviso de datos (copia guardada, error de una seccion): solo un fundido corto. No se estira ni empuja lo de abajo
+     * con una animacion: el espacio cambia de una vez y el aviso se funde.
+     */
+    val aparecerDato: EnterTransition = fadeIn(tween(APARECER_MS, easing = FastOutSlowInEasing))
+    val desaparecerDato: ExitTransition = fadeOut(tween(DESAPARECER_MS, easing = FastOutSlowInEasing))
+
+    /**
+     * Lo que la persona abre o cierra (un formulario, "Ver fuentes", la respuesta a una accion):
+     * `AnimatedVisibility(visible, enter = Transiciones.aparecer, exit = Transiciones.desaparecer)`.
+     */
     val aparecer: EnterTransition =
         fadeIn(tween(APARECER_MS, easing = FastOutSlowInEasing)) + expandVertically(tween(APARECER_MS, easing = FastOutSlowInEasing))
     val desaparecer: ExitTransition =
-        fadeOut(tween(180, easing = FastOutSlowInEasing)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing))
+        fadeOut(tween(DESAPARECER_MS, easing = FastOutSlowInEasing)) + shrinkVertically(tween(DESAPARECER_MS, easing = FastOutSlowInEasing))
 }
 
 /**
- * Hace aparecer `contenido` con fundido y una subida de 12 dp, con un retraso de `indice` * 35 ms
- * (hasta 6 escalones; de ahi en adelante todos con el mismo retraso maximo). Solo la primera vez: se
- * recuerda con `rememberSaveable` que ya aparecio, asi que al volver a la pestana, al recomponer o al
- * volver a entrar en una lista no se repite. El fundido se aplica en `graphicsLayer` (sin recomponer).
+ * Hace aparecer `contenido` con un fundido de 180 ms, solo la primera vez: se recuerda con
+ * `rememberSaveable` que ya aparecio, asi que al volver a la pestana, al recomponer o al volver a entrar
+ * en una lista no se repite. El fundido va en `graphicsLayer` (sin recomponer).
+ *
+ * Antes cada elemento esperaba `indice` * 35 ms y subia 12 dp (entrada escalonada): en pantallas de datos
+ * eso solo demoraba la lectura, y la espera era un `delay`, que no sigue "Quitar animaciones" del sistema.
+ * `indice` queda en la firma para no cambiar a quien llama; ya no se usa.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun AparecerEscalonado(indice: Int, modifier: Modifier = Modifier, contenido: @Composable () -> Unit) {
     var yaAparecio by rememberSaveable { mutableStateOf(false) }
-    val avance = remember { Animatable(if (yaAparecio) 1f else 0f) }
+    val opacidad = remember { Animatable(if (yaAparecio) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (yaAparecio) return@LaunchedEffect
-        delay(indice.coerceIn(0, Transiciones.MAX_ESCALONADOS - 1) * Transiciones.ESCALON_MS)
-        avance.animateTo(1f, tween(Transiciones.APARECER_MS, easing = EaseOutCubic))
+        opacidad.animateTo(1f, tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing))
         yaAparecio = true
     }
-    val desplazamiento = with(LocalDensity.current) { 12.dp.toPx() }
-    Box(
-        modifier.graphicsLayer {
-            alpha = avance.value
-            translationY = (1f - avance.value) * desplazamiento
-        },
-    ) { contenido() }
+    Box(modifier.graphicsLayer { alpha = opacidad.value }) { contenido() }
 }
 
 /**

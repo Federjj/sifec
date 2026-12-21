@@ -11,12 +11,8 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -97,13 +93,12 @@ import pe.simpac.app.ubicacion.MotivoSinPosicion
 import pe.simpac.app.ubicacion.Posicion
 import pe.simpac.app.ubicacion.Ubicacion
 import pe.simpac.app.ui.EstadoCompartido
-import pe.simpac.app.ui.componentes.AparecerEscalonado
 import pe.simpac.app.ui.componentes.ErrorReintentar
+import pe.simpac.app.ui.componentes.Errores
 import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LocalAvisador
 import pe.simpac.app.ui.componentes.bordeTarjeta
 import pe.simpac.app.ui.componentes.presionable
-import pe.simpac.app.ui.componentes.temaOscuro
 
 /**
  * Pestana Mapa: mapa nativo (osmdroid) con las capas de SIFEC. Arriba, el selector de dia (Hoy /
@@ -114,10 +109,14 @@ import pe.simpac.app.ui.componentes.temaOscuro
  * Movimiento: una barra fina de progreso bajo el selector mientras el mapa o alguna capa pide datos
  * (solo si la espera pasa de 300 ms, para que un cambio rapido no parpadee); mientras llega el nivel de
  * tu zona, un chip "Leyendo tu zona..." con rueda; los chips flotantes entran y salen con fundido y un
- * deslizamiento corto; la camara vuela (500 ms) al centrar o encuadrar; el selector y la barra de capas
- * aparecen escalonados solo la primera vez. Los botones de zoom son de Material 3 (arriba a la
- * izquierda, misma superficie que el boton de ubicacion); los de osmdroid van apagados en GestorMapa.
- * Nada de esto recompone ni recrea el MapView (que vive en un `remember`).
+ * deslizamiento corto; la camara vuela (500 ms) al centrar o encuadrar. El selector y la barra de capas
+ * aparecen ya puestos (sin entradas escalonadas: es una pantalla de datos). Los botones de zoom son de
+ * Material 3 (arriba a la izquierda, misma superficie que el boton de ubicacion); los de osmdroid van
+ * apagados en GestorMapa. Nada de esto recompone ni recrea el MapView (que vive en un `remember`).
+ *
+ * Si falla una capa prendida, un chip ambar lo dice sobre el mapa (el detalle es la nota de la capa en la
+ * hoja Capas). Con la pantalla oculta (otra pestana o la app en segundo plano) el ViewModel pausa los
+ * sondeos del nowcasting y del satelite: `vm.visible` sigue a ON_START y ON_STOP.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,19 +154,27 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
 
     // onResume/onPause siguen al ciclo de vida de la pestana. El LifecycleOwner puede cambiar sin que
     // la pantalla salga de la composicion (la entrada de navegacion se reemplaza al volver a tocar la
-    // pestana); por eso este efecto solo registra el observador y NO desarma el mapa.
+    // pestana); por eso este efecto solo registra el observador y NO desarma el mapa. ON_START y ON_STOP
+    // le dicen al ViewModel si el mapa se ve: los sondeos (nowcasting, satelite) solo corren asi (android14).
     DisposableEffect(ciclo) {
         val observador = LifecycleEventObserver { _, evento ->
             when (evento) {
+                Lifecycle.Event.ON_START -> vm.visible(true)
                 Lifecycle.Event.ON_RESUME -> gestor.mapa.onResume()
                 Lifecycle.Event.ON_PAUSE -> gestor.mapa.onPause()
                 // ubicacion solo en primer plano: al irse la app al fondo se corta la espera del boton "centrar"
-                Lifecycle.Event.ON_STOP -> trabajoUbicacion.value?.cancel()
+                Lifecycle.Event.ON_STOP -> {
+                    trabajoUbicacion.value?.cancel()
+                    vm.visible(false)
+                }
                 else -> {}
             }
         }
         ciclo.lifecycle.addObserver(observador)
-        onDispose { ciclo.lifecycle.removeObserver(observador) }
+        onDispose {
+            ciclo.lifecycle.removeObserver(observador)
+            vm.visible(false)   // la pantalla se va (u otro dueno del ciclo toma el relevo y vuelve a marcarla en ON_START)
+        }
     }
     // onDetach libera tiles y capas y deja el MapView inservible: solo al salir de verdad de la pestana
     DisposableEffect(Unit) {
@@ -246,16 +253,14 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         // selector de dia: mueve a la vez los avisos de SENAMHI (por su fecha) y el pronostico por localidad
-        AparecerEscalonado(0) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 4.dp)) {
-                DiaMapa.entries.forEachIndexed { i, dia ->
-                    SegmentedButton(
-                        selected = estado.dia == dia,
-                        onClick = { if (estado.dia != dia) { Haptica.toque(vista); vm.elegirDia(dia) } },
-                        shape = SegmentedButtonDefaults.itemShape(index = i, count = DiaMapa.entries.size),
-                        label = { Text(dia.etiqueta, maxLines = 1) },
-                    )
-                }
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 4.dp)) {
+            DiaMapa.entries.forEachIndexed { i, dia ->
+                SegmentedButton(
+                    selected = estado.dia == dia,
+                    onClick = { if (estado.dia != dia) { Haptica.toque(vista); vm.elegirDia(dia) } },
+                    shape = SegmentedButtonDefaults.itemShape(index = i, count = DiaMapa.entries.size),
+                    label = { Text(dia.etiqueta, maxLines = 1) },
+                )
             }
         }
         // clipToBounds: osmdroid pinta en todo el canvas y, sin recorte, se encimaba al selector de dia
@@ -278,7 +283,7 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
             // los anchos (avisos) se parten en dos lineas dentro de ese espacio
             Column(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(start = 64.dp, end = 16.dp, top = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // chip con el nivel de tu zona (texto + color); mientras llega, un chip con rueda que dice
                 // que se esta leyendo (una silueta gris sobre el mapa claro parecia un texto que faltaba)
@@ -288,16 +293,24 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
                 val chip = recordarUltimo(estado.chip)
                 AnimatedVisibility(visible = estado.chip != null, enter = entrarChip, exit = salirChip) {
                     if (chip != null) {
+                        // el nivel lo calcula Semaforo.zona, la misma funcion y los mismos datos que el disco de Inicio;
+                        // texto con textoSobreFondo (4,5:1)
                         Text(
                             chip.texto,
-                            Modifier.background(Color(chip.nivel.fondo), RoundedCornerShape(999.dp)).padding(horizontal = 14.dp, vertical = 7.dp)
+                            Modifier.background(Color(chip.nivel.fondo), RoundedCornerShape(999.dp)).padding(horizontal = 12.dp, vertical = 8.dp)
                                 .semantics { contentDescription = "Nivel de tu zona: ${chip.texto}" },
-                            color = Color(chip.nivel.textoSobreFondo), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium,
+                            color = Color(chip.nivel.textoSobreFondo), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
+                // no dice "Sin conexión": el Repositorio da la copia por cualquier fallo (tambien con SIFEC caido)
                 AnimatedVisibility(visible = estado.deCache, enter = entrarChip, exit = salirChip) {
-                    ChipAviso("Sin conexión: se muestra lo último guardado")
+                    ChipAviso(Errores.copiaGuardada(estado.copiaEn))
+                }
+                // una capa prendida que no se pudo cargar (android18): el detalle es su nota en la hoja Capas
+                val textoFallo = recordarUltimo(estado.chipFallo)
+                AnimatedVisibility(visible = estado.chipFallo != null, enter = entrarChip, exit = salirChip) {
+                    ChipAviso(textoFallo ?: "")
                 }
                 // chip del nowcasting: que se ve (o por que no se ve nada)
                 val textoNowcast = recordarUltimo(estado.chipNowcast)
@@ -321,7 +334,7 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
 
             // zoom + y - de Material 3, uno sobre otro arriba a la izquierda (los de osmdroid van apagados):
             // zoomIn/zoomOut animan el acercamiento (250 ms) sin tocar la composicion
-            Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BotonZoom(Icons.Filled.Add, "Acercar el mapa") { Haptica.toque(vista); gestor.mapa.controller.zoomIn() }
                 BotonZoom(IconoQuitar, "Alejar el mapa") { Haptica.toque(vista); gestor.mapa.controller.zoomOut() }
             }
@@ -406,7 +419,7 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
             SmallFloatingActionButton(
                 onClick = { if (!buscandoUbicacion) { Haptica.toque(vista); centrarEnMi() } },
                 interactionSource = fuenteUbicacion,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 30.dp).presionable(fuenteUbicacion, escala = 0.92f),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 32.dp).presionable(fuenteUbicacion, escala = 0.92f),
             ) {
                 if (buscandoUbicacion) {
                     CircularProgressIndicator(
@@ -429,33 +442,31 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
                 OsmdroidSifec.atribucion + extra.joinToString("") { ", $it" },
                 Modifier.align(Alignment.BottomStart).fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
 
         // barra de capas (abajo del mapa, encima de la barra de la app)
-        AparecerEscalonado(1) {
-            Row(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val fuenteCapas = remember { MutableInteractionSource() }
-                TextButton(onClick = { Haptica.toque(vista); hojaCapas = true }, interactionSource = fuenteCapas, modifier = Modifier.presionable(fuenteCapas)) {
-                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Capas", style = MaterialTheme.typography.labelLarge)
-                }
-                Capa.entries.forEach { capa ->
-                    val prendida = capa in estado.capas
-                    FilterChip(
-                        selected = prendida,
-                        onClick = { Haptica.toque(vista); vm.alternarCapa(capa) },
-                        label = { Text(capa.corta) },
-                        // la marca dice "prendida" ademas del color
-                        leadingIcon = if (prendida) ({ Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }) else null,
-                    )
-                }
+        Row(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val fuenteCapas = remember { MutableInteractionSource() }
+            TextButton(onClick = { Haptica.toque(vista); hojaCapas = true }, interactionSource = fuenteCapas, modifier = Modifier.presionable(fuenteCapas)) {
+                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Capas", style = MaterialTheme.typography.labelLarge)
+            }
+            Capa.entries.forEach { capa ->
+                val prendida = capa in estado.capas
+                FilterChip(
+                    selected = prendida,
+                    onClick = { Haptica.toque(vista); vm.alternarCapa(capa) },
+                    label = { Text(capa.corta) },
+                    // la marca dice "prendida" ademas del color
+                    leadingIcon = if (prendida) ({ Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }) else null,
+                )
             }
         }
     }
@@ -480,15 +491,13 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
     }
 }
 
-/** Entrada y salida de los chips flotantes sobre el mapa: fundido + deslizamiento vertical corto. */
-private val entrarChip: EnterTransition =
-    fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-        slideInVertically(tween(200, easing = FastOutSlowInEasing)) { -it / 2 } +
-        expandVertically(tween(200, easing = FastOutSlowInEasing))
-private val salirChip: ExitTransition =
-    fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-        slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { -it / 2 } +
-        shrinkVertically(tween(160, easing = FastOutSlowInEasing))
+/**
+ * Entrada y salida de los chips flotantes sobre el mapa: solo un fundido corto. Son datos (el nivel de tu zona, una
+ * copia guardada, una capa que fallo): no se deslizan ni se estiran, y con "quitar animaciones" del sistema el
+ * fundido no dura nada (Compose escala las duraciones con la escala de animacion del sistema).
+ */
+private val entrarChip: EnterTransition = fadeIn(tween(180, easing = FastOutSlowInEasing))
+private val salirChip: ExitTransition = fadeOut(tween(150, easing = FastOutSlowInEasing))
 
 /**
  * Devuelve `valor` y, cuando es nulo, el ultimo no nulo que hubo: asi un chip que se esta yendo
@@ -532,16 +541,20 @@ private val IconoQuitar: ImageVector = materialIcon(name = "Filled.Remove") {
     }
 }
 
-/** Chip flotante de aviso (sin conexion, servidor que no responde): ambar/naranja segun el tema, como AvisoDato. */
+/**
+ * Chip flotante de aviso (copia guardada, capa que no se pudo cargar, servidor que no responde): neutro, como AvisoDato
+ * (superficie variante con borde y texto onSurface, 4,5:1 en claro y oscuro). El naranja queda para el nivel de peligro:
+ * un dato que falta no es un aviso de SENAMHI.
+ */
 @Composable
 private fun ChipAviso(texto: String, modifier: Modifier = Modifier) {
-    val oscuro = temaOscuro()
     Text(
         texto,
         modifier
-            .background(if (oscuro) Color(0xF2431407) else Color(0xF2FFEDD5), MaterialTheme.shapes.small)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        color = if (oscuro) Color(0xFFFDBA74) else Color(0xFF9A3412),
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f), MaterialTheme.shapes.small)
+            .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        color = MaterialTheme.colorScheme.onSurface,
         style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
 }
@@ -553,7 +566,7 @@ private fun ChipInfo(texto: String, modifier: Modifier = Modifier) {
         texto,
         modifier
             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f), MaterialTheme.shapes.small)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         color = MaterialTheme.colorScheme.onPrimaryContainer,
         style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
@@ -566,7 +579,7 @@ private fun ChipCarga(texto: String, modifier: Modifier = Modifier) {
         modifier
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), RoundedCornerShape(999.dp))
             .border(bordeTarjeta(), RoundedCornerShape(999.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
     ) {

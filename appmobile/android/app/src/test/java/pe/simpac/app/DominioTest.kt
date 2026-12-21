@@ -194,15 +194,17 @@ class DominioTest {
     // ---- rios ----
     @Test
     fun rio_toma_la_peor_senal_y_el_bajo_es_como_mucho_aviso() {
-        val normal = LecturaRio(estacion = "A", valor = 1.0, unidad = "m3/s", umbral_alerta = 10.0, umbral_emergencia = 20.0, estado = "normal")
-        val bajo = LecturaRio(estacion = "B", valor = 0.2, unidad = "m", umbral_alerta = 1.0, umbral_emergencia = 0.5, estado = "emergencia")
-        val crecido = LecturaRio(estacion = "C", valor = 25.0, unidad = "m3/s", umbral_alerta = 10.0, umbral_emergencia = 20.0, estado = "emergencia")
-        assertEquals(Nivel.NORMAL, Rios.resumir(RioCauceSenal("x", listOf(normal)), "X").nivel)
-        assertEquals(Nivel.AVISO, Rios.resumir(RioCauceSenal("x", listOf(bajo)), "X").nivel)
-        assertEquals(Nivel.EMERGENCIA, Rios.resumir(RioCauceSenal("x", listOf(normal, crecido)), "X").nivel)
-        assertEquals(Nivel.SIN_DATO, Rios.resumir(RioCauceSenal("x"), "X").nivel)
+        // lecturas de las 14:00 de hoy; son las 15:00 (una medicion de mas de 24 h no dice "normal": RiosTest)
+        val ahora = Tiempo.parsearMs("2026-11-23T15:00:00-05:00")!!
+        val normal = LecturaRio(estacion = "A", valor = 1.0, unidad = "m3/s", umbral_alerta = 10.0, umbral_emergencia = 20.0, estado = "normal", fecha = "2026-11-23", hora = "14:00")
+        val bajo = LecturaRio(estacion = "B", valor = 0.2, unidad = "m", umbral_alerta = 1.0, umbral_emergencia = 0.5, estado = "emergencia", fecha = "2026-11-23", hora = "14:00")
+        val crecido = LecturaRio(estacion = "C", valor = 25.0, unidad = "m3/s", umbral_alerta = 10.0, umbral_emergencia = 20.0, estado = "emergencia", fecha = "2026-11-23", hora = "14:00")
+        assertEquals(Nivel.NORMAL, Rios.resumir(RioCauceSenal("x", listOf(normal)), "X", ahora).nivel)
+        assertEquals(Nivel.AVISO, Rios.resumir(RioCauceSenal("x", listOf(bajo)), "X", ahora).nivel)
+        assertEquals(Nivel.EMERGENCIA, Rios.resumir(RioCauceSenal("x", listOf(normal, crecido)), "X", ahora).nivel)
+        assertEquals(Nivel.SIN_DATO, Rios.resumir(RioCauceSenal("x"), "X", ahora).nivel)
         // el aviso hidrologico naranja sube un rio tranquilo; uno en descenso no
-        assertEquals(Nivel.ALERTA, Rios.resumir(RioCauceSenal("x", listOf(normal), listOf(AvisoHidro(nivel = 3, sentido = "crecida"))), "X").nivel)
-        assertEquals(Nivel.NORMAL, Rios.resumir(RioCauceSenal("x", listOf(normal), listOf(AvisoHidro(nivel = 4, sentido = "descenso"))), "X").nivel)
+        assertEquals(Nivel.ALERTA, Rios.resumir(RioCauceSenal("x", listOf(normal), listOf(AvisoHidro(nivel = 3, sentido = "crecida"))), "X", ahora).nivel)
+        assertEquals(Nivel.NORMAL, Rios.resumir(RioCauceSenal("x", listOf(normal), listOf(AvisoHidro(nivel = 4, sentido = "descenso"))), "X", ahora).nivel)
     }
 }

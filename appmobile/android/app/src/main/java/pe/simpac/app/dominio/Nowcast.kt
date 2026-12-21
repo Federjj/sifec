@@ -13,7 +13,8 @@ import java.util.Locale
  * 30 min no se muestra nada y la capa lo dice (frontend/src/map/layers/nowcast.js). Modulo puro.
  */
 object Nowcast {
-    const val URL_VISOR = "https://www.senamhi.gob.pe/mapas/mapa-nowcasting/nowcasting-pronostico-1h.php"
+    /** El visor oficial del nowcasting en el observatorio de SENAMHI (el del sitio viejo, /mapas/mapa-nowcasting, quedo atras). */
+    const val URL_VISOR = Senamhi.NOWCASTING
     val COLOR: Map<Int, Long> = mapOf(1 to 0xFF3BA5EB, 2 to 0xFF3B3BEB, 3 to 0xFF7B2FBE)
     val NOMBRE = mapOf(1 to "moderada", 2 to "fuerte", 3 to "extrema")
     val ETIQUETA = mapOf(1 to "Lluvia moderada", 2 to "Lluvia fuerte", 3 to "Lluvia extrema (el nivel más alto de SENAMHI)")

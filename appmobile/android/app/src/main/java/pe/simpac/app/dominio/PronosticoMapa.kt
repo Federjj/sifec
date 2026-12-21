@@ -77,10 +77,14 @@ object PronosticoMapa {
         return "${t(f.tmax)}/${t(f.tmin)}"
     }
 
-    fun urlLocalidad(codigo: String): String {
-        val partes = codigo.split("-")
-        return "https://www.senamhi.gob.pe/?p=pronostico-detalle&dp=${partes.getOrNull(0) ?: ""}&localidad=${partes.getOrNull(1) ?: ""}"
-    }
+    /**
+     * Enlace de respaldo para una localidad cuando la fila no trae `url` (la vista pronostico_vigente siempre
+     * la arma): el mapa de pronosticos del observatorio de SENAMHI. El observatorio no tiene una pagina por
+     * localidad y la del sitio viejo (?p=pronostico-detalle, la que guarda la BD) puede dejar de responder
+     * en cualquier momento; el mapa del pais es la pagina oficial vigente. `codigo` queda por compatibilidad.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun urlLocalidad(codigo: String): String = Senamhi.PRONOSTICOS
 
     /** "Hoy, miércoles 19", "Mañana, jueves 20" o "Viernes 21". */
     fun diaConFecha(fecha: String, hoy: LocalDate = Tiempo.hoyPeru()): String {

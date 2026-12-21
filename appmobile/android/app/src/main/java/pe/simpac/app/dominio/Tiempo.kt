@@ -37,6 +37,33 @@ object Tiempo {
         }
     }
 
+    /**
+     * Milisegundos de una fecha "2026-12-01" y una hora "18:00" (o "6:00", "18:00:00") de Lima, como las guarda
+     * el worker para las lecturas de ANA; null si falta alguna o no se entiende.
+     */
+    fun fechaHoraMs(fecha: String?, hora: String?): Long? {
+        val f = fecha?.trim()?.take(10)?.takeIf { it.length == 10 } ?: return null
+        val h = hora?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val hh = if (Regex("^\\d:\\d\\d").containsMatchIn(h)) "0$h" else h
+        return try {
+            LocalDateTime.parse("${f}T$hh").atZone(ZONA_PERU).toInstant().toEpochMilli()
+        } catch (_: DateTimeParseException) {
+            null
+        }
+    }
+
+    /** "hoy 18:00", "ayer 18:00" o "1 dic, 18:00" en hora del Peru; "" sin hora. */
+    fun diaHora(ms: Long?, ahoraMs: Long = System.currentTimeMillis()): String {
+        if (ms == null) return ""
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        val hhmm = String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+        return when (hoyPeru(ahoraMs).toEpochDay() - f.toLocalDate().toEpochDay()) {
+            0L -> "hoy $hhmm"
+            1L -> "ayer $hhmm"
+            else -> horaCorta(ms)
+        }
+    }
+
     /** "hace 5 min", "hace 2 h", "hace 3 días"; "recién" si tiene menos de un minuto; "" si no hay fecha. */
     fun haceTexto(ms: Long?, ahoraMs: Long = System.currentTimeMillis()): String {
         if (ms == null) return ""
@@ -57,6 +84,25 @@ object Tiempo {
         val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
         return "${f.dayOfMonth} ${MESES[f.monthValue - 1]}, " + String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
     }
+
+    /**
+     * Un momento dicho dentro de una frase, en hora del Peru (frontend/src/lib/tiempo.js momentoFrase): "las 18:09"
+     * (hoy), "la 01:05", "ayer a las 18:09" o "el 1 dic" ("el 28 dic 2025" si es de otro anio).
+     */
+    fun momentoFrase(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String {
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        val hhmm = String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+        val las = "${if (hhmm.startsWith("01:")) "la" else "las"} $hhmm"
+        val hoy = hoyPeru(ahoraMs)
+        return when (hoy.toEpochDay() - f.toLocalDate().toEpochDay()) {
+            0L -> las
+            1L -> "ayer a $las"
+            else -> "el ${f.dayOfMonth} ${MESES[f.monthValue - 1]}" + (if (f.year != hoy.year) " ${f.year}" else "")
+        }
+    }
+
+    /** "desde las 18:09", "desde ayer a las 18:09" o "desde el 1 dic" (tiempo.js desdeCuando). */
+    fun desdeCuando(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String = "desde ${momentoFrase(ms, ahoraMs)}"
 
     /** "20 oct, 14:05 (hace 2 h)". */
     fun horaConHace(ms: Long?, ahoraMs: Long = System.currentTimeMillis()): String {

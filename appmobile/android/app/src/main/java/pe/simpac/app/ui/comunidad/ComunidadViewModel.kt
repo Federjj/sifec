@@ -3,21 +3,27 @@ package pe.simpac.app.ui.comunidad
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import pe.simpac.app.SifecApp
+import pe.simpac.app.data.ErrorConsulta
 import pe.simpac.app.data.ReporteVigente
 import pe.simpac.app.dominio.Comunidad
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.ReporteOrdenado
 import pe.simpac.app.ubicacion.Posicion
 import pe.simpac.app.ubicacion.Ubicacion
+import pe.simpac.app.ui.CargaUnica
+import pe.simpac.app.ui.componentes.Errores
 
 data class EstadoComunidad(
     val cargando: Boolean = true,
-    val error: String? = null,                // fallo sin lista que mostrar: la pantalla muestra el error con "Reintentar"
-    val errorRecarga: String? = null,         // fallo una recarga con la lista ya en pantalla: se avisa abajo y se consume
+    val error: String? = null,                // fallo sin lista que mostrar: la frase (Errores.frase) que la pantalla muestra con "Reintentar"
+    val errorRecarga: String? = null,         // fallo una recarga con la lista ya en pantalla: la frase del aviso de abajo; se consume
     val reportes: List<ReporteOrdenado> = emptyList(),
     val misVotos: Map<String, Int> = emptyMap(),
     val desde: String = "",                   // "tu ubicacion" o "Cajamarca (la ciudad elegida)"
@@ -41,16 +47,28 @@ class ComunidadViewModel(app: Application) : AndroidViewModel(app) {
 
     private var centro: Posicion? = null
 
-    init { cargar() }
+    // una sola carga viva: si al volver a la pestana se pide otra mientras la anterior espera el GPS, manda la
+    // nueva (antes una carga por GPS lenta podia terminar despues y reordenar desde la zona anterior)
+    private val carga = CargaUnica(viewModelScope)
+
+    init {
+        cargar()
+        // La zona elegida en Inicio o en Cuenta: los reportes se vuelven a pedir y se ordenan desde el nuevo origen
+        // (con el indicador de refresco). Antes seguia el "desde" anterior hasta volver a la pestana, y si al volver
+        // habia una carga en curso, esa (con la zona vieja) quedaba hasta la siguiente vuelta.
+        viewModelScope.launch { contenedor.ajustes.zona.drop(1).collect { cargar() } }
+    }
 
     /**
      * Pide los reportes. El primer cargado va con esqueleto; las recargas que pide la persona (tirar,
      * "Actualizar la lista", "Reintentar") con el indicador de refresco, y las automaticas al volver a
-     * la pestana o al cambiar la sesion (`silenciosa`) sin indicador. Si una recarga falla con la lista
+     * la pestana o al cambiar la sesion (`silenciosa`) sin indicador. La del cambio de zona (Ajustes.zona) va
+     * con indicador: asi volver a la pestana mientras corre no la reemplaza (la pantalla solo pide la silenciosa
+     * si no hay una carga en curso). Si una recarga falla con la lista
      * ya en pantalla, la lista se conserva y el fallo va en `errorRecarga` (la pantalla lo avisa abajo).
      */
     fun cargar(silenciosa: Boolean = false) {
-        viewModelScope.launch {
+        carga.lanzar {
             val previo = _estado.value
             _estado.value = previo.copy(cargando = if (silenciosa && previo.cargados) previo.cargando else true, error = null)
             val conf = contenedor.ajustes.actual()
@@ -64,16 +82,22 @@ class ComunidadViewModel(app: Application) : AndroidViewModel(app) {
                 val ahora = System.currentTimeMillis()
                 val vigentes = r.dato.filter { Comunidad.vigente(it, ahora) }
                 val votos = if (sesion.conSesion) runCatching { repo.misVotos(vigentes.map { it.id }) }.getOrDefault(emptyMap()) else emptyMap()
+                ensureActive()   // reemplazada por otra carga (el runCatching de los votos atrapa la cancelacion): no escribe
                 _estado.value = _estado.value.copy(
                     cargando = false, error = null, cargados = true,
                     reportes = Comunidad.ordenar(vigentes, c.lat, c.lon), misVotos = votos,
                     desde = if (posicion != null) "tu ubicación" else "${depto.capital} (la ciudad elegida)",
                     porGps = posicion != null, obtenidoEn = r.obtenidoEn, deCache = r.deCache,
                 )
+            } catch (e: CancellationException) {
+                throw e   // cancelada por una carga nueva: no es un error que avisar
             } catch (e: Exception) {
-                val motivo = e.message ?: "sin respuesta"
-                _estado.value = if (_estado.value.cargados) _estado.value.copy(cargando = false, errorRecarga = motivo)
-                else _estado.value.copy(cargando = false, error = motivo)
+                ensureActive()
+                _estado.value = if (_estado.value.cargados) {
+                    _estado.value.copy(cargando = false, errorRecarga = Errores.conLoUltimo(Errores.frase(e, "No se pudieron actualizar los reportes")))
+                } else {
+                    _estado.value.copy(cargando = false, error = Errores.frase(e, "No se pudieron cargar los reportes"))
+                }
             }
         }
     }
@@ -89,8 +113,11 @@ class ComunidadViewModel(app: Application) : AndroidViewModel(app) {
                 repo.votar(reportId, valor)
                 val nuevo = runCatching { repo.reporte(reportId).dato }.getOrNull()
                 reemplazar(reportId, nuevo, valor)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _estado.value = _estado.value.copy(votando = null, aviso = e.message ?: "No se pudo votar.", pideCuenta = false)
+                ErrorConsulta.registrar("votar", e)
+                _estado.value = _estado.value.copy(votando = null, aviso = Errores.frase(e, "No se pudo votar"), pideCuenta = false)
             }
         }
     }

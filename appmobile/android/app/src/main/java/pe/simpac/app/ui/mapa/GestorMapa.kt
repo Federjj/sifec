@@ -61,7 +61,8 @@ import kotlin.math.sin
 /** Lo que la persona toco en el mapa: la hoja inferior lo explica en lenguaje claro. */
 sealed class Seleccion {
     data class Avisos(val avisos: List<AvisoDibujo>) : Seleccion()
-    data class Rio(val rio: RioDibujo) : Seleccion()
+    /** Un rio del pais; `lat`/`lon`: donde se toco el trazo o su nombre (la hoja muestra la estacion de ANA mas cercana a ese punto). */
+    data class Rio(val rio: RioDibujo, val lat: Double? = null, val lon: Double? = null) : Seleccion()
     data class Mashcon(val mashcon: MashconDibujo) : Seleccion()
     data class EstacionRio(val estacion: EstacionRioDibujo) : Seleccion()
     data class Zona(val zona: ZonaDibujo) : Seleccion()
@@ -491,7 +492,7 @@ class GestorMapa(
                 val pulso = if (nivelZona != NivelZona.SIN_SENALES) pulso(parte, nivelZona) else null
                 val halo = linea(parte, Paleta.HALO.toInt(), 10f, 230)
                 val l = linea(parte, color, 4.5f, 255)
-                l.setOnClickListener { _, _, _ -> alTocar(Seleccion.Rio(r)); true }
+                l.setOnClickListener { _, _, pos -> alTocar(Seleccion.Rio(r, pos?.latitude, pos?.longitude)); true }
                 halos += halo; lineas += l
                 trazos += Trazo(r, halo, l, pulso, "grueso")
             }
@@ -597,7 +598,7 @@ class GestorMapa(
         for (c in cand.take(Cauces.MAX_ROTULOS)) {
             val rio = c.rio
             val m = rotulosHechos.getOrPut("rio:${rio.rioAna}:${rio.estado.cauce.estado}") {
-                rotulo(rio.nombre, rio.estado.cauce.estado) { alTocar(Seleccion.Rio(rio)) }
+                rotulo(rio.nombre, rio.estado.cauce.estado) { pos -> alTocar(Seleccion.Rio(rio, pos?.latitude, pos?.longitude)) }
             }
             m.position = gp(c.punto)
             nuevos += m
@@ -618,18 +619,31 @@ class GestorMapa(
         poner(capaRotulos, nuevos)
     }
 
-    /** Marcador de texto con el nombre de un rio (setTextIcon dibuja un bitmap: por eso se guarda y se reusa); la posicion la pone quien lo usa. */
-    private fun rotulo(nombre: String, estado: pe.simpac.app.dominio.EstadoCauce, alTocarRotulo: () -> Unit): Marker {
+    /**
+     * Marcador de texto con el nombre de un rio (setTextIcon dibuja un bitmap: por eso se guarda y se reusa); la posicion
+     * la pone quien lo usa y le llega a `alTocarRotulo` al tocarlo (la de ese momento). El texto va con la tinta oscura
+     * del estado (Nivel.tinta: 4,5:1 o mas sobre el rotulo blanco); el ambar y el naranja del trazo no se leian sobre blanco.
+     */
+    private fun rotulo(nombre: String, estado: pe.simpac.app.dominio.EstadoCauce, alTocarRotulo: (GeoPoint?) -> Unit): Marker {
         val m = Marker(mapa)
         m.setTextLabelBackgroundColor(0xE6FFFFFF.toInt())
-        m.setTextLabelForegroundColor(if (estado == pe.simpac.app.dominio.EstadoCauce.NORMAL) 0xFF0F4C81.toInt() else Paleta.cauce(estado).toInt())
+        m.setTextLabelForegroundColor(tintaRotulo(estado))
         m.setTextLabelFontSize((12 * densidad).toInt())
         m.setTextIcon(nombre)
         m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
         m.infoWindow = null
-        m.setOnMarkerClickListener { _, _ -> alTocarRotulo(); true }
+        m.setOnMarkerClickListener { marcador, _ -> alTocarRotulo(marcador.position); true }
         return m
     }
+
+    /** Tinta del nombre de un rio sobre su rotulo blanco, por estado: la del semaforo para el mismo nivel; tranquilo, azul oscuro. */
+    private fun tintaRotulo(estado: pe.simpac.app.dominio.EstadoCauce): Int = when (estado) {
+        pe.simpac.app.dominio.EstadoCauce.NORMAL -> 0xFF0F4C81
+        pe.simpac.app.dominio.EstadoCauce.ATENTO -> pe.simpac.app.dominio.Nivel.AVISO.tinta
+        pe.simpac.app.dominio.EstadoCauce.ALERTA -> pe.simpac.app.dominio.Nivel.ALERTA.tinta
+        pe.simpac.app.dominio.EstadoCauce.EMERGENCIA -> pe.simpac.app.dominio.Nivel.EMERGENCIA.tinta
+        pe.simpac.app.dominio.EstadoCauce.SD -> pe.simpac.app.dominio.Nivel.SIN_DATO.tinta
+    }.toInt()
 
     // ---- estaciones de rio (ANA) ----
     fun mostrarEstacionesRio(lista: List<EstacionRioDibujo>) {

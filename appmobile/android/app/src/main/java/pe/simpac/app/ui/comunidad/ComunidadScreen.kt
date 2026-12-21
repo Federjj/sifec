@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -41,11 +41,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import pe.simpac.app.data.EstadoSesion
 import pe.simpac.app.dominio.Comunidad
 import pe.simpac.app.dominio.Tiempo
-import pe.simpac.app.ui.componentes.AparecerEscalonado
 import pe.simpac.app.ui.componentes.AvisoDato
 import pe.simpac.app.ui.componentes.ContenidoConEstado
-import pe.simpac.app.ui.componentes.EsqueletoBloque
-import pe.simpac.app.ui.componentes.EsqueletoLinea
+import pe.simpac.app.ui.componentes.Errores
+import pe.simpac.app.ui.componentes.EsqueletoTexto
 import pe.simpac.app.ui.componentes.EstadoVacio
 import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LineaFuente
@@ -57,11 +56,12 @@ import pe.simpac.app.ui.componentes.Transiciones
 /**
  * Pestana Comunidad: reportes de vecinos vigentes (12 h), ordenados por confianza y cercania
  * (pages/Comunidad.jsx). Consultar no pide cuenta; reportar, votar y comentar si.
- * Encabezado fijo; debajo, esqueleto de tres tarjetas solo el primer cargado, error con reintentar
- * si no hay lista, o la lista (tirar para actualizar, aparicion escalonada la primera vez). Al volver
- * a la pestana o al cambiar la sesion se recarga en silencio sin tapar lo que hay; si esa recarga
- * falla, la lista se conserva y se avisa abajo con "Reintentar". "Reportar incidente" es un boton
- * flotante extendido que se encoge al bajar por la lista y sube cuando hay un aviso en pantalla.
+ * Encabezado fijo; debajo, la silueta de la lista solo el primer cargado, error con reintentar si no
+ * hay lista, o la lista (tirar para actualizar; las tarjetas llegan con el fundido del cambio de estado,
+ * sin escalonar). Al volver a la pestana o al cambiar la sesion se recarga en silencio sin tapar lo que
+ * hay; si esa recarga falla, la lista se conserva y se avisa abajo con "Reintentar". Las frases de error
+ * las arma el ViewModel (Errores.frase). "Reportar incidente" es un boton flotante extendido que se
+ * encoge al bajar por la lista y sube cuando hay un aviso en pantalla.
  */
 @Composable
 fun ComunidadScreen(
@@ -82,7 +82,7 @@ fun ComunidadScreen(
     LaunchedEffect(estado.errorRecarga) {
         val e = estado.errorRecarga ?: return@LaunchedEffect
         vm.limpiarErrorRecarga()
-        avisador.avisar("No se pudieron actualizar los reportes ($e).", accion = "Reintentar") { vm.cargar() }
+        avisador.avisar(e, accion = "Reintentar", duracion = SnackbarDuration.Long) { vm.cargar() }
     }
     // El aviso de la ultima accion sale por el snackbar global; si pide cuenta, ofrece ir a Cuenta
     LaunchedEffect(estado.aviso) {
@@ -115,7 +115,7 @@ fun ComunidadScreen(
             )
             ContenidoConEstado(
                 cargando = estado.cargando && !estado.cargados,
-                error = estado.error?.takeIf { !estado.cargados }?.let { "No se pudieron cargar los reportes ($it)." },
+                error = estado.error?.takeIf { !estado.cargados },
                 onReintentar = { vm.cargar() },
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 esqueleto = { EsqueletoComunidad(conEntrar = sesion is EstadoSesion.SinSesion) },
@@ -128,8 +128,8 @@ fun ComunidadScreen(
                     LazyColumn(
                         state = lista,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (sesion is EstadoSesion.SinSesion) {
                             item(key = "entrar") {
@@ -138,14 +138,14 @@ fun ComunidadScreen(
                         }
                         item(key = "fuente") {
                             Column(Modifier.animateItem()) {
-                                AnimatedVisibility(visible = estado.deCache, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
+                                AnimatedVisibility(visible = estado.deCache, enter = Transiciones.aparecerDato, exit = Transiciones.desaparecerDato) {
                                     AvisoDato(
-                                        "Sin conexión: se muestra lo último guardado, de las ${Tiempo.horaCorta(estado.obtenidoEn)}.",
+                                        Errores.copiaGuardada(estado.obtenidoEn),
                                         fuerte = true,
-                                        modifier = Modifier.padding(bottom = 10.dp),
+                                        modifier = Modifier.padding(bottom = 8.dp),
                                     )
                                 }
-                                LineaFuente("Distancias desde ${estado.desde}. Primero los reportes con más apoyo de la comunidad y más cercanos. Leídos a las ${Tiempo.horaCorta(estado.obtenidoEn)}.")
+                                LineaFuente("Distancias desde ${estado.desde}. Primero los reportes con más apoyo de la comunidad y más cercanos. Leídos el ${Tiempo.horaCorta(estado.obtenidoEn)}.")
                             }
                         }
                         if (estado.reportes.isEmpty()) {
@@ -159,20 +159,16 @@ fun ComunidadScreen(
                                 )
                             }
                         }
-                        itemsIndexed(estado.reportes, key = { _, ro -> ro.reporte.id }) { i, ro ->
-                            val tarjeta: @Composable () -> Unit = {
-                                TarjetaReporte(
-                                    ro = ro,
-                                    miVoto = estado.misVotos[ro.reporte.id],
-                                    votando = estado.votando == ro.reporte.id,
-                                    onVotar = { v -> if (estado.votando == null) vm.votar(ro.reporte.id, v) },
-                                    onAbrir = { abrirReporte(ro.reporte.id) },
-                                    onVerMapa = ro.reporte.lat?.let { lat -> ro.reporte.lon?.let { lon -> { verEnMapa(lat, lon) } } },
-                                )
-                            }
-                            Box(Modifier.animateItem()) {
-                                if (i < Transiciones.MAX_ESCALONADOS) AparecerEscalonado(i) { tarjeta() } else tarjeta()
-                            }
+                        items(estado.reportes, key = { ro -> ro.reporte.id }) { ro ->
+                            TarjetaReporte(
+                                ro = ro,
+                                miVoto = estado.misVotos[ro.reporte.id],
+                                votando = estado.votando == ro.reporte.id,
+                                onVotar = { v -> if (estado.votando == null) vm.votar(ro.reporte.id, v) },
+                                onAbrir = { abrirReporte(ro.reporte.id) },
+                                onVerMapa = ro.reporte.lat?.let { lat -> ro.reporte.lon?.let { lon -> { verEnMapa(lat, lon) } } },
+                                modifier = Modifier.animateItem(),
+                            )
                         }
                         item(key = "pie") {
                             // El aviso de "reporte comunitario" solo acompana a reportes; sin lista basta el pie
@@ -207,15 +203,24 @@ private fun Encabezado(onActualizar: () -> Unit, actualizando: Boolean, modifier
     }
 }
 
-/** Misma silueta que la lista: tarjeta "Entra para..." si no hay sesion, la linea de fuente y tres tarjetas de reporte. */
+/**
+ * Misma silueta que la lista, con los mismos rellenos y separaciones: la tarjeta "Entra para..." si no hay
+ * sesion, las lineas de fuente y tres tarjetas de reporte. Las alturas siguen a las del texto real
+ * (EsqueletoTexto), asi el cambio a la lista no salta.
+ */
 @Composable
 private fun EsqueletoComunidad(conEntrar: Boolean) {
+    val tipos = MaterialTheme.typography
     Column(
-        Modifier.fillMaxSize().clipToBounds().padding(start = 16.dp, end = 16.dp, top = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxSize().clipToBounds().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (conEntrar) EsqueletoBloque(104.dp, forma = MaterialTheme.shapes.medium)
-        EsqueletoLinea(anchoFraccion = 0.92f, alto = 12.dp)
+        if (conEntrar) EsqueletoEntraPara()
+        Column {
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.95f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.9f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.5f)
+        }
         repeat(3) { EsqueletoTarjetaReporte() }
     }
 }

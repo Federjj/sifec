@@ -157,13 +157,17 @@ object GeoJson {
         return Coord(cy / (6 * a), cx / (6 * a))
     }
 
-    /** Centroide del poligono mas grande (por el area de su anillo exterior). */
+    /** Centroide del poligono mas grande (por el area de su anillo exterior). Un poligono sin anillos no cuenta. */
     fun centroideMayor(g: Geometria.Poligonos): Coord? =
-        g.poligonos.maxByOrNull { abs(areaFirmada(it.first())) }?.let { centroide(it.first()) }
+        g.poligonos.filter { it.isNotEmpty() }.maxByOrNull { abs(areaFirmada(it.first())) }?.let { centroide(it.first()) }
 
-    /** Si el punto cae dentro de algun poligono (dentro del exterior y fuera de sus huecos). */
+    /**
+     * Si el punto cae dentro de algun poligono (dentro del exterior y fuera de sus huecos). Un poligono sin anillos
+     * (Geometria armada a mano, no por parsear) no contiene nada: first() lanzaba NoSuchElementException.
+     */
     fun contiene(g: Geometria.Poligonos, lat: Double, lon: Double): Boolean = g.poligonos.any { pol ->
-        enAnillo(pol.first(), lat, lon) && pol.drop(1).none { enAnillo(it, lat, lon) }
+        val exterior = pol.firstOrNull() ?: return@any false
+        enAnillo(exterior, lat, lon) && pol.drop(1).none { enAnillo(it, lat, lon) }
     }
 
     private fun enAnillo(anillo: List<Coord>, lat: Double, lon: Double): Boolean {

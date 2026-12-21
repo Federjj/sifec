@@ -12,11 +12,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Colores de SIFEC: azul de la marca y neutros claros como la web. Sin colores dinamicos del sistema
- *  para que el semaforo (dominio/Nivel.kt) sea siempre el mismo. */
+/**
+ * Colores de SIFEC: el azul de la marca y una escala de grises azulados (slate: #F8FAFC, #F1F5F9, #E2E8F0,
+ * #94A3B8, #475569, #0F172A). La web usa grises neutros (frontend/src/index.css, hsl 0 0 %); aqui los
+ * grises tiran a azul a proposito, para que fondos, bordes y contenedores acompanen al azul. Sin colores
+ * dinamicos del sistema para que el semaforo (dominio/Nivel.kt) sea siempre el mismo.
+ */
 val AzulSifec = Color(0xFF1D4ED8)
 val AzulOscuro = Color(0xFF0F172A)
 val FondoClaro = Color(0xFFF8FAFC)
@@ -96,15 +101,38 @@ private val EsquemaOscuro = darkColorScheme(
     onErrorContainer = Color(0xFFFECACA),
 )
 
+/** Cifras tabulares (OpenType "tnum"): cada digito ocupa lo mismo, asi horas, distancias y contadores no bailan al cambiar. */
+private const val CIFRAS_TABULARES = "tnum"
+
+private val BaseMaterial = Typography()
+
+private fun estilo(peso: FontWeight?, tamano: TextUnit, alto: TextUnit): TextStyle =
+    TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = peso, fontSize = tamano, lineHeight = alto, fontFeatureSettings = CIFRAS_TABULARES)
+
+private fun TextStyle.deSifec(): TextStyle = copy(fontFamily = FontFamily.SansSerif, fontFeatureSettings = CIFRAS_TABULARES)
+
+/**
+ * Tipografia: la sans del sistema (Roboto), pesos hasta SemiBold (600; los titulares eran Bold) y cifras
+ * tabulares en todos los estilos: Roboto ya trae los digitos del mismo ancho, pero las fuentes de algunos
+ * fabricantes no. Los estilos que la app no define (display, headlineSmall, titleSmall, labelMedium,
+ * labelSmall) son los de Material 3 con la misma familia y las cifras tabulares.
+ */
 val TipografiaSifec = Typography(
-    headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 36.sp),
-    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp),
-    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp),
-    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
-    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp),
-    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 16.sp),
-    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 14.sp),
+    displayLarge = BaseMaterial.displayLarge.deSifec(),
+    displayMedium = BaseMaterial.displayMedium.deSifec(),
+    displaySmall = BaseMaterial.displaySmall.deSifec(),
+    headlineLarge = estilo(FontWeight.SemiBold, 30.sp, 36.sp),
+    headlineMedium = estilo(FontWeight.SemiBold, 24.sp, 30.sp),
+    headlineSmall = BaseMaterial.headlineSmall.deSifec(),
+    titleLarge = estilo(FontWeight.SemiBold, 20.sp, 26.sp),
+    titleMedium = estilo(FontWeight.SemiBold, 16.sp, 22.sp),
+    titleSmall = BaseMaterial.titleSmall.deSifec(),
+    bodyLarge = estilo(null, 16.sp, 24.sp),
+    bodyMedium = estilo(null, 14.sp, 20.sp),
+    bodySmall = estilo(null, 12.sp, 16.sp),
+    labelLarge = estilo(FontWeight.Medium, 14.sp, TextUnit.Unspecified),
+    labelMedium = BaseMaterial.labelMedium.deSifec(),
+    labelSmall = BaseMaterial.labelSmall.deSifec(),
 )
 
 /** Esquinas: small 8 dp (franjas, chips de texto), medium 14 dp (tarjetas), large 20 dp (hojas, fotos). */

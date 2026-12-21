@@ -6,6 +6,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,37 +64,42 @@ fun EstadoVacio(
         }
         Spacer(Modifier.height(12.dp))
         Text(titulo, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(texto, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         if (accionTexto != null && onAccion != null) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = onAccion) { Text(accionTexto) }
         }
     }
 }
 
-/** Error con boton "Reintentar": icono, titulo, el mensaje y el boton; aparece con un fundido corto. */
+/**
+ * Error con boton "Reintentar": icono, titulo, el mensaje y el boton; aparece con un fundido corto.
+ * Neutro, como EstadoVacio (disco gris): el rojo del tema se confunde con el de emergencia del semaforo,
+ * y aqui no hay ningun peligro, solo un dato que no llego. El mensaje dice que paso y que hacer
+ * (ErrorConsulta.paraPersona o Errores.frase); `titulo` cambia el "No se pudo cargar" de siempre.
+ */
 @Composable
-fun ErrorReintentar(mensaje: String, onReintentar: () -> Unit, modifier: Modifier = Modifier) {
+fun ErrorReintentar(mensaje: String, onReintentar: () -> Unit, modifier: Modifier = Modifier, titulo: String = "No se pudo cargar") {
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AnimatedVisibility(
         visibleState = visible,
-        enter = fadeIn(tween(220, easing = FastOutSlowInEasing)),
+        enter = fadeIn(tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing)),
         exit = ExitTransition.None,
         modifier = modifier,
     ) {
         Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
-                Modifier.size(56.dp).background(MaterialTheme.colorScheme.errorContainer, CircleShape),
+                Modifier.size(56.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(28.dp))
+                Icon(Icons.Outlined.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
             }
             Spacer(Modifier.height(12.dp))
-            Text("No se pudo cargar", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
+            Text(titulo, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(4.dp))
             Text(mensaje, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Button(onClick = onReintentar) {
                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -103,6 +109,8 @@ fun ErrorReintentar(mensaje: String, onReintentar: () -> Unit, modifier: Modifie
     }
 }
 
+private const val DURACION_CRUCE_MS = 200
+
 private sealed interface FaseContenido {
     data object Cargando : FaseContenido
     data class Error(val mensaje: String) : FaseContenido
@@ -110,8 +118,8 @@ private sealed interface FaseContenido {
 }
 
 /**
- * Cruza entre esqueleto, error y contenido con un fundido de 220 ms y el tamano animado (sin saltos).
- * El esqueleto va dentro de un `ProveedorEsqueleto` (un solo brillo) y se anuncia como "Cargando".
+ * Cruza entre esqueleto, error y contenido con un fundido de 200 ms; el tamano cambia de una vez (no se anima: un
+ * bloque de datos que se estira no dice nada). El esqueleto es quieto y se anuncia como "Cargando".
  * Usarlo con `modifier = Modifier.fillMaxSize()` y poner el scroll (LazyColumn o verticalScroll)
  * adentro de `contenido` y de `esqueleto`, no afuera.
  */
@@ -134,9 +142,9 @@ fun ContenidoConEstado(
         modifier = modifier,
         contentKey = { it::class },
         transitionSpec = {
-            val entra = fadeIn(tween(220, easing = FastOutSlowInEasing))
-            val sale = fadeOut(tween(220, easing = FastOutSlowInEasing))
-            (entra togetherWith sale).using(SizeTransform(clip = true) { _, _ -> tween(220, easing = FastOutSlowInEasing) })
+            val entra = fadeIn(tween(DURACION_CRUCE_MS, easing = FastOutSlowInEasing))
+            val sale = fadeOut(tween(DURACION_CRUCE_MS, easing = FastOutSlowInEasing))
+            (entra togetherWith sale).using(SizeTransform(clip = true) { _, _ -> snap() })
         },
         contentAlignment = Alignment.TopStart,
         label = "contenidoConEstado",

@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Copia de seguridad (Android 12+): los ajustes si; la cache de datos y el almacen cifrado, no -->
+<!-- Copia de seguridad (Android 12+): los ajustes si; la cache de datos, el almacen cifrado, lo que es del telefono
+     (el departamento del GPS) y el estado de FCM (token y cola de temas, que son de esta instalacion), no.
+     Las suscripciones las rehace SifecApp al arrancar (push/SuscripcionPush). -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="simpac_seguro.xml" />
         <exclude domain="file" path="simpac_cache" />
+        <exclude domain="file" path="datastore/simpac_dispositivo.preferences_pb" />
+        <exclude domain="sharedpref" path="com.google.android.gms.appid.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="simpac_seguro.xml" />
         <exclude domain="file" path="simpac_cache" />
+        <exclude domain="file" path="datastore/simpac_dispositivo.preferences_pb" />
+        <exclude domain="sharedpref" path="com.google.android.gms.appid.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -43,14 +43,34 @@ data class TextoRio(
 /** Una senal de la zona de un rio con su nivel y su explicacion. */
 data class SenalZona(val clave: String, val nivel: NivelZona, val titulo: String, val texto: String, val url: String? = null)
 
-/** Resultado de estadoZona: nivel de la zona, senales ordenadas (la mas alta primero), menciones y el aviso hidrologico que manda. */
+/**
+ * Resultado de estadoZona: nivel de la zona, senales ordenadas (la mas alta primero), menciones y el aviso
+ * hidrologico de crecida que manda (`avisoHidro`, el que colorea el cauce). `hidro` es el aviso hidrologico
+ * vigente que cuenta para la zona, de crecida o con sentido indeterminado (Cauces.hidroVigente).
+ * `medicionAlDia`: la estacion de ANA tiene una medicion de las ultimas 24 h; sin ella "sin senales" no es
+ * calma (Nivel.deZona). `lecturaMs`: cuando se midio la lectura de ANA (null sin lectura o sin fecha).
+ */
 data class EstadoZona(
     val nivel: NivelZona,
     val t: TextoRio?,
     val senales: List<SenalZona>,
     val menciones: List<String>,
     val avisoHidro: AvisoHidro?,
+    val hidro: HidroVigente? = null,
+    val medicionAlDia: Boolean = false,
+    val lecturaMs: Long? = null,
 )
+
+/**
+ * El aviso hidrologico de SENAMHI que cuenta para un rio (Cauces.hidroVigente) y con que nivel de zona.
+ * `indeterminado`: SENAMHI no dice si es crecida o descenso (titulos "SITUACIÓN ACTUAL DEL NIVEL ..." sin
+ * detalle leido): un naranja o rojo asi deja la zona en "atentos", nunca en alerta ni emergencia, y no
+ * colorea el cauce; pero no desaparece.
+ */
+data class HidroVigente(val aviso: AvisoHidro, val nivel: NivelZona, val indeterminado: Boolean)
+
+/** Una lectura de ANA con su distancia al origen (GPS o ciudad elegida), en km. */
+data class LecturaCercana(val lectura: CaudalActual, val km: Double)
 
 /** Estado que muestran el cauce y el disco: el de ANA o, si es mas alto, el del aviso hidrologico. */
 data class EstadoCauceRio(val estado: EstadoCauce, val porAviso: Boolean, val color: String?)
@@ -74,6 +94,11 @@ object Cauces {
     const val ZONAS_DESDE = 12        // zonas estimadas de los rios a la vista desde este zoom
     const val ESTACIONES_DESDE = 10   // estaciones de SENAMHI
     const val ACUDIR_DESDE = 11       // puntos de "A donde acudir"
+
+    /** Una medicion de ANA de mas de 24 h ya no dice como esta el rio hoy (caudal_actual guarda ayer y hoy). */
+    const val MEDICION_VIEJA_MS = 24 * 60 * 60_000L
+    /** Hasta donde otra estacion del mismo rio en alerta importa a quien esta en el origen (rios1: 150 km). */
+    const val CERCA_KM = 150.0
 
     private val COLOR = mapOf(2 to "amarillo", 3 to "naranja", 4 to "rojo")
     private val DE_AVISO = mapOf(2 to NivelZona.ATENTOS, 3 to NivelZona.ALERTA, 4 to NivelZona.EMERGENCIA)
@@ -165,6 +190,67 @@ object Cauces {
         return "$dia ${c.hora ?: ""} (ANA)".replace("  ", " ")
     }
 
+    /** Cuando midio ANA esa lectura (fecha + hora de Lima), en ms; null si no lo dice. */
+    fun lecturaMs(c: CaudalActual): Long? = Tiempo.fechaHoraMs(c.fecha, c.hora)
+
+    /**
+     * La lectura dice como esta el rio hoy: tiene valor y se midio hace 24 h o menos. Sin fecha no se puede
+     * afirmar (lectura_caudal siempre la trae; si falta, no se toma como al dia).
+     */
+    fun medicionAlDia(c: CaudalActual, ahoraMs: Long = System.currentTimeMillis()): Boolean {
+        if (c.valor == null) return false
+        val ms = lecturaMs(c) ?: return false
+        return ahoraMs - ms <= MEDICION_VIEJA_MS
+    }
+
+    // ---- la estacion que se muestra a quien esta en un lugar (rios1) ----
+
+    /**
+     * La lectura que corresponde a quien esta en (lat, lon): la estacion mas cercana con nivel de alerta o de
+     * emergencia publicado; si ninguna lo tiene, la mas cercana con posicion. null si ninguna tiene posicion.
+     * Asi el medidor no muestra una estacion de otra provincia (o en otra magnitud, la cota de una estacion de
+     * nivel bajo) solo porque va primero en orden alfabetico. El color del trazo sigue con peorLectura.
+     */
+    fun lecturaParaOrigen(lecturas: List<CaudalActual>, lat: Double, lon: Double): LecturaCercana? {
+        val con = lecturas.filter { it.lat != null && it.lon != null }
+        val conUmbral = con.filter { it.umbral_alerta != null || it.umbral_emergencia != null }
+        return conUmbral.ifEmpty { con }
+            .map { LecturaCercana(it, Geo.distanciaKm(lat, lon, it.lat!!, it.lon!!)) }
+            .minByOrNull { it.km }
+    }
+
+    /**
+     * Otra estacion del mismo rio en alerta o emergencia de crecida, al dia y a `maxKm` o menos del origen, que
+     * no es la que se muestra: la peor y, a igual estado, la mas cercana. null si no hay. Una estacion en
+     * alerta mas lejos no se dice aqui: es de otra zona (y su departamento la tiene en alerta_actual).
+     */
+    fun otraEnAlerta(
+        lecturas: List<CaudalActual>,
+        mostrada: CaudalActual?,
+        lat: Double,
+        lon: Double,
+        ahoraMs: Long = System.currentTimeMillis(),
+        maxKm: Double = CERCA_KM,
+    ): LecturaCercana? =
+        lecturas.asSequence()
+            .filter { it != mostrada && it.lat != null && it.lon != null && medicionAlDia(it, ahoraMs) }
+            .map { it to estadoCauce(textoRio(it)).estado }
+            .filter { (_, e) -> e == EstadoCauce.ALERTA || e == EstadoCauce.EMERGENCIA }
+            .map { (c, e) -> Triple(c, e, Geo.distanciaKm(lat, lon, c.lat!!, c.lon!!)) }
+            .filter { it.third <= maxKm }
+            .sortedWith(compareByDescending<Triple<CaudalActual, EstadoCauce, Double>> { it.second.orden }.thenBy { it.third })
+            .firstOrNull()
+            ?.let { LecturaCercana(it.first, it.third) }
+
+    /** "En Picota (a 120 km) el río Huallaga está en alerta (ANA)." para el chip de otra estacion en alerta. */
+    fun textoOtraEnAlerta(o: LecturaCercana, nombreRio: String?): String {
+        val nombre = (nombreRio?.trim()?.takeIf { it.isNotEmpty() } ?: o.lectura.rio?.trim()?.takeIf { it.isNotEmpty() })
+            ?.replace(Regex("^r[ií]o\\s+", RegexOption.IGNORE_CASE), "")
+        val rio = if (nombre != null) "el río $nombre" else "el río"
+        val estado = if (estadoCauce(textoRio(o.lectura)).estado == EstadoCauce.EMERGENCIA) "emergencia" else "alerta"
+        return "En ${o.lectura.estacion} (a ${Geo.distanciaTexto(o.km)}) $rio está en $estado (ANA)."
+    }
+
     // ---- zona y cauce (lib/zonaRio.js) ----
 
     private fun vencido(fin: String?, ahoraMs: Long): Boolean {
@@ -173,9 +259,41 @@ object Cauces {
     }
 
     /**
+     * El aviso hidrologico de SENAMHI que cuenta para el rio, con una sola regla para Inicio (Rios.resumir) y el
+     * mapa (estadoZona): vigente (sin `fin` o con `fin` por venir), con nivel 2 a 4 y que no sea de descenso
+     * (vaciante). De crecida: amarillo "atentos", naranja "alerta", rojo "emergencia". Con sentido
+     * indeterminado (o sin sentido): un naranja o rojo deja "atentos" (no se sabe si es crecida, pero no se
+     * calla) y un amarillo no cuenta. Manda el de nivel de zona mas alto; a igual nivel, el de color mas alto
+     * (un rojo indeterminado antes que un amarillo de crecida: los dos dejan "atentos"); a igual color, el de crecida.
+     */
+    fun hidroVigente(avisos: List<AvisoHidro>, ahoraMs: Long = System.currentTimeMillis()): HidroVigente? =
+        avisos.asSequence()
+            .filter { it.sentido != "descenso" && DE_AVISO.containsKey(it.nivel) && !vencido(it.fin, ahoraMs) }
+            .mapNotNull { a ->
+                if (a.sentido == "crecida") HidroVigente(a, DE_AVISO.getValue(a.nivel!!), false)
+                else if (a.nivel!! >= 3) HidroVigente(a, NivelZona.ATENTOS, true)
+                else null
+            }
+            .sortedWith(
+                compareByDescending<HidroVigente> { it.nivel.orden }
+                    .thenByDescending { it.aviso.nivel ?: 0 }
+                    .thenBy { if (it.indeterminado) 1 else 0 }
+            )
+            .firstOrNull()
+
+    /** "Aviso N.º 1645, vigente hasta el 15 oct, 23:59. La estación registró 111.84 m.s.n.m." */
+    private fun textoAvisoHidro(h: AvisoHidro): String {
+        val valor = h.valor?.let { " La estación registró ${num(it)} ${if (h.unidad == "m3/s") "m³/s" else h.unidad ?: ""}." } ?: ""
+        val hasta = Tiempo.parsearMs(h.fin)?.let { ", vigente hasta el ${Tiempo.horaCorta(it)}" } ?: ""
+        return "Aviso N.º ${h.numero ?: "?"}$hasta.$valor"
+    }
+
+    /**
      * Nivel de la zona de un rio = la mas alta de sus senales: ANA (crecida), aviso hidrologico de
-     * SENAMHI (crecida, vigente), aviso de lluvias naranja o rojo en curso sobre la cuenca (deja
-     * "atentos") y lluvia medida sobre la referencia (tambien "atentos").
+     * SENAMHI (hidroVigente: de crecida con su nivel; naranja o rojo de sentido indeterminado, "atentos"),
+     * aviso de lluvias naranja o rojo en curso sobre la cuenca (deja "atentos") y lluvia medida sobre la
+     * referencia (tambien "atentos"). Una medicion de ANA de mas de 24 h no cuenta como calma
+     * (medicionAlDia = false y una mencion con su hora); su alerta si se dice, con la hora.
      */
     fun estadoZona(
         caudal: CaudalActual?,
@@ -188,35 +306,59 @@ object Cauces {
         val menciones = mutableListOf<String>()
         val t = caudal?.let { textoRio(it) }
         val unidad = caudal?.unidad ?: ""
+        val lecturaMs = caudal?.let { lecturaMs(it) }
+        val alDia = caudal != null && medicionAlDia(caudal, ahoraMs)
 
-        // 1. ANA (crecida; un rio muy bajo no se desborda)
+        // 1. ANA (crecida; un rio muy bajo no se desborda). Una medicion de mas de 24 h no prueba calma, pero su
+        //    alerta se sigue diciendo con su hora: es lo ultimo que se sabe del rio.
         if (t != null && !t.bajo && caudal != null) {
             val medida = caudal.valor?.let { "${num(it)} $unidad" }
+            val cuando = if (!alDia && lecturaMs != null) " Es su última medición, del ${Tiempo.horaCorta(lecturaMs)}." else ""
             when (t.estado) {
-                EstadoCauce.EMERGENCIA -> senales += SenalZona("ana", NivelZona.EMERGENCIA, "El río pasó su nivel de emergencia (ANA)", "Lleva $medida; su nivel de emergencia es ${num(t.ue)} $unidad.")
-                EstadoCauce.ALERTA -> senales += SenalZona("ana", NivelZona.ALERTA, "El río pasó su nivel de alerta (ANA)", "Lleva $medida; su nivel de alerta es ${num(t.ua)} $unidad.")
-                EstadoCauce.ATENTO -> senales += SenalZona("ana", NivelZona.ATENTOS, "El río está cerca de su nivel de alerta", "${t.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.")
+                EstadoCauce.EMERGENCIA -> senales += SenalZona("ana", NivelZona.EMERGENCIA, "El río pasó su nivel de emergencia (ANA)", "Lleva $medida; su nivel de emergencia es ${num(t.ue)} $unidad.$cuando")
+                EstadoCauce.ALERTA -> senales += SenalZona("ana", NivelZona.ALERTA, "El río pasó su nivel de alerta (ANA)", "Lleva $medida; su nivel de alerta es ${num(t.ua)} $unidad.$cuando")
+                EstadoCauce.ATENTO -> senales += SenalZona("ana", NivelZona.ATENTOS, "El río está cerca de su nivel de alerta", "${t.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.$cuando")
                 else -> {}
             }
         }
-        if (caudal == null) menciones += "ANA no tiene una medición reciente de la estación de este río."
+        when {
+            caudal == null || caudal.valor == null -> menciones += "ANA no tiene una medición reciente de la estación de este río."
+            !alDia && lecturaMs != null -> menciones += "ANA no envía mediciones de la estación de este río desde el ${Tiempo.horaCorta(lecturaMs)}."
+            !alDia -> menciones += "ANA no dice cuándo midió la estación de este río."
+        }
 
-        // 2. aviso hidrologico de SENAMHI (solo crecida, vigente)
-        val hidro = avisosHidro
-            .filter { it.sentido == "crecida" && DE_AVISO.containsKey(it.nivel) && !vencido(it.fin, ahoraMs) }
-            .maxByOrNull { it.nivel ?: 0 }
-        if (hidro != null) {
-            val nivel = DE_AVISO.getValue(hidro.nivel!!)
-            val valor = hidro.valor?.let { " La estación registró ${num(it)} ${if (hidro.unidad == "m3/s") "m³/s" else hidro.unidad ?: ""}." } ?: ""
-            val hasta = Tiempo.parsearMs(hidro.fin)?.let { ", vigente hasta el ${Tiempo.horaCorta(it)}" } ?: ""
-            senales += SenalZona("hidro", nivel, "Aviso hidrológico ${COLOR[hidro.nivel]} de SENAMHI para el río", "Aviso N.º ${hidro.numero ?: "?"}$hasta.$valor", hidro.url)
-            val visto = Tiempo.parsearMs(hidro.visto_en)
-            if (visto != null && ahoraMs - visto > 3 * 3_600_000L) {
+        // 2. avisos hidrologicos de SENAMHI vigentes (hidroVigente: la misma regla que Inicio). El de crecida con su
+        //    nivel; uno naranja o rojo de sentido indeterminado deja "atentos" y se dice aparte si es de color mas alto
+        //    que el de crecida (nunca se calla un naranja o un rojo)
+        val vigente = hidroVigente(avisosHidro, ahoraMs)
+        val crecida = hidroVigente(avisosHidro.filter { it.sentido == "crecida" }, ahoraMs)
+        val indeterminado = hidroVigente(avisosHidro.filter { it.sentido != "crecida" }, ahoraMs)
+            ?.takeIf { i -> crecida == null || (i.aviso.nivel ?: 0) > (crecida.aviso.nivel ?: 0) }
+        if (crecida != null) {
+            val h = crecida.aviso
+            senales += SenalZona("hidro", crecida.nivel, "Aviso hidrológico ${COLOR[h.nivel]} de SENAMHI para el río", textoAvisoHidro(h), h.url)
+        }
+        if (indeterminado != null) {
+            val h = indeterminado.aviso
+            val color = COLOR[h.nivel]
+            senales += SenalZona(
+                "hidro_indeterminado", indeterminado.nivel, "Aviso hidrológico $color de SENAMHI para el río",
+                "SENAMHI emitió un aviso hidrológico $color para el río; no indica si es crecida o descenso. ${textoAvisoHidro(h)}", h.url,
+            )
+        }
+        vigente?.aviso?.visto_en?.let { Tiempo.parsearMs(it) }?.let { visto ->
+            if (ahoraMs - visto > 3 * 3_600_000L) {
                 menciones += "La web de SENAMHI no responde desde el ${Tiempo.horaCorta(visto)}: este es su último aviso conocido para el río."
             }
         }
+        // el que colorea el cauce y manda en la hoja: solo el de crecida
+        val hidro = crecida?.aviso
         val sinNivel = avisosHidro.firstOrNull { it.sentido == "crecida" && it.nivel == null && !vencido(it.fin, ahoraMs) }
-        if (sinNivel != null && hidro == null) menciones += "SENAMHI publicó un aviso hidrológico para el río (N.º ${sinNivel.numero ?: "?"}) sin indicar su nivel."
+        if (sinNivel != null && vigente == null) menciones += "SENAMHI publicó un aviso hidrológico para el río (N.º ${sinNivel.numero ?: "?"}) sin indicar su nivel."
+        val amarilloIndeterminado = avisosHidro.firstOrNull { it.sentido != "crecida" && it.sentido != "descenso" && it.nivel == 2 && !vencido(it.fin, ahoraMs) }
+        if (amarilloIndeterminado != null && vigente == null) {
+            menciones += "SENAMHI emitió un aviso hidrológico amarillo para el río (N.º ${amarilloIndeterminado.numero ?: "?"}); no indica si es crecida o descenso."
+        }
 
         // 3. avisos de lluvia sobre la cuenca
         val fuerteHoy = avisosLluvia.filter { it.en_curso && (it.nivel ?: 0) >= 3 }.maxByOrNull { it.nivel ?: 0 }
@@ -244,7 +386,7 @@ object Cauces {
 
         senales.sortByDescending { it.nivel.orden }
         val nivel = senales.maxByOrNull { it.nivel.orden }?.nivel ?: NivelZona.SIN_SENALES
-        return EstadoZona(nivel, t, senales, menciones, hidro)
+        return EstadoZona(nivel, t, senales, menciones, hidro, vigente, alDia, lecturaMs)
     }
 
     private fun pasa1h(e: LluviaCuenca): Boolean {
@@ -262,11 +404,16 @@ object Cauces {
         return u6 > 0 && p6 > u6
     }
 
-    /** Estado del cauce y el disco: ANA o, si es mas alto, el aviso hidrologico. Un rio muy bajo cuenta como normal. */
-    fun estadoCauce(t: TextoRio?, avisoHidro: AvisoHidro? = null): EstadoCauceRio {
+    /**
+     * Estado del cauce y el disco: ANA o, si es mas alto, el aviso hidrologico. Un rio muy bajo cuenta como normal.
+     * Con `alDia = false` (la medicion tiene mas de 24 h) un rio tranquilo pasa a "sin dato": una medicion vieja no
+     * prueba calma. Su alerta, en cambio, se sigue mostrando (es lo ultimo que se sabe).
+     */
+    fun estadoCauce(t: TextoRio?, avisoHidro: AvisoHidro? = null, alDia: Boolean = true): EstadoCauceRio {
         val ana = when {
             t == null -> EstadoCauce.SD
-            t.bajo -> EstadoCauce.NORMAL
+            t.bajo -> if (alDia) EstadoCauce.NORMAL else EstadoCauce.SD
+            !alDia && t.estado == EstadoCauce.NORMAL -> EstadoCauce.SD
             else -> t.estado
         }
         val aviso = avisoHidro?.let { CAUCE_DE_AVISO[it.nivel] }
@@ -293,10 +440,14 @@ object Cauces {
         caudales.firstOrNull { sinTildes(it.estacion) == sinTildes(rio.estacion_ana) && sinTildes(it.rio) == sinTildes(rio.rio_ana) }
 
     /** Filas de caudal_actual de un trazo: mismo rio y la estacion en su lista, sin tildes ni mayusculas. */
-    fun lecturasDelCauce(fila: RioCauceMapa, caudales: List<CaudalActual>): List<CaudalActual> {
-        val rio = sinTildes(fila.rio)
-        val estaciones = fila.estaciones.map { sinTildes(it) }
-        return caudales.filter { sinTildes(it.rio) == rio && sinTildes(it.estacion) in estaciones }
+    fun lecturasDelCauce(fila: RioCauceMapa, caudales: List<CaudalActual>): List<CaudalActual> =
+        lecturasDelCauce(fila.rio, fila.estaciones, caudales)
+
+    /** Lo mismo con el rio y las estaciones sueltos (rio_cauce_mapa sin geometria: RioCauceResumen). */
+    fun lecturasDelCauce(rio: String?, estacionesDelRio: List<String>, caudales: List<CaudalActual>): List<CaudalActual> {
+        val r = sinTildes(rio)
+        val estaciones = estacionesDelRio.map { sinTildes(it) }
+        return caudales.filter { sinTildes(it.rio) == r && sinTildes(it.estacion) in estaciones }
     }
 
     /** Empareja los trazos con las estaciones de ANA; salta los vigilados (el Mashcon se dibuja aparte). */
@@ -316,13 +467,19 @@ object Cauces {
         return Emparejados(rios, sinTrazo)
     }
 
-    /** La estacion que manda en un rio con varias: la de peor estado de crecida (nivel bajo cuenta como normal); en empate, la primera. */
-    fun peorLectura(lecturas: List<CaudalActual>): CaudalActual? {
+    /**
+     * La estacion que manda en el color de un rio con varias: la de peor estado de crecida (nivel bajo cuenta como
+     * normal); en empate, la primera. Con `ahoraMs`, en empate gana una medicion al dia sobre una vieja (asi un
+     * rio con una estacion al dia no se pinta "sin dato" por otra que dejo de medir).
+     */
+    fun peorLectura(lecturas: List<CaudalActual>, ahoraMs: Long? = null): CaudalActual? {
         var peor: CaudalActual? = null
         var orden = -1
+        var peorAlDia = false
         for (c in lecturas) {
             val i = estadoCauce(textoRio(c)).estado.orden
-            if (i > orden) { peor = c; orden = i }
+            val alDia = ahoraMs != null && medicionAlDia(c, ahoraMs)
+            if (i > orden || (i == orden && alDia && !peorAlDia)) { peor = c; orden = i; peorAlDia = alDia }
         }
         return peor
     }
@@ -340,10 +497,10 @@ object Cauces {
         lluviaCuenca: List<LluviaCuenca> = emptyList(),
         ahoraMs: Long = System.currentTimeMillis(),
     ): EstadoRio {
-        val peor = peorLectura(lecturas)
+        val peor = peorLectura(lecturas, ahoraMs)
         val zona = estadoZona(peor, avisosHidro, avisosLluvia, lluviaCuenca, ahoraMs)
         val t = peor?.let { textoRio(it) }
-        return EstadoRio(peor, t, zona, estadoCauce(t, zona.avisoHidro))
+        return EstadoRio(peor, t, zona, estadoCauce(t, zona.avisoHidro, zona.medicionAlDia))
     }
 
     /** En alerta o emergencia de crecida (el trazo se ve de color aun con el mapa alejado). */

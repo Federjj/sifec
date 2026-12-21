@@ -4,15 +4,18 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import pe.simpac.app.SifecApp
+import pe.simpac.app.data.ErrorConsulta
 import pe.simpac.app.dominio.Comunidad
 import pe.simpac.app.ubicacion.MotivoSinPosicion
 import pe.simpac.app.ubicacion.Ubicacion
+import pe.simpac.app.ui.componentes.Errores
 
 /** Como va la ubicacion del reporte. */
 enum class EstadoGps { BUSCANDO, LISTA, SIN_PERMISO, UBICACION_APAGADA, SIN_SENAL, FUERA_DEL_PERU }
@@ -147,23 +150,31 @@ class ReporteNuevoViewModel(app: Application) : AndroidViewModel(app) {
                 var fotoUrl: String? = null
                 if (e.fotoUri != null) {
                     _estado.value = _estado.value.copy(enviando = "foto")
-                    val jpeg = try { Fotos.reducirJpeg(getApplication(), e.fotoUri) } catch (ex: Exception) {
+                    val jpeg = try { Fotos.reducirJpeg(getApplication(), e.fotoUri) } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        ErrorConsulta.registrar("procesar foto", ex)
                         _estado.value = _estado.value.copy(
                             enviando = null, rechazos = _estado.value.rechazos + 1,
                             aviso = "No se pudo procesar la foto. Prueba con otra o envía el reporte sin foto.",
                         )
                         return@launch
                     }
-                    val uid = sesion.usuarioId ?: throw pe.simpac.app.data.ErrorConsulta(Comunidad.SESION_VENCIDA)
+                    val uid = sesion.usuarioId ?: throw ErrorConsulta(Comunidad.SESION_VENCIDA)
                     fotoUrl = repo.subirFoto(jpeg, uid)
                 }
                 _estado.value = _estado.value.copy(enviando = "reporte")
                 val creado = repo.crearReporte(e.tipo!!, e.subtipo, e.descripcion.trim().ifBlank { null }, fotoUrl, e.lat!!, e.lon!!)
                 _estado.value = _estado.value.copy(enviando = null, creadoId = creado.id)
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
+                // la frase dice que paso (la sesion vencio, el servidor lo rechazo...) y en que paso fallo
+                val enFoto = _estado.value.enviando == "foto"
+                ErrorConsulta.registrar(if (enFoto) "subir foto" else "enviar reporte", ex)
                 _estado.value = _estado.value.copy(
                     enviando = null, rechazos = _estado.value.rechazos + 1,
-                    aviso = ex.message ?: "No se pudo enviar el reporte. Inténtalo de nuevo en un momento.",
+                    aviso = Errores.frase(ex, if (enFoto) "No se pudo subir la foto" else "No se pudo enviar el reporte"),
                 )
             }
         }

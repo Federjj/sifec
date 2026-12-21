@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,22 +55,15 @@ import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ui.Intents
 import pe.simpac.app.ui.componentes.AvisoDato
 import pe.simpac.app.ui.componentes.BotonEnlace
+import pe.simpac.app.ui.componentes.Errores
 import pe.simpac.app.ui.componentes.EsqueletoBloque
-import pe.simpac.app.ui.componentes.EsqueletoLinea
+import pe.simpac.app.ui.componentes.EsqueletoTexto
 import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LineaFuente
 import pe.simpac.app.ui.componentes.ProveedorEsqueleto
 import pe.simpac.app.ui.componentes.Seccion
 import pe.simpac.app.ui.componentes.Transiciones
 import pe.simpac.app.ui.componentes.presionable
-
-/** Numeros de emergencia nacionales (copia de frontend/src/data/emergencias.js, verificados el 14-10-2026 en gob.pe). */
-private val NUMEROS = listOf(
-    Triple("105", "Policía Nacional", null),
-    Triple("116", "Bomberos", null),
-    Triple("115", "Defensa Civil (INDECI)", null),
-    Triple("106", "SAMU, ambulancia", "gob.pe no lista a Cajamarca entre las regiones con SAMU"),
-)
 
 /** Fases de la parte que carga de la seccion (los numeros nacionales se ven siempre). */
 private enum class FaseAcudir { CARGANDO, ERROR, CONTENIDO }
@@ -86,8 +80,9 @@ private val DESCENSO_TEXTO_LLAMAR = 14.dp
  * Seccion "A donde acudir" de Inicio (antes era una pestana): los 3 puntos mas cercanos (salud 24 h si
  * esta a menos de 15 km o el mas cercano, comisaria, bomberos) en 30 km alrededor de la posicion (GPS o
  * centro del departamento), con distancia en linea recta, telefono, "Como llegar", fuente y fecha; y
- * los numeros nacionales. El mapa tiene la capa con todos los puntos. Mientras carga se ve la silueta
- * de las 3 filas; con puntos ya en pantalla, una recarga fallida solo deja una nota con "Reintentar".
+ * los numeros nacionales (NumerosEmergencia: la nota del SAMU va segun el departamento). El mapa tiene la
+ * capa con todos los puntos. Mientras carga se ve la silueta de las 3 filas; con puntos ya en pantalla, una
+ * recarga fallida solo deja una nota con "Reintentar". Las frases de error las arma el ViewModel.
  */
 @Composable
 fun AcudirResumen(vm: AcudirViewModel = viewModel()) {
@@ -103,13 +98,17 @@ fun AcudirResumen(vm: AcudirViewModel = viewModel()) {
         AnimatedContent(targetState = fase, modifier = Modifier.fillMaxWidth(), transitionSpec = { fundido() }, label = "acudir") { f ->
             when (f) {
                 FaseAcudir.CARGANDO -> ProveedorEsqueleto { EsqueletoAcudir() }
-                FaseAcudir.ERROR -> NotaError("No se pudieron leer los puntos (${estado.error}).", onReintentar = { vm.cargar() })
+                FaseAcudir.ERROR -> NotaError(estado.error ?: "No se pudieron leer los puntos.", onReintentar = { vm.cargar() })
                 FaseAcudir.CONTENIDO -> Column(Modifier.fillMaxWidth()) {
-                    AnimatedVisibility(visible = estado.deCache, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
-                        AvisoDato("Sin conexión: se muestra lo último guardado, de las ${Tiempo.horaCorta(estado.obtenidoEn)}.", Modifier.padding(bottom = 8.dp), fuerte = true)
+                    AnimatedVisibility(visible = estado.deCache, enter = Transiciones.aparecerDato, exit = Transiciones.desaparecerDato) {
+                        AvisoDato(Errores.copiaGuardada(estado.obtenidoEn), Modifier.padding(bottom = 8.dp), fuerte = true)
                     }
-                    AnimatedVisibility(visible = estado.error != null && estado.cargado, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
-                        NotaError("No se pudo actualizar la lista (${estado.error}). Se muestra lo último leído.", onReintentar = { vm.cargar() })
+                    val errorRecarga = estado.error?.takeIf { estado.cargado }
+                    val memoria = remember { arrayOfNulls<String>(1) }
+                    if (errorRecarga != null) memoria[0] = errorRecarga
+                    AnimatedVisibility(visible = errorRecarga != null, enter = Transiciones.aparecerDato, exit = Transiciones.desaparecerDato) {
+                        // recuerda la frase mientras se cierra, para que no quede vacia en el fundido
+                        NotaError(memoria[0] ?: "", onReintentar = { vm.cargar() })
                     }
                     Text("Lo más cercano desde ${estado.desde} (en línea recta, hasta ${Acudir.RADIO_KM.toInt()} km):", style = MaterialTheme.typography.bodyMedium)
                     if (estado.puntos.isEmpty()) {
@@ -128,10 +127,10 @@ fun AcudirResumen(vm: AcudirViewModel = viewModel()) {
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         Text("Llama a", style = MaterialTheme.typography.labelLarge)
-        NUMEROS.forEachIndexed { i, (numero, servicio, nota) ->
+        NumerosEmergencia.lista(estado.departamento).forEachIndexed { i, (numero, servicio, nota) ->
             if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().heightIn(min = ALTO_FILA_LLAMAR), verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f).padding(top = DESCENSO_TEXTO_LLAMAR, bottom = 10.dp)) {
+                Column(Modifier.weight(1f).padding(top = DESCENSO_TEXTO_LLAMAR, bottom = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(numero, style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.width(8.dp))
@@ -150,17 +149,20 @@ fun AcudirResumen(vm: AcudirViewModel = viewModel()) {
     }
 }
 
-/** Cruce con fundido y tamano animado entre esqueleto, error y contenido. */
+/** Cruce con fundido entre esqueleto, error y contenido; el tamano cambia de una vez (no se anima). */
 private fun <T> AnimatedContentTransitionScope<T>.fundido(): ContentTransform =
-    (fadeIn(tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(150, easing = FastOutSlowInEasing)))
-        .using(SizeTransform(clip = false) { _, _ -> tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing) })
+    (fadeIn(tween(Transiciones.APARECER_MS, easing = FastOutSlowInEasing)) togetherWith fadeOut(tween(Transiciones.DESAPARECER_MS, easing = FastOutSlowInEasing)))
+        .using(SizeTransform(clip = false) { _, _ -> snap() })
 
-/** Error compacto dentro de la tarjeta (icono con nombre, texto y "Reintentar"); el error grande del kit es para pantallas enteras. */
+/**
+ * Error compacto dentro de la tarjeta (icono, la frase y "Reintentar"); el error grande del kit es para
+ * pantallas enteras. Icono neutro: el rojo queda para el nivel "emergencia"; la frase ya dice que fallo.
+ */
 @Composable
 private fun NotaError(texto: String, onReintentar: () -> Unit) {
     val fuente = remember { MutableInteractionSource() }
     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.Warning, contentDescription = "Error", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+        Icon(Icons.Outlined.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(texto, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         TextButton(onClick = onReintentar, interactionSource = fuente, modifier = Modifier.presionable(fuente)) { Text("Reintentar") }
@@ -170,12 +172,12 @@ private fun NotaError(texto: String, onReintentar: () -> Unit) {
 /** Estado vacio sobrio para dentro de la tarjeta: icono en disco neutro, titulo y explicacion. */
 @Composable
 private fun VacioCompacto(titulo: String, texto: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Place, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            Icon(Icons.Outlined.Place, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -220,7 +222,7 @@ private fun PuntoCompacto(pc: PuntoCercano) {
                     modifier = Modifier.presionable(fuenteLlamar),
                 ) {
                     Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text("Llamar ${p.telefono}")
                 }
             } else {
@@ -242,22 +244,33 @@ private fun PuntoCompacto(pc: PuntoCercano) {
 
 private val Pastilla = RoundedCornerShape(999.dp)
 
+/**
+ * Silueta de la frase "Lo más cercano desde..." y de tres PuntoCompacto, linea por linea con los mismos
+ * estilos (EsqueletoTexto) y separaciones; la fila de botones mide 48 dp como la real (el area tactil de
+ * sus botones de 40 dp). Asi, al llegar los puntos, nada salta.
+ */
 @Composable
 private fun EsqueletoAcudir() {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        EsqueletoLinea(anchoFraccion = 0.85f, alto = 12.dp)
+    val tipos = MaterialTheme.typography
+    Column(Modifier.fillMaxWidth()) {
+        EsqueletoTexto(tipos.bodyMedium, anchoFraccion = 0.9f)
+        EsqueletoTexto(tipos.bodyMedium, anchoFraccion = 0.4f)
         repeat(3) { i ->
-            if (i > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                EsqueletoLinea(anchoFraccion = 0.75f, alto = 14.dp, modifier = Modifier.weight(1f))
-                EsqueletoLinea(alto = 12.dp, modifier = Modifier.width(48.dp))
+            if (i > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            else Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    EsqueletoTexto(tipos.titleSmall, anchoFraccion = 0.75f)
+                    EsqueletoTexto(tipos.bodyMedium, anchoFraccion = 0.9f)
+                }
+                Spacer(Modifier.width(12.dp))
+                EsqueletoTexto(tipos.titleSmall, modifier = Modifier.width(56.dp))
             }
-            EsqueletoLinea(anchoFraccion = 0.9f, alto = 12.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EsqueletoBloque(36.dp, Modifier.width(132.dp), Pastilla)
-                EsqueletoBloque(36.dp, Modifier.width(100.dp), Pastilla)
+            Row(Modifier.height(48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                EsqueletoBloque(40.dp, Modifier.width(144.dp), Pastilla)
+                EsqueletoBloque(40.dp, Modifier.width(104.dp), Pastilla)
             }
-            EsqueletoLinea(anchoFraccion = 0.6f, alto = 10.dp)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.6f)
         }
     }
 }

@@ -3,18 +3,18 @@ package pe.simpac.app.ui.mapa
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -32,6 +32,7 @@ import pe.simpac.app.data.PronosticoLocalidad
 import pe.simpac.app.data.PuntoAcudir
 import pe.simpac.app.data.ReporteVigente
 import pe.simpac.app.data.Resultado
+import pe.simpac.app.data.RioCauceResumen
 import pe.simpac.app.data.RioCauceSenal
 import pe.simpac.app.data.RioCauceZonaMapa
 import pe.simpac.app.data.RioIncidente
@@ -44,6 +45,7 @@ import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.DiaMapa
+import pe.simpac.app.dominio.EntradaZona
 import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.EstadoCauceRio
 import pe.simpac.app.dominio.EstadoRio
@@ -57,12 +59,12 @@ import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.NivelZona
 import pe.simpac.app.dominio.Nowcast
 import pe.simpac.app.dominio.PronosticoMapa
+import pe.simpac.app.dominio.Semaforo
 import pe.simpac.app.dominio.TextoRio
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ubicacion.Lectura
 import pe.simpac.app.ubicacion.Posicion
 import pe.simpac.app.ubicacion.Ubicacion
-import java.io.IOException
 
 /** Los grupos del panel de capas, en el orden de la web (map/layers/index.js GRUPOS). */
 object GruposCapa {
@@ -177,7 +179,10 @@ data class ZonaDibujo(
     val esMashcon: Boolean,
 )
 
-/** Disco de una estacion de rio de ANA con su estado (o el del aviso hidrologico de su rio). */
+/**
+ * Disco de una estacion de rio de ANA con su estado (o el del aviso hidrologico de su rio). `alDia`: la medicion
+ * tiene 24 h o menos; si no, un disco tranquilo pasa a gris ("sin dato"): una medicion vieja no prueba calma.
+ */
 data class EstacionRioDibujo(
     val caudal: CaudalActual,
     val t: TextoRio,
@@ -188,6 +193,7 @@ data class EstacionRioDibujo(
     val aviso: AvisoHidro?,
     val colorAviso: String?,
     val fuenteTrazo: String?,
+    val alDia: Boolean = true,
 )
 
 /** La franja de atencion referencial de un rio del pais en alerta o emergencia (rio_cauce_mapa.franja). */
@@ -228,9 +234,10 @@ data class EstadoMapa(
     val estaciones: List<EstacionSenamhi> = emptyList(),
     val acudir: List<PuntoAcudir> = emptyList(),
     val fuentes: List<String> = emptyList(),
-    val avisosParciales: List<String> = emptyList(),
+    val notaRios: String? = null,                         // si los niveles de ANA estan al dia (TextosMapa.notaRios)
     val deCache: Boolean = false,
     val obtenidoEn: Long? = null,
+    val copiaEn: Long? = null,                            // la fecha mas vieja de las copias en disco que se muestran (avisos, niveles, cauces)
     val obtenidoAvisosEn: Long? = null,
     val obtenidoAcudirEn: Long? = null,
     val obtenidoEstacionesEn: Long? = null,
@@ -257,7 +264,7 @@ data class EstadoMapa(
     val reportes: List<ReporteVigente> = emptyList(),
     val obtenidoReportesEn: Long? = null,
     val franjas: List<FranjaDibujo> = emptyList(),
-    val errores: Map<Capa, String> = emptyMap(),          // "No se pudo cargar ..." por capa
+    val errores: Map<Capa, String> = emptyMap(),          // "No se pudo cargar ..." por capa (su nota en la hoja Capas)
     val cargandoCapas: Set<Capa> = emptySet(),            // capas que estan pidiendo datos ahora mismo (solo para el indicador)
 ) {
     /** Verdadero mientras el mapa o alguna capa pide datos (la barra fina bajo el selector de dia). */
@@ -266,10 +273,11 @@ data class EstadoMapa(
     /** Si la capa esta pidiendo datos ahora (para la rueda chica junto a su interruptor). */
     fun cargandoCapa(capa: Capa): Boolean = capa in cargandoCapas || (capa == Capa.FEN && fenCargando)
 
-    /** Lo que la hoja "Capas" dice bajo cada interruptor (la nota de render() de la web). */
+    /** Lo que la hoja "Capas" dice bajo cada interruptor (la nota de render() de la web); un fallo de la capa va primero. */
     fun nota(capa: Capa): String? {
         errores[capa]?.let { return it }
         return when (capa) {
+            Capa.RIOS -> notaRios
             Capa.AVISOS -> if (avisosTodos.isEmpty() && cargando) null else PronosticoMapa.notaAvisos(avisos.map { it.aviso }, dia)
             Capa.PRONOSTICO -> if (pronostico.isEmpty()) null else PronosticoMapa.nota(pronostico, dia.fechaIso())
             Capa.NOWCAST -> if (dia != DiaMapa.HOY) "El nowcasting solo vale para hoy: elige \"Hoy\" arriba del mapa para verlo." else nowcast?.nota?.texto
@@ -286,13 +294,50 @@ data class EstadoMapa(
 
     /** Chip corto sobre el mapa del nowcasting (solo con la capa prendida y "Hoy"). */
     val chipNowcast: String? get() = if (Capa.NOWCAST in capas && dia == DiaMapa.HOY) nowcast?.nota?.corto else null
+
+    /** Las capas prendidas que no se pudieron cargar (o solo en parte), en el orden del panel. */
+    val capasConFallo: List<Capa> get() = Capa.entries.filter { it in capas && errores.containsKey(it) }
+
+    /** Chip sobre el mapa si falla una capa prendida (android18); el detalle es la nota de la capa en la hoja Capas. */
+    val chipFallo: String? get() = TextosMapa.chipFallo(capasConFallo)
 }
+
+/**
+ * De donde puede fallar cada capa: una capa puede tener varios origenes (las zonas del Mashcon, las del pais y las
+ * franjas son la capa Zonas) y su nota junta los fallos de todos, sin que el exito de uno borre el fallo de otro.
+ */
+private enum class Origen(val capa: Capa) {
+    AVISOS(Capa.AVISOS),
+    CAUDALES(Capa.RIOS),
+    CAUCES(Capa.RIOS),
+    MASHCON(Capa.RIOS),
+    ZONAS_MASHCON(Capa.ZONAS),
+    ZONAS(Capa.ZONAS),
+    FRANJAS(Capa.ZONAS),
+    ESTACIONES(Capa.ESTACIONES),
+    ACUDIR(Capa.ACUDIR),
+}
+
+/**
+ * Lo que arma una carga completa fuera del hilo principal: el estado y lo que el ViewModel aplica en el hilo
+ * principal (los fallos por origen y las tablas de los rios del pais que usan las zonas).
+ */
+private class Armado(
+    val estado: EstadoMapa,
+    val fallos: Map<Origen, String?>,
+    val estadosPais: Map<String, EstadoRio> = emptyMap(),
+    val nombresPais: Map<String, String> = emptyMap(),
+    val cajasPais: Map<String, Caja> = emptyMap(),
+)
 
 /**
  * ViewModel del mapa nativo: baja los datos (Supabase), los convierte a geometria fuera del hilo
  * principal y sigue la vista (zonas, trazo fino, estaciones, puntos de acudir y reportes solo para lo
- * que se ve). Las capas apagadas no piden nada; al prenderlas se pide lo suyo una vez (y el
- * nowcasting cada 2 min mientras siga prendida). Al salir de la pestana el ViewModel se limpia.
+ * que se ve). Las capas apagadas no piden nada; al prenderlas se pide lo suyo una vez (el nowcasting
+ * cada 2 min y el satelite cada 30 min mientras sigan prendidos). El ViewModel sobrevive al cambio de
+ * pestana y a la app en segundo plano (Navigation guarda la entrada con saveState): por eso esos dos
+ * sondeos solo corren con el mapa a la vista (`visible`, que MapaScreen marca en ON_START y ON_STOP) y,
+ * al volver, se refrescan una vez si ya toca (android14).
  */
 class MapaViewModel(app: Application) : AndroidViewModel(app) {
     private val contenedor = (app as SifecApp).contenedor
@@ -322,10 +367,15 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
     private var lluviaPedida = false
     private var incidentesPedidos = false
     private var opciones: Map<String, String> = emptyMap()
+    /** El mapa se ve (entre ON_START y ON_STOP de la pantalla): los sondeos solo corren asi. */
+    private val visible = MutableStateFlow(true)
+    /** El ultimo fallo de cada origen (Origen); la nota de una capa los junta. Solo se toca en el hilo principal. */
+    private val fallos = HashMap<Origen, String>()
 
     private companion object {
         const val REPORTES_CADA_MS = 2 * 60_000L
         const val NOWCAST_CADA_MS = 2 * 60_000L
+        const val SATELITE_CADA_MS = 30 * 60_000L
     }
 
     init {
@@ -333,7 +383,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         // El ViewModel sobrevive al cambio de pestana (Navigation guarda la entrada con saveState): si la
         // persona cambia de ciudad o prende "Usar mi ubicacion" en Inicio, el mapa se recarga y se recentra.
         viewModelScope.launch {
-            ajustes.flujo.map { it.departamento to it.usarGps }.distinctUntilChanged().drop(1).collect { cargar() }
+            ajustes.zona.drop(1).collect { cargar() }
         }
     }
 
@@ -344,11 +394,17 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
             val conf = ajustes.actual()
             val app = getApplication<Application>()
             val posicion = (if (conf.usarGps && Ubicacion.tienePermiso(app)) Ubicacion.actual(app) else null)?.takeIf { Ubicacion.enPeru(it) }
-            val departamento = posicion?.let { runCatching { repo.departamentoDe(it.lat, it.lon) }.getOrNull() } ?: conf.departamento
+            // departamentoDe ya cae solo en la capital mas cercana si la consulta falla y deja pasar unicamente la
+            // cancelacion: sin runCatching aqui, una carga reemplazada (otra zona elegida mientras esperaba la red)
+            // se detiene en vez de seguir con su centro y su posicion viejos
+            // sin posicion (sin permiso o sin senal), la zona efectiva: con "Usar mi ubicacion", el ultimo departamento
+            // donde el GPS ubico el telefono (Inicio lo guarda); si no, el elegido. Es la "Mi zona" de Alertas.
+            val departamento = posicion?.let { repo.departamentoDe(it.lat, it.lon) } ?: conf.zonaEfectiva
             val depto = Departamentos.porNombre(departamento) ?: Departamentos.POR_DEFECTO
             val centro = posicion ?: Posicion(depto.lat, depto.lon)
             opciones = Capa.opcionesDesdeClaves(conf.capasMapa)
             val capas = Capa.desdeClaves(conf.capasMapa)
+            ensureActive()   // reemplazada por otra carga: no escribe su centro (la nueva copia centro y ubicacion de aqui)
             _estado.update {
                 it.copy(
                     capas = capas, centro = centro, ubicacion = posicion, departamento = departamento, zoomInicial = 13.0,
@@ -357,7 +413,13 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                     fenOpcion = Fen.normalizar(opciones["fen"]),
                 )
             }
-            val base = withContext(Dispatchers.IO) { armar(departamento) }
+            val armado = withContext(Dispatchers.IO) { armar(departamento, Coord(centro.lat, centro.lon)) }
+            ensureActive()
+            val base = armado.estado
+            // en el hilo principal, junto con el estado nuevo: las zonas, los trazos finos y las franjas se piden de
+            // nuevo para los rios recien armados (antes estas tablas se escribian desde el hilo de IO)
+            estadosPais = armado.estadosPais; nombresPais = armado.nombresPais; cajasPais = armado.cajasPais
+            franjasPedidas.clear(); zonasPedidas.clear(); finosPedidos.clear()
             _estado.update { actual ->
                 val delDia = PronosticoMapa.avisosDelDia(base.avisosTodos.map { it.aviso }, actual.dia).toSet()
                 base.copy(
@@ -375,8 +437,14 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                     localidadTuya = actual.pronostico.takeIf { it.isNotEmpty() }?.let { p -> PronosticoMapa.localidadCercana(p, centro.lat, centro.lon) },
                 )
             }
+            for ((origen, texto) in armado.fallos) anotar(origen, texto)
             cargarCapasActivas()
         }
+    }
+
+    /** MapaScreen avisa si el mapa se ve (ON_START) o no (ON_STOP): los sondeos se pausan con el mapa oculto. */
+    fun visible(si: Boolean) {
+        visible.value = si
     }
 
     /** Pide una vez lo que necesitan las capas prendidas que no dependen de la vista. */
@@ -461,20 +529,22 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun conError(capa: Capa, texto: String?) = _estado.update { e -> e.copy(errores = if (texto == null) e.errores - capa else e.errores + (capa to texto)) }
 
-    /**
-     * Texto de un fallo para la pantalla, sin detalles tecnicos: nunca el host de Supabase ni el
-     * mensaje de la excepcion. Si fallo la red (sin conexion, tiempo agotado) pide revisar la
-     * conexion; si no (el servidor respondio mal o la respuesta no se entendio) pide intentar luego.
-     */
-    private fun fallo(base: String, e: Throwable?): String =
-        if (esDeRed(e)) "$base Revisa tu conexión e inténtalo de nuevo." else "$base Inténtalo de nuevo en un momento."
+    /** Fallo (o exito, con null) de un origen: la nota de su capa junta los fallos de todos sus origenes. */
+    private fun anotar(origen: Origen, texto: String?) {
+        if (texto == null) fallos.remove(origen) else fallos[origen] = texto
+        val capa = origen.capa
+        conError(capa, Origen.entries.filter { it.capa == capa }.mapNotNull { fallos[it] }.distinct().joinToString(" ").ifEmpty { null })
+    }
 
-    /** Http.get envuelve el IOException de OkHttp en un ErrorConsulta con esa causa; un IOException suelto tambien es red. */
-    private fun esDeRed(e: Throwable?): Boolean = when (e) {
-        null -> false
-        is ErrorConsulta -> e.cause is IOException
-        is IOException -> true
-        else -> false
+    /**
+     * Texto de un fallo para la pantalla (ErrorConsulta.paraPersona): la frase y el consejo justo (revisar la
+     * conexion, intentar en un momento, actualizar la app), nunca el host de Supabase ni el detalle de la
+     * excepcion, que va solo al registro del sistema con la etiqueta `donde`.
+     */
+    private fun fallo(donde: String, base: String, e: Throwable?): String {
+        // una carga reemplazada no es un fallo (runCatching de armar tambien atrapa la cancelacion): no se registra
+        if (e != null && e !is CancellationException) ErrorConsulta.registrar("mapa.$donde", e)
+        return ErrorConsulta.paraPersona(e, base)
     }
 
     /** Marca (o desmarca) que la capa esta pidiendo datos; solo mueve el indicador, no cambia ningun dato. */
@@ -496,23 +566,23 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                     e.copy(pronostico = filas, obtenidoPronosticoEn = r.obtenidoEn, localidadTuya = c?.let { PronosticoMapa.localidadCercana(filas, it.lat, it.lon) })
                 }
                 conError(Capa.PRONOSTICO, null)
+            } catch (ex: CancellationException) {
+                pronosticoPedido = false
+                throw ex
             } catch (ex: Exception) {
                 pronosticoPedido = false
-                conError(Capa.PRONOSTICO, fallo("No se pudo cargar el pronóstico por localidad.", ex))
+                conError(Capa.PRONOSTICO, fallo("pronostico", "No se pudo cargar el pronóstico por localidad.", ex))
             } finally {
                 cargandoCapa(Capa.PRONOSTICO, false)
             }
         }
     }
 
-    // ---- nowcasting (cada 2 min mientras la capa este prendida) ----
+    // ---- nowcasting (cada 2 min mientras la capa este prendida y el mapa se vea) ----
     private fun seguirNowcast() {
         trabajoNowcast?.cancel()
         trabajoNowcast = viewModelScope.launch {
-            while (isActive) {
-                pedirNowcast()
-                delay(NOWCAST_CADA_MS)
-            }
+            Sondeo.repetir(visible, NOWCAST_CADA_MS, System::currentTimeMillis) { pedirNowcast() }
         }
     }
 
@@ -524,6 +594,8 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val rEstado = runCatching { withContext(Dispatchers.IO) { repo.nowcastEstado() } }
             val rManchas = runCatching { withContext(Dispatchers.IO) { repo.nowcastVigente(h) } }
+            // runCatching tambien atrapa la cancelacion (capa apagada u otro horizonte): esa consulta ya no escribe
+            currentCoroutineContext().ensureActive()
             val ahora = System.currentTimeMillis()
             val e = rEstado.getOrNull()?.dato?.firstOrNull { it.horizonte_min == h }
             val manchas = rManchas.getOrNull()?.dato
@@ -556,9 +628,12 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _estado.update { it.copy(lluviaAhora = lista, obtenidoLluviaEn = r.obtenidoEn) }
                 conError(Capa.LLUVIA_AHORA, null)
+            } catch (ex: CancellationException) {
+                lluviaPedida = false
+                throw ex
             } catch (ex: Exception) {
                 lluviaPedida = false
-                conError(Capa.LLUVIA_AHORA, fallo("No se pudo cargar la lluvia de las estaciones.", ex))
+                conError(Capa.LLUVIA_AHORA, fallo("lluvia_ahora", "No se pudo cargar la lluvia de las estaciones.", ex))
             } finally {
                 cargandoCapa(Capa.LLUVIA_AHORA, false)
             }
@@ -584,24 +659,27 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- lluvia por satelite (NASA GIBS): la hora del dato mas reciente ----
+    // ---- lluvia por satelite (NASA GIBS): la hora del dato mas reciente, cada 30 min mientras el mapa se vea ----
     private fun pedirSatelite() {
         trabajoSatelite?.cancel()
         trabajoSatelite = viewModelScope.launch {
-            while (isActive) {
-                cargandoCapa(Capa.SATELITE, true)
-                try {
-                    val hora = repo.horaSatelite()
-                    _estado.update { it.copy(sateliteHora = hora, sateliteNota = Lluvia.notaSatelite(hora, 13.0)) }
-                    conError(Capa.SATELITE, null)
-                } catch (ex: Exception) {
-                    _estado.update { it.copy(sateliteHora = null, sateliteNota = null) }
-                    conError(Capa.SATELITE, fallo("No se pudo consultar las imágenes de NASA GIBS.", ex))
-                } finally {
-                    cargandoCapa(Capa.SATELITE, false)
-                }
-                delay(30 * 60_000L)
-            }
+            Sondeo.repetir(visible, SATELITE_CADA_MS, System::currentTimeMillis) { consultarSatelite() }
+        }
+    }
+
+    private suspend fun consultarSatelite() {
+        cargandoCapa(Capa.SATELITE, true)
+        try {
+            val hora = repo.horaSatelite()
+            _estado.update { it.copy(sateliteHora = hora, sateliteNota = Lluvia.notaSatelite(hora, 13.0)) }
+            conError(Capa.SATELITE, null)
+        } catch (ex: CancellationException) {
+            throw ex   // capa apagada o ViewModel limpiado: no es un fallo de NASA
+        } catch (ex: Exception) {
+            _estado.update { it.copy(sateliteHora = null, sateliteNota = null) }
+            conError(Capa.SATELITE, fallo("satelite", "No se pudo consultar las imágenes de NASA GIBS.", ex))
+        } finally {
+            cargandoCapa(Capa.SATELITE, false)
         }
     }
 
@@ -629,9 +707,11 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                 else FenDibujo(opcion, m.periodo ?: periodo, m.trimestre ?: trimestre, m.meses, poligonos, Fen.nota(m.periodo ?: periodo, m.trimestre ?: trimestre, m.meses))
                 _estado.update { it.copy(fen = dibujo, fenCargando = false) }
                 conError(Capa.FEN, null)
+            } catch (ex: CancellationException) {
+                throw ex   // otro evento elegido o capa apagada: el pedido nuevo (o alternarCapa) pone fenCargando
             } catch (ex: Exception) {
                 _estado.update { it.copy(fenCargando = false) }
-                conError(Capa.FEN, fallo("No se pudo cargar el mapa del evento.", ex))
+                conError(Capa.FEN, fallo("fen", "No se pudo cargar el mapa del evento.", ex))
             }
         }
     }
@@ -646,9 +726,12 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                 val r = withContext(Dispatchers.IO) { repo.incidentesRio() }
                 _estado.update { it.copy(incidentes = r.dato, obtenidoIncidentesEn = r.obtenidoEn) }
                 conError(Capa.DESBORDES, null)
+            } catch (ex: CancellationException) {
+                incidentesPedidos = false
+                throw ex
             } catch (ex: Exception) {
                 incidentesPedidos = false
-                conError(Capa.DESBORDES, fallo("No se pudieron cargar los desbordes pasados.", ex))
+                conError(Capa.DESBORDES, fallo("desbordes", "No se pudieron cargar los desbordes pasados.", ex))
             } finally {
                 cargandoCapa(Capa.DESBORDES, false)
             }
@@ -661,14 +744,24 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         if (fuertes.isEmpty()) return
         viewModelScope.launch {
             cargandoCapa(Capa.ZONAS, true)
+            val sinFranja = mutableListOf<String>()
+            var causa: Exception? = null
             try {
                 for (r in fuertes) {
-                    franjasPedidas += r.rioAna
-                    val f = try { withContext(Dispatchers.IO) { repo.franjaRio(r.rioAna) }.dato } catch (_: Exception) { franjasPedidas -= r.rioAna; continue }
-                    val geo = withContext(Dispatchers.Default) { GeoJson.parsear(f?.franja) as? Geometria.Poligonos } ?: continue
-                    val caja = GeoJson.caja(geo) ?: continue
-                    _estado.update { e -> e.copy(franjas = e.franjas.filter { it.rio.rioAna != r.rioAna } + FranjaDibujo(r, f?.ancho_m, geo, caja)) }
+                    // marcada mientras se pide; si falla (o la cancelan) se desmarca y se vuelve a pedir al prender la capa
+                    val dibujo = PedidoMarcado.correr(franjasPedidas, listOf(r.rioAna), alFallar = { sinFranja += r.nombre; causa = it }) {
+                        val f = withContext(Dispatchers.IO) { repo.franjaRio(r.rioAna) }.dato
+                        val geo = withContext(Dispatchers.Default) { GeoJson.parsear(f?.franja) as? Geometria.Poligonos }
+                        val caja = geo?.let { GeoJson.caja(it) }
+                        if (geo != null && caja != null) FranjaDibujo(r, f?.ancho_m, geo, caja) else null
+                    } ?: continue
+                    _estado.update { e -> e.copy(franjas = e.franjas.filter { it.rio.rioAna != r.rioAna } + dibujo) }
                 }
+                anotar(
+                    Origen.FRANJAS,
+                    if (sinFranja.isEmpty()) null
+                    else fallo("franjas", "No se pudo leer la franja de atención de ${Cauces.lista(sinFranja, 3)}.", causa),
+                )
             } finally {
                 cargandoCapa(Capa.ZONAS, false)
             }
@@ -719,9 +812,12 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
             val r = withContext(Dispatchers.IO) { repo.reportesVigentes(redonda) }
             _estado.update { it.copy(reportes = r.dato.filter { x -> x.lat != null && x.lon != null }, obtenidoReportesEn = r.obtenidoEn) }
             conError(Capa.REPORTES, null)
+        } catch (ex: CancellationException) {
+            ultimaCajaReportes = null   // el mapa se movio: se vuelve a pedir, sin tomarlo como un fallo
+            throw ex
         } catch (ex: Exception) {
             ultimaCajaReportes = null
-            conError(Capa.REPORTES, fallo("No se pudieron leer los reportes de la comunidad.", ex))
+            conError(Capa.REPORTES, fallo("reportes", "No se pudieron leer los reportes de la comunidad.", ex))
         } finally {
             cargandoCapa(Capa.REPORTES, false)
         }
@@ -730,16 +826,17 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun pedirZonas(caja: Caja, zoom: Double) {
         val ids = Cauces.riosParaZonas(cajasPais, caja, zoom).filter { it !in zonasPedidas }
         if (ids.isEmpty()) return
-        zonasPedidas += ids
         cargandoCapa(Capa.ZONAS, true)
         try {
-            val filas = try {
-                withContext(Dispatchers.IO) { repo.zonasCauces(ids) }
-            } catch (_: Exception) {
-                zonasPedidas -= ids.toSet()   // se vuelve a intentar al mover el mapa
-                return
-            }
-            val nuevas = withContext(Dispatchers.Default) { filas.dato.mapNotNull { zonaPais(it) } }
+            // consulta y procesamiento dentro del pedido marcado: si un movimiento nuevo del mapa lo cancela (tambien
+            // mientras se procesa), los rios se desmarcan y se vuelven a pedir (android12)
+            val nuevas = PedidoMarcado.correr(zonasPedidas, ids, alFallar = { ex ->
+                anotar(Origen.ZONAS, fallo("zonas", "No se pudieron leer las zonas de los ríos de esta parte del mapa; se vuelven a pedir al mover el mapa.", ex))
+            }) {
+                val filas = withContext(Dispatchers.IO) { repo.zonasCauces(ids) }
+                withContext(Dispatchers.Default) { filas.dato.mapNotNull { zonaPais(it) } }
+            } ?: return
+            anotar(Origen.ZONAS, null)
             if (nuevas.isEmpty()) return
             _estado.update { e -> e.copy(zonas = e.zonas + nuevas.filter { n -> e.zonas.none { it.clave == n.clave } }) }
         } finally {
@@ -767,14 +864,11 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         cargandoCapa(Capa.RIOS, true)
         try {
             for (r in visibles) {
-                finosPedidos += r.rioAna
-                val detalle = try {
-                    withContext(Dispatchers.IO) { repo.cauceFino(r.rioAna) }.dato
-                } catch (_: Exception) {
-                    finosPedidos -= r.rioAna
-                    continue
+                // sin nota si falla: el trazo de siempre sigue a la vista con su estado; se vuelve a pedir al mover el mapa
+                val partes = PedidoMarcado.correr(finosPedidos, listOf(r.rioAna)) {
+                    val detalle = withContext(Dispatchers.IO) { repo.cauceFino(r.rioAna) }.dato
+                    withContext(Dispatchers.Default) { (GeoJson.parsear(detalle?.cauce) as? Geometria.Lineas)?.partes }
                 }
-                val partes = withContext(Dispatchers.Default) { (GeoJson.parsear(detalle?.cauce) as? Geometria.Lineas)?.partes }
                 if (partes != null) _estado.update { e -> e.copy(cauceFino = e.cauceFino + (r.rioAna to partes)) }
             }
         } finally {
@@ -790,8 +884,13 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val r = withContext(Dispatchers.IO) { repo.estaciones(redonda) }
             _estado.update { it.copy(estaciones = r.dato.filter { e -> e.lat != null && e.lon != null }, obtenidoEstacionesEn = r.obtenidoEn) }
-        } catch (_: Exception) {
+            anotar(Origen.ESTACIONES, null)
+        } catch (ex: CancellationException) {
+            ultimaCajaEstaciones = null   // el mapa se movio: se vuelve a pedir
+            throw ex
+        } catch (ex: Exception) {
             ultimaCajaEstaciones = null
+            anotar(Origen.ESTACIONES, fallo("estaciones", "No se pudieron leer las estaciones de SENAMHI de esta parte del mapa.", ex))
         } finally {
             cargandoCapa(Capa.ESTACIONES, false)
         }
@@ -805,16 +904,28 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val r = withContext(Dispatchers.IO) { repo.puntosAcudirMapa(redonda) }
             _estado.update { it.copy(acudir = r.dato.filter { p -> p.lat != null && p.lon != null }, obtenidoAcudirEn = r.obtenidoEn) }
-        } catch (_: Exception) {
+            anotar(Origen.ACUDIR, null)
+        } catch (ex: CancellationException) {
+            ultimaCajaAcudir = null   // el mapa se movio: se vuelve a pedir
+            throw ex
+        } catch (ex: Exception) {
             ultimaCajaAcudir = null
+            anotar(Origen.ACUDIR, fallo("acudir", "No se pudieron leer los puntos de salud, comisarías y bomberos de esta parte del mapa.", ex))
         } finally {
             cargandoCapa(Capa.ACUDIR, false)
         }
     }
 
-    /** Baja todo lo que no depende de la vista y lo convierte a geometria (en IO/Default). */
-    private suspend fun armar(departamento: String): EstadoMapa = coroutineScope {
-        val tTitular = async { runCatching { repo.titular(departamento) } }
+    /**
+     * Baja todo lo que no depende de la vista y lo convierte a geometria (en IO/Default). No toca nada del
+     * ViewModel: lo que el hilo principal debe aplicar (fallos, tablas de los rios del pais) va en el Armado.
+     */
+    private suspend fun armar(departamento: String, centro: Coord): Armado = coroutineScope {
+        // alerta_actual, la lluvia de SENAMHI y los latidos del worker para el chip de tu zona (Semaforo.zona, la misma
+        // funcion que el disco de Inicio): titular_zona ya no pone el nivel
+        val tAlertas = async { runCatching { repo.alertas() } }
+        val tLluvia = async { runCatching { repo.lluviaAhora() } }
+        val tLatidos = async { runCatching { repo.latidos() } }
         val tAvisos = async { runCatching { repo.avisosVigentes() } }
         val tCaudales = async { runCatching { repo.caudales() } }
         val tVigilados = async { runCatching { repo.riosVigilados() } }
@@ -823,26 +934,42 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         val tCauces = async { runCatching { repo.caucesPais() } }
         val tSenalesCauces = async { runCatching { repo.senalesCauces() } }
 
-        val rTitular = tTitular.await(); val rAvisos = tAvisos.await(); val rCaudales = tCaudales.await()
+        val rAlertas = tAlertas.await(); val rAvisos = tAvisos.await(); val rCaudales = tCaudales.await()
         val rVigilados = tVigilados.await(); val rZonasVig = tZonasVig.await(); val rSenalesVig = tSenalesVig.await()
         val rCauces = tCauces.await(); val rSenalesCauces = tSenalesCauces.await()
+        val rLluvia = tLluvia.await(); val rLatidos = tLatidos.await()
 
+        // cada fallo parcial es la nota de su capa (android18): antes solo salia al pie de la hoja Capas, entre las fuentes
+        val fallosArmar: Map<Origen, String?> = mapOf(
+            Origen.AVISOS to rAvisos.exceptionOrNull()?.let { fallo("avisos", "No se pudieron leer los avisos de SENAMHI.", it) },
+            Origen.CAUDALES to rCaudales.exceptionOrNull()?.let { fallo("caudales", "No se pudieron leer los niveles de los ríos de ANA.", it) },
+            Origen.CAUCES to rCauces.exceptionOrNull()?.let { fallo("cauces", "No se pudieron leer los trazos de los ríos.", it) },
+            Origen.MASHCON to (rVigilados.exceptionOrNull() ?: rSenalesVig.exceptionOrNull())?.let { fallo("mashcon", "No se pudo leer el río Mashcón.", it) },
+            Origen.ZONAS_MASHCON to rZonasVig.exceptionOrNull()?.let { fallo("zonas_mashcon", "No se pudieron leer las zonas del río Mashcón.", it) },
+        )
         if (rAvisos.isFailure && rCaudales.isFailure && rCauces.isFailure) {
-            // sin el motivo tecnico en pantalla (traia el host de Supabase); solo si fue la red o no
+            // sin el motivo tecnico en pantalla (traia el host de Supabase): la frase y el consejo de ErrorConsulta
             val causa = rCaudales.exceptionOrNull() ?: rAvisos.exceptionOrNull() ?: rCauces.exceptionOrNull()
-            return@coroutineScope EstadoMapa(cargando = false, error = fallo("No se pudieron leer los datos del mapa.", causa))
+            return@coroutineScope Armado(EstadoMapa(cargando = false, error = fallo("mapa", "No se pudieron leer los datos del mapa.", causa)), fallosArmar)
         }
-        val parciales = mutableListOf<String>()
-        rAvisos.exceptionOrNull()?.let { parciales += fallo("No se pudieron leer los avisos de SENAMHI.", it) }
-        rCaudales.exceptionOrNull()?.let { parciales += fallo("No se pudieron leer los niveles de los ríos de ANA.", it) }
-        rCauces.exceptionOrNull()?.let { parciales += fallo("No se pudieron leer los trazos de los ríos.", it) }
-        rVigilados.exceptionOrNull()?.let { parciales += "No se pudo leer el río Mashcón." }
 
         val ahora = System.currentTimeMillis()
-        val chip = rTitular.getOrNull()?.dato?.let { ChipNivel(Nivel.desde(it.nivel), "${Nivel.desde(it.nivel).etiqueta} en $departamento") }
-            ?: ChipNivel(Nivel.SIN_DATO, "Sin datos de $departamento")
 
         withContext(Dispatchers.Default) {
+            // el nivel de tu zona con la misma funcion y los mismos datos que el disco de Inicio (Semaforo.zona): alertas
+            // oficiales, rios vigilados, rios con trazo cercanos al centro (GPS o capital), cobertura de ANA y de la lluvia
+            // y los latidos de los lectores; cada lista en null = esa consulta fallo, y lo que falta nunca da "Normal"
+            val zona = Semaforo.zona(
+                EntradaZona(
+                    departamento = departamento, centro = centro, alertas = rAlertas.getOrNull()?.dato, caudales = rCaudales.getOrNull()?.dato,
+                    vigilados = rVigilados.getOrNull()?.dato, senalesVigilados = rSenalesVig.getOrNull()?.dato,
+                    rios = rCauces.getOrNull()?.dato?.map { RioCauceResumen(it.rio_ana, it.nombre, it.departamento, it.rio, it.estaciones) },
+                    senalesRios = rSenalesCauces.getOrNull()?.dato, lluvia = rLluvia.getOrNull()?.dato,
+                    latidos = rLatidos.getOrNull()?.dato, latidosEnMs = rLatidos.getOrNull()?.obtenidoEn, ahoraMs = ahora,
+                ),
+            )
+            val chip = TextosMapa.chipZona(zona.nivel, departamento, Semaforo.motivoChip(zona))
+
             // todos los avisos vigentes (de hoy a pasado manana); el dia elegido filtra al dibujar
             val filasAvisos = rAvisos.getOrNull()?.dato ?: emptyList()
             val avisosTodos = filasAvisos.filter { it.geojson != null && AvisosMapa.COLOR_NIVEL.containsKey(it.nivel) }.mapNotNull { a ->
@@ -878,7 +1005,9 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                 // las senales de la cuenca (avisos de lluvia, lluvia medida) van tambien al mapa, como en Inicio (Rios.resumir)
                 val senal = senalesPorRio[r.fila.rio_ana]
                 val est = Cauces.estadoRio(r.lecturas, senal?.avisos_hidro ?: emptyList(), senal?.avisos_lluvia ?: emptyList(), senal?.lluvia_cuenca ?: emptyList(), ahora)
-                if (r.lecturas.isEmpty() && est.zona.avisoHidro == null) continue   // la web tampoco lo resalta
+                // sin estaciones de ANA, el rio se dibuja solo si tiene un aviso hidrologico vigente (de crecida o de sentido
+                // indeterminado: Cauces.hidroVigente); la web tampoco resalta los demas
+                if (r.lecturas.isEmpty() && est.zona.hidro == null) continue
                 val geo = GeoJson.parsear(r.fila.cauce_lejos) as? Geometria.Lineas ?: continue
                 val caja = GeoJson.caja(geo) ?: continue
                 val nombre = r.fila.nombre ?: r.fila.rio ?: r.fila.rio_ana
@@ -893,7 +1022,6 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                 nombres[r.fila.rio_ana] = nombre
                 cajas[r.fila.rio_ana] = caja
             }
-            estadosPais = estados; nombresPais = nombres; cajasPais = cajas
 
             // discos de las estaciones de ANA: el estado de su lectura o, si es de la estacion del aviso, el del aviso
             val porEstacionAviso = HashMap<CaudalActual, RioDibujo>()
@@ -911,29 +1039,39 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                     else -> null
                 }
                 val porAviso = ref?.porAviso == true
-                val estado = if (porAviso) ref.estado else t.estado
+                // una medicion de mas de 24 h no prueba calma: el disco tranquilo pasa a gris; su alerta se sigue viendo
+                val alDia = Cauces.medicionAlDia(c, ahora)
+                val estado = when {
+                    porAviso -> ref.estado
+                    !alDia && t.estado == EstadoCauce.NORMAL -> EstadoCauce.SD
+                    else -> t.estado
+                }
                 val fuerte = if (porAviso) estado == EstadoCauce.ALERTA || estado == EstadoCauce.EMERGENCIA
                 else !t.bajo && (t.estado == EstadoCauce.ALERTA || t.estado == EstadoCauce.EMERGENCIA)
                 val aviso = if (porAviso) (if (esMashcon) mashcon.estado.avisoHidro else porEstacionAviso[c]?.estado?.zona?.avisoHidro) else null
                 val nombreRio = if (esMashcon) mashcon.nombre else nombreRioDe[c] ?: (if (c.rio == "Titicaca") "Lago Titicaca" else "Río ${c.rio ?: c.estacion}")
-                EstacionRioDibujo(c, t, estado, fuerte, nombreRio, porAviso, aviso, ref?.color, if (esMashcon) mashcon.fuenteCauce else fuenteDe[c])
+                EstacionRioDibujo(c, t, estado, fuerte, nombreRio, porAviso, aviso, ref?.color, if (esMashcon) mashcon.fuenteCauce else fuenteDe[c], alDia)
             }
 
             val fuentes = mutableListOf<String>()
             rAvisos.getOrNull()?.let { fuentes += "Avisos: SENAMHI (áreas simplificadas), leídos ${Tiempo.horaCorta(it.obtenidoEn)}" }
-            rCaudales.getOrNull()?.let { fuentes += "Niveles de ríos: ANA, leídos ${Tiempo.horaCorta(it.obtenidoEn)}" }
+            // cuando midio ANA (no cuando SIFEC leyo la tabla): una lectura de hace dias no pasa por reciente
+            rCaudales.getOrNull()?.let { fuentes += TextosMapa.fuenteRios(it.dato, ahora) }
             rCauces.getOrNull()?.let { fuentes += "Trazo de los ríos del país: ANA - GeoSNIRH; zonas: estimación de SIFEC con el relieve (Copernicus GLO-30), no es un mapa oficial" }
             if (mashcon != null) fuentes += "Trazo del Mashcón: colaboradores de OpenStreetMap (ODbL)"
-            val deCache = listOfNotNull(rAvisos.getOrNull()?.deCache, rCaudales.getOrNull()?.deCache, rCauces.getOrNull()?.deCache).any { it }
+            val copias = listOfNotNull(rAvisos.getOrNull(), rCaudales.getOrNull(), rCauces.getOrNull()).filter { it.deCache }
+            val deCache = copias.isNotEmpty()
 
-            EstadoMapa(
+            val estadoMapa = EstadoMapa(
                 cargando = false, chip = chip, avisosTodos = avisosTodos, avisos = avisos, rios = rios, mashcon = mashcon, estacionesRio = estacionesRio,
-                zonas = zonasMashcon, fuentes = fuentes, avisosParciales = parciales, deCache = deCache,
+                zonas = zonasMashcon, fuentes = fuentes, notaRios = rCaudales.getOrNull()?.let { TextosMapa.notaRios(it.dato, ahora) }, deCache = deCache,
+                copiaEn = copias.minOfOrNull { it.obtenidoEn },
                 obtenidoEn = listOfNotNull(rCaudales.getOrNull()?.obtenidoEn, rAvisos.getOrNull()?.obtenidoEn).minOrNull(),
                 obtenidoAvisosEn = rAvisos.getOrNull()?.obtenidoEn,
                 riosVigiladosNombres = vigilados.associate { it.id to (it.nombre ?: it.id) },
                 franjas = emptyList(),
-            ).also { franjasPedidas.clear(); zonasPedidas.clear(); finosPedidos.clear() }
+            )
+            Armado(estadoMapa, fallosArmar, estados, nombres, cajas)
         }
     }
 
@@ -942,7 +1080,8 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         val afluentes = (GeoJson.parsear(r.afluentes) as? Geometria.Lineas)?.partes ?: emptyList()
         val caudal = Cauces.caudalDelRio(r, caudales)
         val estado = Cauces.estadoZona(caudal, senal?.avisos_hidro ?: emptyList(), senal?.avisos_lluvia ?: emptyList(), senal?.lluvia_cuenca ?: emptyList(), ahora)
-        val cauceEstado = Cauces.estadoCauce(estado.t, estado.avisoHidro)
+        // una medicion de mas de 24 h no prueba calma: el cauce tranquilo pasa a gris (como los rios del pais)
+        val cauceEstado = Cauces.estadoCauce(estado.t, estado.avisoHidro, estado.medicionAlDia)
         return MashconDibujo(
             rio = r, nombre = r.nombre ?: "Río Mashcón", cauce = cauce.partes, afluentes = afluentes, caja = GeoJson.caja(cauce),
             estado = estado, cauceEstado = cauceEstado, caudal = caudal, fuenteCauce = "colaboradores de OpenStreetMap (ODbL)",

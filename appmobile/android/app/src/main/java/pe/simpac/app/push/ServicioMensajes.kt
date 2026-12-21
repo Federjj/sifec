@@ -19,7 +19,10 @@ import pe.simpac.app.dominio.Nivel
  */
 class ServicioMensajes : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
-        (application as? SifecApp)?.contenedor?.almacenSeguro?.tokenFcm = token
+        val contenedor = (application as? SifecApp)?.contenedor ?: return
+        contenedor.almacenSeguro.tokenFcm = token
+        // los temas son del token: uno nuevo (reinstalacion, datos borrados, respaldo restaurado) empieza sin ninguno
+        contenedor.resincronizarPush()
     }
 
     override fun onMessageReceived(mensaje: RemoteMessage) {

@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -65,9 +67,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
@@ -78,11 +82,15 @@ import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.push.PushSifec
 import pe.simpac.app.ui.Intents
-import pe.simpac.app.ui.componentes.AparecerEscalonado
+import pe.simpac.app.ui.componentes.AvisoDato
+import pe.simpac.app.ui.componentes.BotonEnlace
 import pe.simpac.app.ui.componentes.Cargando
 import pe.simpac.app.ui.componentes.ContadorAnimado
 import pe.simpac.app.ui.componentes.ContenidoConEstado
-import pe.simpac.app.ui.componentes.EsqueletoTarjeta
+import pe.simpac.app.ui.componentes.Errores
+import pe.simpac.app.ui.componentes.EsqueletoBloque
+import pe.simpac.app.ui.componentes.EsqueletoSeccion
+import pe.simpac.app.ui.componentes.EsqueletoTexto
 import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LineaFuente
 import pe.simpac.app.ui.componentes.LocalAvisador
@@ -96,10 +104,11 @@ import pe.simpac.app.ui.comunidad.estadoSesion
 /**
  * Pestana Cuenta: sin sesion, Entrar / Crear cuenta / Olvide mi contrasena (Supabase Auth por correo
  * y contrasena, nativo); con sesion, el perfil (nombre, correo, reputacion), Mis reportes y cerrar
- * sesion. Debajo, los ajustes (departamento, API, web, notificaciones) y "Acerca de".
+ * sesion. Debajo, las notificaciones (zona y todo el pais), el departamento y "Acerca de".
  * Solo se piden correo, contrasena y un nombre para mostrar; nada mas se guarda.
- * Los modos se cruzan con fundido y un deslizamiento corto; el perfil carga con esqueleto; los
- * mensajes de los ajustes salen por el snackbar global; las fuentes de "Acerca de" van plegadas.
+ * Los modos se cruzan con fundido y un deslizamiento corto; el perfil carga con la silueta de sus
+ * tarjetas; los mensajes de los ajustes salen por el snackbar global; las fuentes de "Acerca de" van
+ * plegadas. Nada entra escalonado: la pestana ya llega con su fundido.
  */
 @Composable
 fun CuentaScreen(abrirReporte: (String) -> Unit = {}, vm: CuentaViewModel = viewModel(), ajustesVm: AjustesViewModel = viewModel()) {
@@ -121,12 +130,10 @@ fun CuentaScreen(abrirReporte: (String) -> Unit = {}, vm: CuentaViewModel = view
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Cuenta", style = MaterialTheme.typography.headlineMedium)
-        AparecerEscalonado(0) {
-            when (val s = sesion) {
-                is EstadoSesion.Cargando -> Cargando("Revisando tu sesión...")
-                is EstadoSesion.SinSesion -> Acceso(estado, vm)
-                is EstadoSesion.ConSesion -> Perfil(s, estado, vm, abrirReporte)
-            }
+        when (val s = sesion) {
+            is EstadoSesion.Cargando -> Cargando("Revisando tu sesión...")
+            is EstadoSesion.SinSesion -> Acceso(estado, vm)
+            is EstadoSesion.ConSesion -> Perfil(s, estado, vm, abrirReporte)
         }
         AjustesYAcerca(ajustesVm)
         PieReferencial()
@@ -179,10 +186,10 @@ private fun Recuperar(estado: EstadoCuenta, vm: CuentaViewModel) {
     val vista = LocalView.current
     Seccion("Tu cuenta de SIFEC") {
         Text(Comunidad.POR_QUE_CUENTA, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Text("Olvidé mi contraseña", style = MaterialTheme.typography.titleMedium)
         LineaFuente("Te enviamos un enlace por correo para elegir una nueva.")
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         CampoCorreo(estado, vm)
         AvisoAccion(estado.aviso)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,12 +205,12 @@ private fun Formulario(estado: EstadoCuenta, vm: CuentaViewModel) {
     val registro = estado.modo == ModoCuenta.REGISTRO
     Seccion("Tu cuenta de SIFEC") {
         Text(Comunidad.POR_QUE_CUENTA, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChipModo("Entrar", seleccionado = !registro) { vm.cambiarModo(ModoCuenta.ENTRAR) }
             ChipModo("Crear cuenta", seleccionado = registro) { vm.cambiarModo(ModoCuenta.REGISTRO) }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         AnimatedVisibility(visible = registro, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
             OutlinedTextField(
                 value = estado.nombre, onValueChange = { vm.cambiarNombre(it) },
@@ -292,7 +299,12 @@ private fun CampoCorreo(estado: EstadoCuenta, vm: CuentaViewModel) {
     )
 }
 
-/** Perfil y Mis reportes: esqueleto de dos tarjetas el primer cargado; despues, "Actualizar" recarga sin tapar nada. */
+/**
+ * Perfil y Mis reportes: la silueta de las dos tarjetas el primer cargado; despues, "Actualizar" recarga sin
+ * tapar nada. Si una lectura falla se dice con la frase del ViewModel (que paso y que hacer); con datos de
+ * antes en pantalla se conservan y se aclara que son lo ultimo leido. Sin perfil por un error no se muestra
+ * "Reputación: 0": cero seria un dato, y no se sabe.
+ */
 @Composable
 private fun Perfil(s: EstadoSesion.ConSesion, estado: EstadoCuenta, vm: CuentaViewModel, abrirReporte: (String) -> Unit) {
     val vista = LocalView.current
@@ -301,12 +313,7 @@ private fun Perfil(s: EstadoSesion.ConSesion, estado: EstadoCuenta, vm: CuentaVi
         error = null,
         onReintentar = { vm.cargarPerfil() },
         modifier = Modifier.fillMaxWidth(),
-        esqueleto = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                EsqueletoTarjeta(lineas = 3)
-                EsqueletoTarjeta(lineas = 4)
-            }
-        },
+        esqueleto = { EsqueletoPerfil() },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Seccion(
@@ -315,14 +322,21 @@ private fun Perfil(s: EstadoSesion.ConSesion, estado: EstadoCuenta, vm: CuentaVi
                     TextButton(onClick = { Haptica.toque(vista); vm.cargarPerfil() }, enabled = !estado.cargandoPerfil) { Text("Actualizar") }
                 },
             ) {
+                val perfil = estado.perfil
                 Text(s.email ?: "", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Reputación: ", style = MaterialTheme.typography.bodyLarge)
-                    ContadorAnimado(estado.perfil?.reputacion ?: 0, style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(8.dp))
+                if (perfil != null || estado.errorPerfil == null) {
+                    // sin fila de perfil y sin error: la cuenta es nueva (el trigger aun no la creo) y su reputacion es 0
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Reputación: ", style = MaterialTheme.typography.bodyLarge)
+                        ContadorAnimado(perfil?.reputacion ?: 0, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    LineaFuente("Suma de los votos que recibieron tus reportes (a favor menos en contra).")
                 }
-                LineaFuente("Suma de los votos que recibieron tus reportes (a favor menos en contra).")
-                estado.errorPerfil?.let { LineaFuente("No se pudo leer tu perfil ($it).") }
+                estado.errorPerfil?.let {
+                    if (perfil != null) Spacer(Modifier.height(8.dp))
+                    AvisoDato(if (perfil != null) Errores.conLoUltimo(it) else it)
+                }
                 Spacer(Modifier.height(4.dp))
                 LineaFuente(Comunidad.POR_QUE_CUENTA)
                 Spacer(Modifier.height(8.dp))
@@ -338,11 +352,14 @@ private fun Perfil(s: EstadoSesion.ConSesion, estado: EstadoCuenta, vm: CuentaVi
             }
             Seccion("Mis reportes") {
                 val lista = estado.misReportes
-                when {
-                    estado.errorReportes != null -> Text("No se pudieron leer tus reportes (${estado.errorReportes}).", style = MaterialTheme.typography.bodyMedium)
-                    lista.isNullOrEmpty() -> Text("Todavía no has hecho reportes.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> lista.forEachIndexed { i, r ->
-                        if (i > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                estado.errorReportes?.let { AvisoDato(if (lista != null) Errores.conLoUltimo(it) else it) }
+                if (lista != null) {
+                    if (estado.errorReportes != null) Spacer(Modifier.height(8.dp))
+                    if (lista.isEmpty()) {
+                        Text("Todavía no has hecho reportes.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    lista.forEachIndexed { i, r ->
+                        if (i > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))
                         val vive = Comunidad.vigente(r)
                         Text(Comunidad.nombreReporte(r), style = MaterialTheme.typography.titleSmall)
                         LineaFuente("${Tiempo.haceTexto(Tiempo.parsearMs(r.creado_en))} · ${if (vive) "vigente" else "vencido"}")
@@ -362,11 +379,59 @@ private fun Perfil(s: EstadoSesion.ConSesion, estado: EstadoCuenta, vm: CuentaVi
     }
 }
 
-/** Ajustes (departamento y notificaciones) y "Acerca de". Las direcciones de la API y la web vienen fijas del build. */
+/**
+ * Silueta del perfil y de Mis reportes, linea por linea como las tarjetas reales (la fila del nombre y el
+ * boton "Cerrar sesión" miden 48 dp, el area tactil de sus botones): al llegar el dato nada salta.
+ */
+@Composable
+private fun EsqueletoPerfil() {
+    val tipos = MaterialTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        EsqueletoSeccion {
+            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                EsqueletoTexto(tipos.titleMedium, anchoFraccion = 0.5f, modifier = Modifier.weight(1f))
+                EsqueletoTexto(tipos.labelLarge, modifier = Modifier.width(72.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            EsqueletoTexto(tipos.bodyMedium, anchoFraccion = 0.6f)
+            Spacer(Modifier.height(8.dp))
+            EsqueletoTexto(tipos.bodyLarge, anchoFraccion = 0.35f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.95f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.4f)
+            Spacer(Modifier.height(4.dp))
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.9f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.55f)
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
+                EsqueletoBloque(40.dp, Modifier.width(144.dp), RoundedCornerShape(20.dp))
+            }
+        }
+        EsqueletoSeccion {
+            EsqueletoTexto(tipos.titleMedium, anchoFraccion = 0.4f)
+            Spacer(Modifier.height(8.dp))
+            EsqueletoTexto(tipos.titleSmall, anchoFraccion = 0.5f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.35f)
+            EsqueletoTexto(tipos.bodySmall, anchoFraccion = 0.6f)
+        }
+    }
+}
+
+/**
+ * Notificaciones (zona y todo el pais), departamento y "Acerca de". Las direcciones de la API y la web
+ * vienen fijas del build.
+ *
+ * El permiso de notificaciones se pide al prender el interruptor (Android 13+); si Android no lo da, el
+ * snackbar ofrece "Abrir ajustes" (la pantalla de notificaciones de SIFEC). Lo que Android permite se vuelve
+ * a mirar cada vez que la pantalla vuelve al frente (LifecycleResumeEffect): al regresar de Ajustes con el
+ * permiso dado, las notificaciones que la persona quiso prender se prenden solas, y el aviso de "apagadas en
+ * Android" se va.
+ */
 @Composable
 private fun AjustesYAcerca(vm: AjustesViewModel) {
     val conf by vm.conf.collectAsStateWithLifecycle()
     val mensaje by vm.mensaje.collectAsStateWithLifecycle()
+    val activando by vm.pushActivando.collectAsStateWithLifecycle()
+    val resultadoPush by vm.pushEstado.collectAsStateWithLifecycle()
     val contexto = LocalContext.current
     val vista = LocalView.current
     val avisador = LocalAvisador.current
@@ -374,10 +439,38 @@ private fun AjustesYAcerca(vm: AjustesViewModel) {
 
     var menuAbierto by remember { mutableStateOf(false) }
     var fuentesAbiertas by rememberSaveable { mutableStateOf(false) }
+    var permitidas by remember { mutableStateOf(PushSifec.notificacionesPermitidas(contexto)) }
+    // la persona fue a Ajustes del telefono a dar el permiso: al volver con el permiso, se prende lo que quiso prender
+    var esperandoPermiso by rememberSaveable { mutableStateOf(false) }
+
+    fun abrirAjustesDelTelefono() {
+        esperandoPermiso = true
+        Intents.abrirAjustesNotificaciones(contexto)
+    }
+
+    // se lee vm.conf.value (no `c`): el bloque queda capturado con la primera composicion
+    LifecycleResumeEffect(Unit) {
+        permitidas = PushSifec.notificacionesPermitidas(contexto)
+        if (esperandoPermiso) {
+            // vuelve de Ajustes del telefono: con el permiso dado se prende lo que quiso prender; sin el, no se insiste
+            esperandoPermiso = false
+            if (permitidas && vm.conf.value?.notificaciones == false) vm.cambiarNotificaciones(true)
+        }
+        onPauseOrDispose { }
+    }
 
     // Android 13+: el permiso de notificaciones se pide al prender el interruptor
     val pedirNotificaciones = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.cambiarNotificaciones(true)
+        permitidas = PushSifec.notificacionesPermitidas(contexto)
+        if (ok) {
+            vm.cambiarNotificaciones(true)
+        } else {
+            // negado ahora o antes (tras dos "No permitir" Android ya no pregunta): el camino es Ajustes del telefono
+            Haptica.rechazar(vista)
+            avisador.avisar(MensajesAjustes.PERMISO_NEGADO, accion = MensajesAjustes.ABRIR_AJUSTES, duracion = SnackbarDuration.Long) {
+                abrirAjustesDelTelefono()
+            }
+        }
     }
     fun prender() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !PushSifec.notificacionesPermitidas(contexto)) {
@@ -390,85 +483,122 @@ private fun AjustesYAcerca(vm: AjustesViewModel) {
         mensaje?.let { avisador.avisar(it, duracion = SnackbarDuration.Long); vm.limpiarMensaje() }
     }
 
-    AparecerEscalonado(1) {
-        Seccion("Notificaciones de tu zona") {
-            if (!vm.pushDisponible) {
-                Text("Notificaciones no configuradas en esta instalación.", style = MaterialTheme.typography.bodyLarge)
-                LineaFuente("Falta el archivo google-services.json de Firebase al compilar la app (ver appmobile/README.md).")
-            } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Avisarme si ${c.departamento} entra en alerta o emergencia", style = MaterialTheme.typography.bodyLarge)
-                        LineaFuente("Solo niveles alerta y emergencia oficiales, y cuando vuelve la calma. Nunca por lluvia medida ni avisos amarillos.")
+    Seccion("Notificaciones") {
+        if (!vm.pushDisponible) {
+            Text(MensajesAjustes.SIN_FIREBASE, style = MaterialTheme.typography.bodyLarge)
+            LineaFuente("Falta el archivo google-services.json de Firebase al compilar la app (ver appmobile/README.md).")
+        } else {
+            // mientras FCM confirma el "prender" (hasta 20 s) el interruptor no se puede tocar y lo dice
+            FilaInterruptor(
+                titulo = MensajesAjustes.etiquetaZona(c),
+                detalle = if (activando) MensajesAjustes.ACTIVANDO else MensajesAjustes.detalleZona(c),
+                activo = c.notificaciones,
+                habilitado = !activando,
+                onCambio = { Haptica.toque(vista); if (it) prender() else vm.cambiarNotificaciones(false) },
+            )
+            MensajesAjustes.estadoPush(resultadoPush, c)?.let { texto ->
+                AvisoDato(texto, Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+            if (c.notificaciones && !permitidas) {
+                // el interruptor dice "si" pero Android no deja mostrar nada: se dice claro y con el camino para arreglarlo
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    AvisoDato("Android tiene las notificaciones de SIFEC apagadas: no te llegará ningún aviso hasta que las actives.", fuerte = true)
+                    BotonEnlace(MensajesAjustes.ABRIR_AJUSTES, modifier = Modifier.align(Alignment.End)) {
+                        Haptica.toque(vista)
+                        abrirAjustesDelTelefono()
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = c.notificaciones,
-                        onCheckedChange = { Haptica.toque(vista); if (it) prender() else vm.cambiarNotificaciones(false) },
-                        thumbContent = if (c.notificaciones) {
-                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            FilaInterruptor(
+                titulo = MensajesAjustes.ETIQUETA_PAIS,
+                detalle = if (c.notificaciones) MensajesAjustes.DETALLE_PAIS else "${MensajesAjustes.DETALLE_PAIS} ${MensajesAjustes.PAIS_SIN_ZONA}",
+                activo = c.avisosPais,
+                habilitado = c.notificaciones,
+                onCambio = { Haptica.toque(vista); vm.cambiarAvisosPais(it) },
+            )
+        }
+    }
+
+    Seccion("Ajustes") {
+        Text("Departamento", style = MaterialTheme.typography.labelLarge)
+        Box {
+            OutlinedButton(onClick = { Haptica.toque(vista); menuAbierto = true }) {
+                Text(c.departamento)
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+            }
+            DropdownMenu(expanded = menuAbierto, onDismissRequest = { menuAbierto = false }) {
+                Departamentos.TODOS.forEach { d ->
+                    DropdownMenuItem(
+                        text = { Text(d.nombre) },
+                        onClick = { menuAbierto = false; Haptica.toque(vista); vm.guardarDepartamento(d.nombre) },
+                        trailingIcon = if (d.nombre == c.departamento) {
+                            { Icon(Icons.Filled.Check, contentDescription = "Elegido", modifier = Modifier.size(18.dp)) }
                         } else null,
                     )
                 }
-                if (c.notificaciones && !PushSifec.notificacionesPermitidas(contexto)) {
-                    LineaFuente("Android tiene las notificaciones de SIFEC apagadas: actívalas en Ajustes del teléfono.")
-                }
             }
         }
+        LineaFuente(if (c.usarGps) "Con tu ubicación activa, la zona se detecta sola; al elegir aquí se usa este departamento." else "Zona para el inicio, las alertas y las notificaciones.")
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, c.webUrl.trimEnd('/') + "/cuenta") }) { Text("Abrir mi cuenta en la web") }
     }
 
-    AparecerEscalonado(2) {
-        Seccion("Ajustes") {
-            Text("Departamento", style = MaterialTheme.typography.labelLarge)
-            Box {
-                OutlinedButton(onClick = { Haptica.toque(vista); menuAbierto = true }) {
-                    Text(c.departamento)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
-                }
-                DropdownMenu(expanded = menuAbierto, onDismissRequest = { menuAbierto = false }) {
-                    Departamentos.TODOS.forEach { d ->
-                        DropdownMenuItem(
-                            text = { Text(d.nombre) },
-                            onClick = { menuAbierto = false; Haptica.toque(vista); vm.guardarDepartamento(d.nombre) },
-                            trailingIcon = if (d.nombre == c.departamento) {
-                                { Icon(Icons.Filled.Check, contentDescription = "Elegido", modifier = Modifier.size(18.dp)) }
-                            } else null,
-                        )
-                    }
-                }
-            }
-            LineaFuente(if (c.usarGps) "Con tu ubicación activa, la zona se detecta sola; al elegir aquí se usa este departamento." else "Zona para el inicio, las alertas y las notificaciones.")
-            Spacer(Modifier.height(6.dp))
-            TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, c.webUrl.trimEnd('/') + "/cuenta") }) { Text("Abrir mi cuenta en la web") }
+    Seccion("Acerca de SIFEC") {
+        Text("Versión ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Proyecto académico que reúne datos hidrometeorológicos oficiales del Perú para El Niño, con foco en Cajamarca. No es una app oficial de SENAMHI, ANA ni INDECI.", style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+        val giro by animateFloatAsState(if (fuentesAbiertas) 180f else 0f, tween(200, easing = FastOutSlowInEasing), label = "flechaFuentes")
+        TextButton(onClick = { Haptica.toque(vista); fuentesAbiertas = !fuentesAbiertas }) {
+            Text(if (fuentesAbiertas) "Ocultar fuentes y licencias" else "Ver fuentes y licencias")
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.rotate(giro))
         }
+        AnimatedVisibility(visible = fuentesAbiertas, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
+            Column {
+                Text("Fuentes", style = MaterialTheme.typography.labelLarge)
+                LineaFuente("SENAMHI: avisos meteorológicos, lluvia por estación, pronóstico por localidad y avisos hidrológicos (senamhi.gob.pe).")
+                LineaFuente("ANA: caudales y umbrales de ríos, trazo de los ríos (GeoSNIRH; RJ 056-2018-ANA y Carta Nacional del IGN).")
+                LineaFuente("ENFEN: comunicado oficial del estado de El Niño costero. IGP: ICEN. NOAA: RONI.")
+                LineaFuente("A dónde acudir: RENIPRESS de SUSALUD (ODC-By), padrón de comisarías del MININTER vía CENEPRED, bomberos del CGBVP, gob.pe.")
+                LineaFuente("Comunidad: reportes de las mismas personas que usan SIFEC, validados con sus votos; no son información oficial.")
+                LineaFuente("Mapa base de la app y de la web: Stadia Maps, OpenMapTiles y OpenStreetMap (ODbL). Trazo del Mashcón: OpenStreetMap. Relieve de las zonas estimadas: Copernicus GLO-30.")
+                Spacer(Modifier.height(8.dp))
+                Text("Licencias de software", style = MaterialTheme.typography.labelLarge)
+                LineaFuente("Kotlin, Jetpack Compose, AndroidX, OkHttp, kotlinx.serialization, osmdroid, Coil (Apache 2.0); Firebase Cloud Messaging y Google Play Services (términos de Google).")
+            }
+        }
+        TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, "https://github.com/Federjj/SIMPAC") }) { Text("Código del proyecto en GitHub") }
     }
+}
 
-    AparecerEscalonado(3) {
-        Seccion("Acerca de SIFEC") {
-            Text("Versión ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Proyecto académico que reúne datos hidrometeorológicos oficiales del Perú para El Niño, con foco en Cajamarca. No es una app oficial de SENAMHI, ANA ni INDECI.", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(6.dp))
-            val giro by animateFloatAsState(if (fuentesAbiertas) 180f else 0f, tween(200, easing = FastOutSlowInEasing), label = "flechaFuentes")
-            TextButton(onClick = { Haptica.toque(vista); fuentesAbiertas = !fuentesAbiertas }) {
-                Text(if (fuentesAbiertas) "Ocultar fuentes y licencias" else "Ver fuentes y licencias")
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.rotate(giro))
-            }
-            AnimatedVisibility(visible = fuentesAbiertas, enter = Transiciones.aparecer, exit = Transiciones.desaparecer) {
-                Column {
-                    Text("Fuentes", style = MaterialTheme.typography.labelLarge)
-                    LineaFuente("SENAMHI: avisos meteorológicos, lluvia por estación, pronóstico por localidad y avisos hidrológicos (senamhi.gob.pe).")
-                    LineaFuente("ANA: caudales y umbrales de ríos, trazo de los ríos (GeoSNIRH; RJ 056-2018-ANA y Carta Nacional del IGN).")
-                    LineaFuente("ENFEN: comunicado oficial del estado de El Niño costero. IGP: ICEN. NOAA: RONI.")
-                    LineaFuente("A dónde acudir: RENIPRESS de SUSALUD (ODC-By), padrón de comisarías del MININTER vía CENEPRED, bomberos del CGBVP, gob.pe.")
-                    LineaFuente("Comunidad: reportes de las mismas personas que usan SIFEC, validados con sus votos; no son información oficial.")
-                    LineaFuente("Mapa base de la app y de la web: Stadia Maps, OpenMapTiles y OpenStreetMap (ODbL). Trazo del Mashcón: OpenStreetMap. Relieve de las zonas estimadas: Copernicus GLO-30.")
-                    Spacer(Modifier.height(6.dp))
-                    Text("Licencias de software", style = MaterialTheme.typography.labelLarge)
-                    LineaFuente("Kotlin, Jetpack Compose, AndroidX, OkHttp, kotlinx.serialization, osmdroid, Coil (Apache 2.0); Firebase Cloud Messaging y Google Play Services (términos de Google).")
-                }
-            }
-            TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, "https://github.com/Federjj/SIMPAC") }) { Text("Código del proyecto en GitHub") }
+/**
+ * Interruptor con titulo y una linea de detalle. Toda la fila responde al toque y TalkBack la lee como un
+ * solo interruptor (titulo, detalle y estado). Apagado (`habilitado` falso) el titulo va en el gris de texto
+ * secundario, no transparente: sigue pasando 4,5:1.
+ */
+@Composable
+private fun FilaInterruptor(titulo: String, detalle: String, activo: Boolean, onCambio: (Boolean) -> Unit, habilitado: Boolean = true) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = activo, enabled = habilitado, role = Role.Switch, onValueChange = onCambio),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                titulo,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (habilitado) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LineaFuente(detalle)
         }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = activo,
+            onCheckedChange = null,   // cambia la fila entera (toggleable)
+            enabled = habilitado,
+            thumbContent = if (activo) {
+                { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+            } else null,
+        )
     }
 }

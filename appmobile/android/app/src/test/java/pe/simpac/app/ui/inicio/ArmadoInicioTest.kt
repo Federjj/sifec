@@ -1,0 +1,577 @@
+package pe.simpac.app.ui.inicio
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import pe.simpac.app.data.AlertaActual
+import pe.simpac.app.data.AvisoHidro
+import pe.simpac.app.data.CaudalActual
+import pe.simpac.app.data.ErrorConsulta
+import pe.simpac.app.data.JsonSifec
+import pe.simpac.app.data.Latido
+import pe.simpac.app.data.LecturaRio
+import pe.simpac.app.data.LluviaSenamhiActual
+import pe.simpac.app.data.PronosticoVigente
+import pe.simpac.app.data.Resultado
+import pe.simpac.app.data.RioCauceResumen
+import pe.simpac.app.data.RioCauceSenal
+import pe.simpac.app.data.RioSenal
+import pe.simpac.app.data.RioVigiladoMapa
+import pe.simpac.app.data.TitularZona
+import pe.simpac.app.dominio.AvisosMapa
+import pe.simpac.app.dominio.Cauces
+import pe.simpac.app.dominio.Coord
+import pe.simpac.app.dominio.Geo
+import pe.simpac.app.dominio.GeoJson
+import pe.simpac.app.dominio.Nivel
+import pe.simpac.app.dominio.Rios
+import pe.simpac.app.dominio.Semaforo
+import pe.simpac.app.dominio.Tiempo
+import java.io.IOException
+import java.time.LocalDate
+
+/**
+ * Inicio armado a partir de lo que llego de cada consulta (ArmadoInicio.armar): el nivel de la zona sin
+ * titular_zona.nivel, el texto, que hacer en alerta, la copia guardada, los rios, el pronostico y la ubicacion.
+ */
+class ArmadoInicioTest {
+    private val AHORA = Tiempo.parsearMs("2026-12-18T15:00:00-05:00")!!   // viernes
+    private val CENTRO = Coord(-7.1617, -78.5127)   // Cajamarca
+    private val VIGILADO = RioVigiladoMapa(id = "mashcon", nombre = "Río Mashcón", departamento = "Cajamarca", estacion_ana = "Mashcón", rio_ana = "Mashcon")
+    private val MASHCON_HOY = CaudalActual(
+        estacion = "Mashcón", rio = "Mashcon", departamento = "Cajamarca", fecha = "2026-12-18", hora = "14:00",
+        valor = 0.34, unidad = "m³/s", umbral_alerta = 14.0, umbral_emergencia = 18.0, estado = "normal",
+    )
+    private val NARANJA_HIDRO = AvisoHidro(numero = 1854, nivel = 3, sentido = "crecida", inicio = "2026-12-18T05:00:00Z")
+    private val SIN_RED = ErrorConsulta.sinConexion(IOException("sin red"))
+    private val CAIDO = ErrorConsulta.porCodigo(503)
+
+    // un rio con trazo de Cajamarca y su estacion de ANA (San Marcos): cerca (24 km del centro) o lejos (unos 145 km)
+    private val CRISNEJAS = RioCauceResumen(rio_ana = "crisnejas", nombre = "Río Crisnejas", departamento = "Cajamarca, La Libertad", rio = "Crisnejas", estaciones = listOf("San Marcos"))
+    private val CERCA = Coord(-7.20, -78.30)
+    private val LEJOS = Coord(-8.00, -77.50)
+    private val HIDRO_SAN_MARCOS = AvisoHidro(
+        numero = 900, titulo = "AVISO HIDROLÓGICO N° 900 - ESTACIÓN SAN MARCOS", nivel = 3, sentido = "crecida",
+        inicio = "2026-12-18T05:00:00Z", url = "https://www.senamhi.gob.pe/aviso-900",
+    )
+
+    private fun ms(iso: String) = Tiempo.parsearMs(iso)!!
+
+    private fun latido(servicio: String, ts: String = "2026-12-18T14:50:00-05:00", resumen: String = """{"fallas":[]}""") =
+        Latido(servicio, ts, JsonSifec.parseToJsonElement(resumen))
+
+    /** Los lectores de avisos de SENAMHI, de ANA y de avisos hidrologicos al dia y sin fallas. */
+    private val LATIDOS_OK = listOf(latido("avisos"), latido("ingesta"), latido("rios"))
+
+    private fun <T> bien(dato: T, en: Long = AHORA, cache: Boolean = false): Consulta<T> = Consulta.Bien(Resultado(dato, en, cache))
+
+    /** Cajamarca sin alertas, con el Mashcon medido hoy (tranquilo) y sin senales: la base de cada caso. */
+    private fun datos() = DatosInicio(
+        departamento = "Cajamarca", centro = CENTRO,
+        titular = bien(null), alertas = bien(emptyList()), caudales = bien(listOf(MASHCON_HOY)),
+        vigilados = bien(listOf(VIGILADO)), senalesVigilados = bien(listOf(RioSenal("mashcon"))),
+        rios = bien(emptyList()), senalesRios = bien(emptyList()), latidos = bien(LATIDOS_OK),
+    )
+
+    private fun sanMarcos(donde: Coord?, valor: Double = 50.0, estado: String = "normal") = CaudalActual(
+        estacion = "San Marcos", rio = "Crisnejas", departamento = "Cajamarca", fecha = "2026-12-18", hora = "14:00",
+        valor = valor, unidad = "m3/s", umbral_alerta = 100.0, umbral_emergencia = 150.0, estado = estado, lat = donde?.lat, lon = donde?.lon,
+    )
+
+    private fun lecturaSanMarcos(valor: Double = 50.0, estado: String = "normal", fecha: String = "2026-12-18") = LecturaRio(
+        estacion = "San Marcos", departamento = "Cajamarca", valor = valor, unidad = "m3/s", umbral_alerta = 100.0,
+        umbral_emergencia = 150.0, estado = estado, fecha = fecha, hora = "14:00",
+    )
+
+    /** Cajamarca sin rio vigilado, con el Crisnejas y su estacion donde se pida. */
+    private fun conCrisnejas(estacion: CaudalActual, senal: RioCauceSenal) = DatosInicio(
+        departamento = "Cajamarca", centro = CENTRO,
+        titular = bien(null), alertas = bien(emptyList()), caudales = bien(listOf(estacion)),
+        vigilados = bien(emptyList()), senalesVigilados = bien(emptyList()),
+        rios = bien(listOf(CRISNEJAS)), senalesRios = bien(listOf(senal)), latidos = bien(LATIDOS_OK),
+    )
+
+    private fun km(a: Coord) = Geo.distanciaTexto(Geo.distanciaKm(CENTRO.lat, CENTRO.lon, a.lat, a.lon))
+
+    // ---- android1: el disco sale de la zona de ahora, no de titular_zona.nivel ----
+
+    @Test
+    fun un_aviso_hidrologico_naranja_da_alerta_aunque_el_titular_diga_normal() {
+        val titular = TitularZona(
+            departamento = "Cajamarca", nivel = "normal", titular_corto = "Cajamarca en calma.",
+            generado_en = "2026-12-18T19:30:00Z", revisado_en = "2026-12-18T19:30:00Z", origen = "reglas",
+        )
+        val e = ArmadoInicio.armar(
+            datos().copy(titular = bien(titular), senalesVigilados = bien(listOf(RioSenal("mashcon", avisos_hidro = listOf(NARANJA_HIDRO))))),
+            AHORA,
+        )
+        assertEquals(Nivel.ALERTA, e.nivel)
+        // el titular dice otro nivel: no pone el texto; lo explica la frase del rio
+        assertFalse(e.titularUsable)
+        assertEquals("Río Mashcón: aviso hidrológico naranja de SENAMHI para el río.", e.frase)
+        assertTrue(e.fuentes.first { it.nombre.startsWith("Resumen de SIFEC") }.hora.contains("dice otro nivel"))
+        // android6: la causa es un rio, asi que la accion es la del rio
+        assertTrue(e.fuerte)
+        assertTrue(e.causaRio)
+        assertEquals(Cauces.ACCION_ALERTA, e.accion)
+    }
+
+    @Test
+    fun si_falla_el_titular_con_una_alerta_oficial_no_es_sin_datos() {
+        val alerta = AlertaActual(tipo = "aviso", referencia = "meteorologico-2026-412", zona = "Cajamarca", nivel = "alerta")
+        val e = ArmadoInicio.armar(DatosInicio("Cajamarca", CENTRO, titular = Consulta.Fallo(SIN_RED), alertas = bien(listOf(alerta))), AHORA)
+        assertEquals(Nivel.ALERTA, e.nivel)
+        assertNull(e.error)
+        assertTrue(e.tieneDatos)
+        assertEquals("En Cajamarca: aviso naranja de SENAMHI por lluvias, vigente o por empezar.", e.frase)
+        // la causa es un aviso de SENAMHI por lluvias: la accion es la del aviso
+        assertFalse(e.causaRio)
+        assertEquals(AvisosMapa.accion(3), e.accion)
+        assertTrue(e.avisos.contains("No se pudo leer el resumen de SIFEC para Cajamarca. Revisa tu conexión e inténtalo de nuevo."))
+    }
+
+    @Test
+    fun un_aviso_hidrologico_de_alerta_actual_da_alerta_con_la_accion_del_rio() {
+        val hidro = AlertaActual(tipo = "aviso_hidro", referencia = "hidro-1854", zona = "Cajamarca", nivel = "alerta")
+        val e = ArmadoInicio.armar(datos().copy(alertas = bien(listOf(hidro))), AHORA)
+        assertEquals(Nivel.ALERTA, e.nivel)
+        assertTrue(e.causaRio)
+        assertEquals(Cauces.ACCION_ALERTA, e.accion)
+        // se dice por su nombre, no como "alerta de otro tipo"
+        assertEquals("En Cajamarca: aviso hidrológico naranja de SENAMHI por un río.", e.frase)
+        val conLluvia = listOf(hidro, AlertaActual(tipo = "aviso", referencia = "meteorologico-2026-412", zona = "Cajamarca", nivel = "aviso"))
+        assertEquals(
+            "En Cajamarca: aviso amarillo de SENAMHI por lluvias, vigente o por empezar y aviso hidrológico naranja de SENAMHI por un río.",
+            ArmadoInicio.armar(datos().copy(alertas = bien(conLluvia)), AHORA).frase,
+        )
+    }
+
+    @Test
+    fun en_emergencia_por_lluvias_la_accion_es_la_del_aviso_rojo() {
+        val rojo = AlertaActual(tipo = "aviso", referencia = "meteorologico-2026-420", zona = "Cajamarca", nivel = "emergencia")
+        val e = ArmadoInicio.armar(datos().copy(alertas = bien(listOf(rojo))), AHORA)
+        assertEquals(Nivel.EMERGENCIA, e.nivel)
+        assertEquals(AvisosMapa.accion(4), e.accion)
+        // sin alerta ni emergencia no hay accion
+        assertNull(ArmadoInicio.armar(datos(), AHORA).accion)
+    }
+
+    @Test
+    fun el_titular_pone_el_texto_solo_si_es_fresco_y_del_mismo_nivel() {
+        val fresco = TitularZona(
+            departamento = "Cajamarca", nivel = "normal", titular_corto = "Cajamarca sin avisos.",
+            generado_en = "2026-12-18T19:30:00Z", revisado_en = "2026-12-18T19:30:00Z", origen = "reglas",
+        )
+        val e = ArmadoInicio.armar(datos().copy(titular = bien(fresco)), AHORA)
+        assertEquals(Nivel.NORMAL, e.nivel)
+        assertTrue(e.titularUsable)
+        assertFalse(e.desactualizado)
+        assertFalse(e.fuentes.first { it.nombre.startsWith("Resumen de SIFEC") }.hora.contains("no se muestra"))
+
+        // revisado hace 3 h y media (11:30): no pone el texto y el aviso de resumen atrasado se muestra
+        val viejo = ArmadoInicio.armar(datos().copy(titular = bien(fresco.copy(revisado_en = "2026-12-18T16:30:00Z"))), AHORA)
+        assertFalse(viejo.titularUsable)
+        assertTrue(viejo.desactualizado)
+        assertTrue(viejo.fuentes.first { it.nombre.startsWith("Resumen de SIFEC") }.hora.contains("ya no está al día"))
+        assertEquals(UNA_ESTACION, viejo.frase)
+    }
+
+    /** La frase de Cajamarca sin alertas, con los avisos de SENAMHI leidos y su estacion de ANA medida. */
+    private val UNA_ESTACION =
+        "En Cajamarca no hay avisos de SENAMHI por lluvias ni ríos de ANA en alerta; su estación de ANA con nivel de alerta, medida en las últimas 24 horas, no lo pasa."
+
+    @Test
+    fun nada_que_falte_se_dice_como_calma() {
+        // sin alertas y sin estaciones de ANA medidas hoy: sin datos, y la frase lo dice
+        val e = ArmadoInicio.armar(DatosInicio("Cajamarca", CENTRO, titular = bien(null), alertas = bien(emptyList())), AHORA)
+        assertEquals(Nivel.SIN_DATO, e.nivel)
+        assertTrue(e.frase!!.endsWith("no se puede decir que los ríos estén normales."))
+        // las alertas no se pudieron leer: nunca "normal", y se dice
+        val sinAlertas = ArmadoInicio.armar(datos().copy(alertas = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals(Nivel.SIN_DATO, sinAlertas.nivel)
+        assertFalse(sinAlertas.alertasLeidas)
+        assertEquals("No se pudieron leer las alertas oficiales de Cajamarca.", sinAlertas.frase)
+    }
+
+    // ---- blocker 3: lo que dicen los latidos se nombra en la frase, el chip y Fuentes ----
+
+    @Test
+    fun fuentes_dicen_si_sifec_reviso_los_avisos_o_desde_cuando_no_pudo() {
+        val ok = ArmadoInicio.armar(datos(), AHORA)
+        assertEquals("ninguna vigente; SIFEC revisó los avisos de SENAMHI hoy 14:50", ok.fuentes.first { it.nombre.startsWith("Alertas oficiales") }.hora)
+        assertNull(ok.avisosSinLeer)
+        val caidos = datos().copy(
+            latidos = bien(
+                listOf(
+                    latido("avisos", resumen = """{"fallas":["tabla"],"fallando_desde":"2026-12-18T08:00:00-05:00"}"""),
+                    latido("ingesta"),
+                    latido("rios", resumen = """{"fallas":["lista"],"fallando_desde":"2026-12-18T09:00:00-05:00"}"""),
+                ),
+            ),
+        )
+        val e = ArmadoInicio.armar(caidos, AHORA)
+        assertEquals(Nivel.SIN_DATO, e.nivel)
+        assertEquals("Avisos de SENAMHI sin leer desde las 08:00", e.avisosSinLeer)
+        assertTrue(e.frase!!.startsWith("SIFEC no pudo leer los avisos de SENAMHI desde las 08:00"))
+        assertEquals("ninguna registrada; avisos de SENAMHI sin leer desde las 08:00", e.fuentes.first { it.nombre.startsWith("Alertas oficiales") }.hora)
+        assertTrue(e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora.endsWith("; avisos hidrológicos de SENAMHI sin leer desde las 09:00"))
+        // sin latidos no se afirma que SIFEC reviso los avisos (el nivel queda, como en la web)
+        val sinLatidos = ArmadoInicio.armar(datos().copy(latidos = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals(Nivel.NORMAL, sinLatidos.nivel)
+        assertEquals("ninguna registrada; leídas hoy 15:00", sinLatidos.fuentes.first { it.nombre.startsWith("Alertas oficiales") }.hora)
+        assertNull(sinLatidos.avisosSinLeer)
+    }
+
+    @Test
+    fun caso1_sin_ana_la_lluvia_sola_no_da_normal_en_inicio() {
+        val lluvia = LluviaSenamhiActual(
+            clave = "c1", nombre = "AUGUSTO WEBERBAUER", departamento = "Cajamarca", pp_1h = 0.0, umbral_1h = 10.0, pp_6h = 0.0,
+            umbral_6h = 20.0, medido_en = "2026-12-18T19:00:00Z", lat = -7.17, lon = -78.49,
+        )
+        // apagon de ANA, la lectura del Mashcon de hace 31 h y caudal_actual sin leer: nunca "Normal"
+        val casos = listOf(
+            datos().copy(caudales = bien(emptyList()), lluvia = bien(listOf(lluvia))),
+            datos().copy(caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-17", hora = "08:00"))), lluvia = bien(listOf(lluvia))),
+            datos().copy(caudales = Consulta.Fallo(SIN_RED), lluvia = bien(listOf(lluvia))),
+        )
+        for (d in casos) assertEquals(Nivel.SIN_DATO, ArmadoInicio.armar(d, AHORA).nivel)
+        assertEquals(
+            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero ANA no envía mediciones de sus ríos desde ayer a las 08:00: no se puede decir que los ríos estén normales.",
+            ArmadoInicio.armar(casos[1], AHORA).frase,
+        )
+        assertEquals(
+            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero no se pudieron leer los ríos de ANA: no se puede decir que los ríos estén normales.",
+            ArmadoInicio.armar(casos[2], AHORA).frase,
+        )
+    }
+
+    // ---- rios con trazo: lo que pasa a 50 km o menos sube la zona ----
+
+    @Test
+    fun el_aviso_hidrologico_de_un_rio_con_trazo_sube_la_zona_si_su_estacion_queda_cerca() {
+        val e = ArmadoInicio.armar(conCrisnejas(sanMarcos(CERCA), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos()), listOf(HIDRO_SAN_MARCOS))), AHORA)
+        assertEquals(Nivel.ALERTA, e.nivel)
+        assertEquals("Río Crisnejas: aviso hidrológico naranja de SENAMHI N.º 900, en San Marcos, a ${km(CERCA)}.", e.frase)
+        assertEquals("La estación del aviso, San Marcos, queda a ${km(CERCA)}.", e.detalleDestacado)
+        assertEquals(Cauces.ACCION_ALERTA, e.accion)
+        // el chip dice el aviso de SENAMHI: no lleva la hora de ANA
+        assertEquals("crisnejas", e.rioDestacado?.rioAna)
+        assertNull(e.metaDestacado)
+        assertFalse(e.atrasoDestacado)
+    }
+
+    @Test
+    fun el_aviso_hidrologico_de_otro_tramo_se_nombra_sin_subir_la_zona() {
+        val e = ArmadoInicio.armar(conCrisnejas(sanMarcos(LEJOS), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos()), listOf(HIDRO_SAN_MARCOS))), AHORA)
+        assertEquals(Nivel.NORMAL, e.nivel)
+        assertEquals("La estación del aviso, San Marcos, queda a ${km(LEJOS)}: no cambia el nivel de tu zona.", e.detalleDestacado)
+        assertEquals(UNA_ESTACION, e.frase)
+        assertNull(e.accion)
+    }
+
+    @Test
+    fun un_aviso_hidrologico_que_no_se_puede_ubicar_cuenta_como_aviso() {
+        val e = ArmadoInicio.armar(conCrisnejas(sanMarcos(null), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos()), listOf(HIDRO_SAN_MARCOS))), AHORA)
+        assertEquals(Nivel.AVISO, e.nivel)
+        assertEquals("Río Crisnejas: aviso hidrológico naranja de SENAMHI N.º 900, en un tramo que SIFEC no pudo ubicar.", e.frase)
+        assertEquals("SIFEC no pudo ubicar la estación de este aviso: para tu zona cuenta como aviso.", e.detalleDestacado)
+    }
+
+    @Test
+    fun la_estacion_de_ana_cercana_en_alerta_sube_la_zona_y_una_lejana_no() {
+        val cerca = ArmadoInicio.armar(conCrisnejas(sanMarcos(CERCA, 120.0, "alerta"), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta")))), AHORA)
+        assertEquals(Nivel.ALERTA, cerca.nivel)
+        assertEquals("Río Crisnejas: el río pasó su nivel de alerta (ANA), en San Marcos, a ${km(CERCA)}.", cerca.frase)
+        assertTrue(cerca.causaRio)
+        assertEquals(Cauces.ACCION_ALERTA, cerca.accion)
+        assertEquals("Medido hoy 14:00 · estación a ${km(CERCA)}", cerca.metaDestacado)
+
+        // a mas de 50 km es de otra zona: la trae alerta_actual en el departamento de su estacion
+        val lejos = ArmadoInicio.armar(conCrisnejas(sanMarcos(LEJOS, 120.0, "alerta"), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta")))), AHORA)
+        assertEquals(Nivel.NORMAL, lejos.nivel)
+    }
+
+    // ---- android5: rios sin "sin señales hoy", con la hora de la medicion ----
+
+    @Test
+    fun sin_rio_destacado_la_linea_dice_lo_que_se_sabe_de_ana() {
+        val viejo = DatosInicio(
+            departamento = "Cajamarca", centro = CENTRO, titular = bien(null), alertas = bien(emptyList()), caudales = bien(emptyList()),
+            vigilados = bien(emptyList()), senalesVigilados = bien(emptyList()), rios = bien(listOf(CRISNEJAS)),
+            senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(fecha = "2026-12-16"))))),
+        )
+        val e = ArmadoInicio.armar(viejo, AHORA)
+        assertNull(e.rioDestacado)
+        assertEquals(Rios.lineaSinDestacado(e.rios), e.lineaRios)
+        assertEquals("ANA no envía mediciones de este río (última: 16 dic, 14:00)", e.lineaRios)
+        assertFalse(e.lineaRios!!.contains("sin señales"))
+        // Fuentes dice cuando midio ANA, no cuando leyo la app
+        assertEquals("ANA no envía mediciones desde el 16 dic, 14:00", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
+        // y la zona no queda "normal" por eso
+        assertEquals(Nivel.SIN_DATO, e.nivel)
+    }
+
+    @Test
+    fun si_no_se_pudieron_leer_los_rios_se_dice_en_vez_de_la_linea() {
+        val e = ArmadoInicio.armar(datos().copy(rios = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals("No se pudieron leer todos los ríos de Cajamarca. Revisa tu conexión e inténtalo de nuevo.", e.avisoRios)
+        assertNull(e.lineaRios)
+    }
+
+    @Test
+    fun el_chip_del_rio_dice_cuando_se_midio_y_avisa_si_pasaron_mas_de_3_horas() {
+        val e = ArmadoInicio.armar(datos().copy(caudales = bien(listOf(MASHCON_HOY.copy(hora = "11:00")))), AHORA)
+        assertEquals("mashcon", e.rioDestacado?.rioAna)
+        assertEquals("Medido hoy 11:00", e.metaDestacado)
+        assertTrue(e.atrasoDestacado)
+        assertEquals("ANA midió hoy 11:00", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
+        // el medidor de su estacion: de hoy, pero atrasado
+        val m = e.medidor!!
+        assertTrue(m.alDia)
+        assertTrue(m.atrasada)
+        assertEquals("hoy 11:00", m.cuando)
+        // medido a las 14:00 no esta atrasado
+        val alDia = ArmadoInicio.armar(datos(), AHORA)
+        assertFalse(alDia.atrasoDestacado)
+        assertFalse(alDia.medidor!!.atrasada)
+    }
+
+    // ---- android9: la copia guardada y el aviso ----
+
+    @Test
+    fun sin_conexion_el_aviso_dice_la_hora_de_la_copia_mas_vieja_del_resumen_y_las_alertas() {
+        val despues = ms("2026-12-20T10:00:00-05:00")
+        val d = datos().copy(
+            titular = bien(null, ms("2026-12-18T14:10:00-05:00"), cache = true),
+            alertas = bien(emptyList(), ms("2026-12-18T14:05:00-05:00"), cache = true),
+            caudales = bien(listOf(MASHCON_HOY), ms("2026-12-18T14:00:00-05:00"), cache = true),
+        )
+        val e = ArmadoInicio.armar(d, despues, hayInternet = false)
+        assertEquals("Sin conexión: datos guardados el 18 dic a las 14:05.", e.banner)
+        assertTrue(e.deCache)
+        assertEquals("Ríos: datos guardados el 18 dic a las 14:00.", e.notaRios)
+        // con internet en el telefono pero sin un 5xx no se culpa a SIFEC (un tiempo agotado, un portal cautivo)
+        val conRed = ArmadoInicio.armar(d, despues, hayInternet = true)
+        assertEquals("No se pudo actualizar: datos guardados el 18 dic a las 14:05.", conRed.banner)
+        assertFalse(conRed.servidorCaido)
+        // si el sistema no dice nada de la red, no se culpa a la conexion
+        assertEquals("No se pudo actualizar: datos guardados el 18 dic a las 14:05.", ArmadoInicio.armar(d, despues, hayInternet = null).banner)
+        // un 5xx de otra consulta tambien es SIFEC
+        assertEquals(
+            "SIFEC no responde: datos guardados el 18 dic a las 14:05.",
+            ArmadoInicio.armar(d.copy(lluvia = Consulta.Fallo(CAIDO)), despues, hayInternet = null).banner,
+        )
+    }
+
+    @Test
+    fun una_copia_guardada_por_un_5xx_dice_que_sifec_no_responde() {
+        val despues = ms("2026-12-20T10:00:00-05:00")
+        val guardadaEn = ms("2026-12-18T14:05:00-05:00")
+        // el Repositorio devolvio la copia porque Supabase respondio 503 (Resultado.motivoCopia): el sistema no dijo nada de la red
+        val porServidor = Consulta.Bien(Resultado(emptyList<AlertaActual>(), guardadaEn, true, ErrorConsulta.Motivo.SERVIDOR))
+        val d = datos().copy(titular = bien(null, ms("2026-12-18T14:10:00-05:00"), cache = true), alertas = porServidor)
+        assertEquals("SIFEC no responde: datos guardados el 18 dic a las 14:05.", ArmadoInicio.armar(d, despues, hayInternet = null).banner)
+        // una copia por tiempo agotado: la conexion esta lenta (no se culpa a SIFEC), tambien con la red validada
+        val porTiempo = Consulta.Bien(Resultado(emptyList<AlertaActual>(), guardadaEn, true, ErrorConsulta.Motivo.TIEMPO))
+        for (red in listOf(null, true)) {
+            val lenta = ArmadoInicio.armar(d.copy(alertas = porTiempo), despues, hayInternet = red)
+            assertEquals("La conexión está lenta: datos guardados el 18 dic a las 14:05.", lenta.banner)
+            assertTrue(lenta.conexionLenta)
+            assertFalse(lenta.servidorCaido)
+        }
+        // un tiempo agotado como error de otra consulta, igual
+        assertEquals(
+            "La conexión está lenta: datos guardados el 18 dic a las 14:05.",
+            ArmadoInicio.armar(
+                d.copy(alertas = bien(emptyList(), guardadaEn, cache = true), lluvia = Consulta.Fallo(ErrorConsulta("se agotó el tiempo de espera", motivo = ErrorConsulta.Motivo.TIEMPO))),
+                despues, hayInternet = true,
+            ).banner,
+        )
+        // sin internet comprobado y sin 5xx, es la conexion
+        assertEquals("Sin conexión: datos guardados el 18 dic a las 14:05.", ArmadoInicio.armar(d.copy(alertas = porTiempo), despues, hayInternet = false).banner)
+    }
+
+    @Test
+    fun la_copia_de_otras_secciones_no_pone_el_aviso_principal() {
+        val d = datos().copy(caudales = bien(listOf(MASHCON_HOY), ms("2026-12-18T13:00:00-05:00"), cache = true))
+        val e = ArmadoInicio.armar(d, AHORA, hayInternet = false)
+        assertNull(e.banner)
+        assertFalse(e.deCache)
+        assertEquals("Ríos: datos guardados hoy a las 13:00.", e.notaRios)
+    }
+
+    @Test
+    fun la_copia_del_arranque_dice_actualizando_y_no_pone_notas() {
+        // guardada hace 30 min: se pinta tal cual, con "Actualizando…"
+        val reciente = datos().copy(
+            titular = bien(null, ms("2026-12-18T14:30:00-05:00"), cache = true),
+            alertas = bien(emptyList(), ms("2026-12-18T14:30:00-05:00"), cache = true),
+            caudales = bien(listOf(MASHCON_HOY), ms("2026-12-18T14:30:00-05:00"), cache = true),
+        )
+        val e = ArmadoInicio.armar(reciente, AHORA, copia = true)
+        assertEquals("Datos guardados hoy a las 14:30. Actualizando…", e.banner)
+        assertTrue(e.copiaGuardada)
+        assertFalse(e.copiaVieja)
+        assertEquals(Nivel.NORMAL, e.nivel)
+        assertNull(e.notaRios)
+    }
+
+    @Test
+    fun una_copia_de_mas_de_90_minutos_no_dice_normal_y_el_aviso_va_fuerte() {
+        val d = datos().copy(
+            titular = bien(null, ms("2026-12-16T14:05:00-05:00"), cache = true),
+            alertas = bien(emptyList(), ms("2026-12-16T14:05:00-05:00"), cache = true),
+            caudales = bien(listOf(MASHCON_HOY), ms("2026-12-16T14:00:00-05:00"), cache = true),
+        )
+        val e = ArmadoInicio.armar(d, AHORA, copia = true)
+        assertTrue(e.copiaVieja)
+        assertEquals("Datos guardados el 16 dic a las 14:05, que pueden no estar al día. Actualizando…", e.banner)
+        // la calma de hace dos dias no se pinta como de ahora
+        assertEquals(Nivel.SIN_DATO, e.nivel)
+        assertEquals("Estos datos de Cajamarca se guardaron el 16 dic a las 14:05: no dicen cómo está ahora.", e.frase)
+        assertNull(e.fraseDetalle)
+        // un nivel mas alto se mantiene (es prudente, no calma), con la hora de la copia en el aviso
+        val hidro = d.copy(senalesVigilados = bien(listOf(RioSenal("mashcon", avisos_hidro = listOf(NARANJA_HIDRO))), ms("2026-12-16T14:05:00-05:00"), cache = true))
+        assertEquals(Nivel.ALERTA, ArmadoInicio.armar(hidro, AHORA, copia = true).nivel)
+        // una alerta guardada cuyo fin ya paso no se pinta
+        val vencida = AlertaActual(tipo = "aviso", referencia = "meteorologico-2026-400", zona = "Cajamarca", nivel = "alerta", hasta = "2026-12-17T08:00:00-05:00")
+        val conVencida = ArmadoInicio.armar(d.copy(alertas = bien(listOf(vencida), ms("2026-12-16T14:05:00-05:00"), cache = true)), AHORA, copia = true)
+        assertTrue(conVencida.alertasZona.isEmpty())
+        assertEquals(Nivel.SIN_DATO, conVencida.nivel)
+    }
+
+    @Test
+    fun sin_resumen_ni_alertas_el_error_dice_si_fue_la_red_o_sifec() {
+        val sinRed = ArmadoInicio.armar(DatosInicio("Cajamarca", CENTRO, titular = Consulta.Fallo(SIN_RED), alertas = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals("No se pudieron leer las alertas ni el resumen de Cajamarca. Revisa tu conexión e inténtalo de nuevo.", sinRed.error)
+        assertFalse(sinRed.tieneDatos)
+        assertEquals(Nivel.SIN_DATO, sinRed.nivel)
+        assertNull(sinRed.banner)
+        val caido = ArmadoInicio.armar(DatosInicio("Cajamarca", CENTRO, titular = Consulta.Fallo(CAIDO), alertas = Consulta.Fallo(CAIDO)), AHORA)
+        assertEquals("SIFEC no responde: no se pudieron leer las alertas ni el resumen de Cajamarca. Inténtalo de nuevo en un momento.", caido.error)
+    }
+
+    @Test
+    fun cuando_se_guardo_en_palabras() {
+        assertEquals("hoy a las 14:05", ArmadoInicio.cuandoGuardado(ms("2026-12-18T14:05:00-05:00"), AHORA))
+        assertEquals("ayer a las 09:30", ArmadoInicio.cuandoGuardado(ms("2026-12-17T09:30:00-05:00"), AHORA))
+        assertEquals("hoy a la 01:15", ArmadoInicio.cuandoGuardado(ms("2026-12-18T01:15:00-05:00"), AHORA))
+        assertEquals("el 16 dic a las 14:05", ArmadoInicio.cuandoGuardado(ms("2026-12-16T14:05:00-05:00"), AHORA))
+    }
+
+    // ---- android11: el pronostico con su emision, su atraso y los dias que faltan ----
+
+    @Test
+    fun el_pronostico_dice_cuando_se_emitio_si_esta_atrasado_y_que_dia_falta() {
+        fun fila(fecha: String) = PronosticoVigente(codigo = "06-0011", nombre = "Cajamarca", lat = -7.16, lon = -78.51, fecha = fecha, emision = "2026-12-14", tipo = "lluvia", tmax = 21, tmin = 7)
+        val e = ArmadoInicio.armar(datos().copy(pronostico = bien(listOf(fila("2026-12-17"), fila("2026-12-18"), fila("2026-12-19")))), AHORA)
+        assertEquals(listOf("2026-12-18", "2026-12-19"), e.pronostico.map { it.fecha })   // el de ayer no se muestra
+        assertEquals("Cajamarca", e.localidad)
+        assertEquals("Emitido el 14 dic 2026", e.pronosticoEmitido)
+        assertEquals("SENAMHI no publica un pronóstico más nuevo desde el 14 dic (no lo actualiza los fines de semana ni feriados).", e.pronosticoAtraso)
+        assertEquals("SENAMHI no publicó pronóstico para el domingo 20.", e.pronosticoFalta)
+        assertTrue(e.pronosticoLeido)
+    }
+
+    @Test
+    fun si_fallo_el_lector_de_pronosticos_no_se_culpa_a_senamhi() {
+        fun fila(fecha: String) = PronosticoVigente(codigo = "06-0011", nombre = "Cajamarca", lat = -7.16, lon = -78.51, fecha = fecha, emision = "2026-12-14", tipo = "lluvia", tmax = 21, tmin = 7)
+        val base = datos().copy(pronostico = bien(listOf(fila("2026-12-18"), fila("2026-12-19"))))
+        // la pagina de SENAMHI no se pudo leer desde las 08:00 (backend6): lo dice SIFEC, sin "no lo actualiza los fines de semana"
+        val caido = base.copy(latidos = bien(LATIDOS_OK + latido("pronostico", resumen = """{"fallas":["pagina"],"fallando_desde":"2026-12-18T08:00:00-05:00"}""")))
+        assertEquals("SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.", ArmadoInicio.armar(caido, AHORA).pronosticoAtraso)
+        // una falla menor: no se explica el atraso con los fines de semana, pero tampoco se culpa al lector
+        val menor = base.copy(latidos = bien(LATIDOS_OK + latido("pronostico", resumen = """{"fallas":["emision"]}""")))
+        assertEquals("No hay un pronóstico de SENAMHI más nuevo desde el 14 dic.", ArmadoInicio.armar(menor, AHORA).pronosticoAtraso)
+        // el lector bien: el atraso es de SENAMHI
+        val ok = base.copy(latidos = bien(LATIDOS_OK + latido("pronostico")))
+        assertEquals(
+            "SENAMHI no publica un pronóstico más nuevo desde el 14 dic (no lo actualiza los fines de semana ni feriados).",
+            ArmadoInicio.armar(ok, AHORA).pronosticoAtraso,
+        )
+        // el nivel de la zona no depende del pronostico
+        assertEquals(Nivel.NORMAL, ArmadoInicio.armar(caido, AHORA).nivel)
+    }
+
+    @Test
+    fun los_dias_que_faltan_y_el_pronostico_que_no_se_pudo_leer() {
+        val hoy = LocalDate.of(2026, 12, 18)
+        val soloHoy = listOf(PronosticoVigente(codigo = "06-0011", fecha = "2026-12-18"))
+        assertEquals("SENAMHI no publicó pronóstico para mañana ni el domingo 20.", ArmadoInicio.diasQueFaltan(soloHoy, hoy))
+        val tres = listOf("2026-12-18", "2026-12-19", "2026-12-20").map { PronosticoVigente(codigo = "06-0011", fecha = it) }
+        assertNull(ArmadoInicio.diasQueFaltan(tres, hoy))
+
+        val e = ArmadoInicio.armar(datos().copy(pronostico = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals("No se pudo leer el pronóstico de SENAMHI. Revisa tu conexión e inténtalo de nuevo.", e.errorPronostico)
+        assertFalse(e.pronosticoLeido)
+        assertTrue(e.pronostico.isEmpty())
+    }
+
+    // ---- android21: sin GPS, por que y que zona se ve ----
+
+    @Test
+    fun cada_estado_del_gps_tiene_su_aviso() {
+        assertEquals(
+            "SIFEC no tiene permiso para usar tu ubicación: se muestra Cajamarca, donde te ubicó el GPS la última vez.",
+            ArmadoInicio.avisoGps(EstadoGps.SIN_PERMISO, "Cajamarca", deUltimaVez = true),
+        )
+        assertEquals(
+            "La ubicación del teléfono está apagada: se muestra Lima, tu departamento guardado. Actívala para ver la zona donde estás.",
+            ArmadoInicio.avisoGps(EstadoGps.UBICACION_APAGADA, "Lima", deUltimaVez = false),
+        )
+        assertEquals(
+            "No se pudo leer tu ubicación a tiempo: se muestra Cajamarca, donde te ubicó el GPS la última vez.",
+            ArmadoInicio.avisoGps(EstadoGps.SIN_SENAL, "Cajamarca", deUltimaVez = true),
+        )
+        assertEquals(
+            "Tu ubicación queda fuera del Perú: se muestra Lima, tu departamento guardado.",
+            ArmadoInicio.avisoGps(EstadoGps.FUERA_DEL_PERU, "Lima", deUltimaVez = false),
+        )
+        assertNull(ArmadoInicio.avisoGps(EstadoGps.UBICADO, "Lima", deUltimaVez = false))
+        assertNull(ArmadoInicio.avisoGps(EstadoGps.SIN_USAR, "Lima", deUltimaVez = false))
+
+        val apagada = ArmadoInicio.armar(datos().copy(gps = EstadoGps.UBICACION_APAGADA), AHORA)
+        assertTrue(apagada.ubicacionApagada)
+        assertEquals(EstadoGps.UBICACION_APAGADA, apagada.gps)
+        assertNotNull(apagada.avisoGps)
+    }
+
+    // ---- android7: distancias y lluvia cercana ----
+
+    @Test
+    fun las_distancias_dicen_desde_donde_se_miden() {
+        val cauce = JsonSifec.parseToJsonElement("""{"type":"LineString","coordinates":[[-78.50,-7.20],[-78.50,-7.10]]}""")
+        val v = VIGILADO.copy(cauce = cauce)
+        val metros = DistanciasRio.metrosAlCauce(CENTRO.lat, CENTRO.lon, GeoJson.parsear(cauce))!!
+        val porGps = ArmadoInicio.armar(datos().copy(vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList()), gps = EstadoGps.UBICADO, porGps = true), AHORA)
+        assertEquals(
+            listOf("A ${Geo.distanciaTexto(metros / 1000)} del río Mashcón", "Este río aún no tiene mapa de la zona que podría inundarse"),
+            porGps.distancias.map { it.texto },
+        )
+        assertEquals("Distancias desde tu ubicación (GPS).", porGps.origenDistancias)
+        // la copia del arranque no guarda la posicion: mide desde la capital y lo dice
+        val copia = ArmadoInicio.armar(datos().copy(vigilados = bien(listOf(v)), porGps = true), AHORA, copia = true)
+        assertEquals("Distancias desde el centro de Cajamarca.", copia.origenDistancias)
+        assertEquals(1, copia.distancias.size)   // sin el mapa de zonas leido no se dice nada de la zona
+    }
+
+    @Test
+    fun la_lluvia_de_la_estacion_mas_cercana_en_palabras() {
+        val estacion = LluviaSenamhiActual(
+            clave = "x1", nombre = "AUGUSTO WEBERBAUER", departamento = "Cajamarca", pp_1h = 2.1, umbral_1h = 10.0,
+            pp_6h = 5.0, umbral_6h = 20.0, medido_en = "2026-12-18T19:00:00Z", lat = -7.17, lon = -78.49,
+        )
+        val l = ArmadoInicio.armar(datos().copy(lluvia = bien(listOf(estacion))), AHORA).lluvia!!
+        assertEquals(
+            "Estación Augusto Weberbauer (SENAMHI), a ${km(Coord(-7.17, -78.49))}: 2.1 mm en la última hora (lluvia moderada); 5 mm en 6 horas.",
+            l.texto,
+        )
+        assertNull(l.referencia)
+        assertEquals("Medido hoy 14:00.", l.cuando)
+        // a mas de 30 km no se muestra
+        assertNull(ArmadoInicio.lluviaCerca(listOf(estacion.copy(lat = -8.0, lon = -77.5)), CENTRO, AHORA))
+    }
+}
