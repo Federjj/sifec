@@ -1,6 +1,6 @@
 import L from "leaflet";
 import { Megaphone } from "lucide-react";
-import { getAvisosVigentes } from "@/lib/queries";
+import { getAvisosVigentes, getLatido } from "@/lib/queries";
 import { fechaPeru } from "@/lib/tiempo";
 import { dentroDe } from "@/lib/geo";
 import { fechaDeOpcion } from "@/lib/pronostico";
@@ -9,6 +9,7 @@ import { iconoInsignia } from "../marcadores";
 import { opcionesPopup, popupAvisos } from "../popups";
 import { AVISO_ARO } from "../palette";
 import { FUENTE_SENAMHI } from "../senamhi";
+import { avisosSinConfirmar, fallasCapa, notaCapa, notaConFallas, notaSinAvisos } from "../saludCapas";
 
 // Avisos oficiales de SENAMHI como áreas sombreadas: los meteorológicos (lluvia, heladas,
 // viento...) y el de lluvia acumulada en 24 h. Los trae el worker (tarea 'avisos') a la tabla
@@ -93,8 +94,16 @@ export default {
   fuente:
     "Áreas basadas en los avisos oficiales de SENAMHI (simplificadas). El ícono marca la zona del aviso, no el lugar " +
     "exacto donde lloverá; si solo ves la gota, abre el aviso: puede mencionar rayos para una parte.",
-  load: getAvisosVigentes,
-  render(group, avisos, { opcion, map, acomodo }) {
+  // con el latido del worker: si el lector de avisos falló, la nota no dice "No hay avisos" (las
+  // fallas son textos cortos: la huella de MapView cambia solo si cambia lo que dicen); sin latido
+  // de los avisos (no se pudo pedir o la tarea no corrió), tampoco lo afirma
+  load: () =>
+    Promise.all([getAvisosVigentes(), getLatido().catch(() => null)]).then(([avisos, latido]) => ({
+      avisos: avisos ?? [],
+      fallas: fallasCapa(latido, "avisos"),
+      sinConfirmar: avisosSinConfirmar(latido),
+    })),
+  render(group, { avisos, fallas = [], sinConfirmar = false }, { opcion, map, acomodo }) {
     const hoy = fechaPeru();
     const { desde, hasta } = ventana(opcion);
     const lista = avisos.filter(
@@ -165,7 +174,7 @@ export default {
       }
     }
 
-    if (!lista.length) return `No hay avisos de SENAMHI para ${PARA[opcion] ?? "hoy"}.`;
+    if (!lista.length) return notaCapa(notaSinAvisos(PARA[opcion] ?? "hoy", fallas, { sinConfirmar }), fallas);
     // por tema: el rojo de la costa puede ser de temperatura y no de lluvia
     const partes = Object.entries(TEMAS).flatMap(([clave, texto]) => {
       const deTema = lista.filter((a) => temaAviso(a) === clave);
@@ -175,6 +184,6 @@ export default {
       return [`${n} ${texto} (el más alto, ${peor})`];
     });
     const temas = partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}` : partes[0];
-    return `Avisos para ${PARA[opcion] ?? "hoy"}: ${temas}. Toca un área o un ícono para ver de qué trata.`;
+    return notaCapa(notaConFallas(`Avisos para ${PARA[opcion] ?? "hoy"}: ${temas}. Toca un área o un ícono para ver de qué trata.`, fallas), fallas);
   },
 };

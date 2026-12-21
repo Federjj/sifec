@@ -10,6 +10,7 @@
 //   2 watchPosition de alta precisión hasta 22 s, quedándose con la mejor lectura (menor
 //     `accuracy`) y parando antes si baja de 30 m.
 // La precisión (metros) acompaña siempre a la posición: la persona ve "Precisión: unos 25 m".
+import { km } from "./formato.js";
 
 export const LIMITES = {
   precisionBuenaM: 30, // con esta precisión o mejor se deja de afinar
@@ -274,15 +275,14 @@ export function calidadPrecision(m, limite = LIMITES.precisionBuenaM) {
   return "baja";
 }
 
-// Metros redondeados para leer: 9 m, 25 m, 180 m, 1,5 km, 12 km.
+// Metros redondeados para leer: 9 m, 25 m, 180 m, 1,5 km, 12 km. Bajo 100 m va más fino que las
+// distancias (una precisión de 4 m no es "10 m"); desde ahí, el formato de toda la web
+// (lib/formato.js km: de 10 en 10 m hasta 995 m, después km con coma decimal).
 export function textoMetrosPrecision(m) {
   if (m == null || !Number.isFinite(m) || m < 0) return null;
   if (m < 10) return `${Math.max(1, Math.round(m))} m`;
   if (m < 100) return `${Math.round(m / 5) * 5} m`;
-  if (m < 1000) return `${Math.round(m / 10) * 10} m`;
-  const km = m / 1000;
-  const texto = km < 10 ? (Math.round(km * 10) / 10).toFixed(1).replace(".", ",") : String(Math.round(km));
-  return `${texto} km`;
+  return km(m);
 }
 
 // "Precisión: unos 25 m (buena)"; sin precisión informada, "Precisión desconocida".

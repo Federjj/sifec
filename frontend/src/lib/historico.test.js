@@ -4,12 +4,19 @@ import {
   aCsv,
   desdeRango,
   escalaY,
+  estacionConocida,
   fechaLargaConAnio,
+  formasConsulta,
+  horaCorta,
+  momentoCorto,
   nombreCsv,
+  primeraLectura,
   resumenCaudal,
   serieCaudal,
   serieLluvia,
   ticksTiempo,
+  tituloHistorico,
+  unirLecturas,
   validarParametros,
 } from "./historico.js";
 
@@ -102,4 +109,92 @@ test("csv y nombres", () => {
   assert.equal(nombreCsv("lluvia", "", "24h"), "sifec_lluvia_estacion_24h.csv");
   assert.equal(fechaLargaConAnio("2026-09-22"), "22 de setiembre de 2026");
   assert.equal(fechaLargaConAnio(Date.parse("2026-09-22T23:30:00-05:00")), "22 de setiembre de 2026");
+});
+
+test("título de la página del histórico", () => {
+  assert.equal(tituloHistorico(validarParametros("?tipo=rio&id=Jesús%20Túnel&rio=Mashcón")), "Histórico: río Mashcón");
+  assert.equal(tituloHistorico(validarParametros("?tipo=rio&id=Chiquián")), "Histórico: Chiquián");
+  assert.equal(tituloHistorico(validarParametros("?tipo=lluvia&id=47E35522")), "Histórico: estación 47E35522");
+  assert.equal(tituloHistorico(validarParametros("?tipo=lluvia&id=47E35522"), "Weberbauer"), "Histórico: Weberbauer");
+  assert.equal(tituloHistorico(validarParametros("?tipo=otro")), "Histórico por estación");
+  assert.equal(tituloHistorico(null), "Histórico por estación");
+});
+
+test("horaCorta: ancho fijo para el gráfico (GraficoSerie corta con slice)", () => {
+  const t = Date.parse("2026-12-01T06:05:00-05:00");
+  assert.equal(horaCorta(t), "01/12 06:05");
+  assert.equal(horaCorta(t).slice(0, 5), "01/12");
+  assert.equal(horaCorta(t).slice(6), "06:05");
+  // la fecha es la de Perú aunque en UTC ya sea otro día
+  assert.equal(horaCorta(Date.parse("2026-10-14T23:30:00-05:00")), "14/10 23:30");
+});
+
+test("momentoCorto: hoy, ayer o el día con su mes, como el resto de la web", () => {
+  const hoy = "2026-10-14";
+  assert.equal(momentoCorto(Date.parse("2026-10-14T14:00:00-05:00"), hoy), "hoy 14:00");
+  assert.equal(momentoCorto(Date.parse("2026-10-13T09:00:00-05:00"), hoy), "ayer 09:00");
+  assert.equal(momentoCorto(Date.parse("2026-10-01T09:00:00-05:00"), hoy), "1 oct 09:00");
+});
+
+test("sin parámetros la página dice una sola cosa; con parámetros a medias, qué falta", () => {
+  const vacia = validarParametros("");
+  assert.equal(vacia.ok, false);
+  assert.equal(vacia.vacio, true);
+  assert.equal(validarParametros("?rango=30d").vacio, true);
+  // a medias: no es "vacía" y los errores siguen (son distintos entre sí)
+  const otro = validarParametros("?tipo=otro");
+  assert.equal(otro.vacio, false);
+  assert.equal(new Set(otro.errores).size, otro.errores.length);
+  assert.equal(validarParametros("?id=Mashc%C3%B3n").vacio, false);
+  assert.equal(validarParametros("?tipo=rio").errores.length, 1);
+  assert.equal(validarParametros("?tipo=rio&id=Yon%C3%A1n").vacio, false);
+});
+
+// filas reales de caudal_actual (19-12-2026): ANA guarda la estación "Mashcón" del río "Mashcon"
+const CONOCIDAS = [
+  { estacion: "Mashcón", rio: "Mashcon" },
+  { estacion: "Pte. Aguaytía", rio: "Aguaytia" },
+  { estacion: "Yonán", rio: "Jequetepeque" },
+];
+
+test("el río y la estación escritos a mano se encuentran sin mirar tildes ni mayúsculas", () => {
+  assert.deepEqual(estacionConocida({ id: "Mashcón", rio: "Mashcón" }, CONOCIDAS), CONOCIDAS[0]);
+  assert.deepEqual(estacionConocida({ id: "MASHCON" }, CONOCIDAS), CONOCIDAS[0]);
+  assert.deepEqual(estacionConocida({ id: "pte aguaytia", rio: "Aguaytía" }, CONOCIDAS), CONOCIDAS[1]);
+  assert.equal(estacionConocida({ id: "Mashcón", rio: "Jequetepeque" }, CONOCIDAS), null);
+  assert.equal(estacionConocida({ id: "" }, CONOCIDAS), null);
+
+  // rio=Mashcón a mano: primero como lo escribe ANA (Mashcon), después como vino
+  assert.deepEqual(formasConsulta({ id: "Mashcón", rio: "Mashcón" }, CONOCIDAS), [
+    { estacion: "Mashcón", rio: "Mashcon" },
+    { estacion: "Mashcón", rio: "Mashcón" },
+  ]);
+  // desde el mapa (ya como ANA): una sola consulta
+  assert.deepEqual(formasConsulta({ id: "Mashcón", rio: "Mashcon" }, CONOCIDAS), [{ estacion: "Mashcón", rio: "Mashcon" }]);
+  assert.deepEqual(formasConsulta({ id: "Yonán" }, CONOCIDAS), [{ estacion: "Yonán", rio: null }]);
+  // sin caudal_actual (o una estación que hoy no está): como vino y sin tildes, a lo más 4
+  const sin = formasConsulta({ id: "Mashcón", rio: "Mashcón" }, []);
+  assert.equal(sin.length, 4);
+  assert.ok(sin.some((f) => f.estacion === "Mashcón" && f.rio === "Mashcon"));
+  assert.deepEqual(formasConsulta({ id: "Chiquián" }, null), [{ estacion: "Chiquián", rio: null }, { estacion: "Chiquian", rio: null }]);
+  assert.deepEqual(formasConsulta({ id: "472A0D2E" }, []), [{ estacion: "472A0D2E", rio: null }]);
+  assert.deepEqual(formasConsulta({ id: "  " }, CONOCIDAS), []);
+});
+
+test("las lecturas de varias consultas se juntan sin repetirse y en orden", () => {
+  const a = [
+    { fecha: "2026-12-18", hora: "06:00", valor: 1 },
+    { fecha: "2026-12-18", hora: "07:00:00", valor: 2 },
+  ];
+  const b = [
+    { fecha: "2026-12-17", hora: "23:00", valor: 0.5 },
+    { fecha: "2026-12-18", hora: "07:00", valor: 9 },
+  ];
+  assert.deepEqual(
+    unirLecturas([a, b]).map((f) => f.valor),
+    [0.5, 1, 2]
+  );
+  assert.deepEqual(unirLecturas([[], null]), []);
+  assert.deepEqual(primeraLectura([null, { fecha: "2026-11-02", hora: "06:00" }, { fecha: "2026-10-01", hora: "18:00" }]), { fecha: "2026-10-01", hora: "18:00" });
+  assert.equal(primeraLectura([null, null]), null);
 });

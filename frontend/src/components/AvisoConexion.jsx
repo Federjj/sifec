@@ -1,0 +1,52 @@
+import { CloudOff, WifiOff } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { textoConexion } from "@/lib/estadoCarga";
+import { useAccionOcupada } from "@/hooks/useAccionOcupada";
+import { EtiquetaFija } from "@/components/EstadoCarga";
+
+// Franja fina de conexión, visible en todos los anchos (la de la Sidebar no existe en el celular).
+// Dice la verdad sobre lo que se ve, en gris: no es un nivel de peligro, no lleva colores del
+// semáforo.
+//   sin red        "Sin conexión. Se muestra lo último que se recibió, de las 19:11."
+//   falló el ciclo "No se pudo actualizar. Datos de las 19:11."
+//   todo bien      nada: la región role=status queda montada y vacía, así el lector de pantalla
+//                  anuncia el aviso cuando aparece
+// Props: enLinea (useConexion), ultimoOk y fallando (usePanorama; si faltan, no se inventa una
+// hora), onReintentar opcional (p.refresh: si devuelve una promesa, el botón dice "Reintentando…"
+// hasta que termine) y className: solo dónde va (posición, márgenes, z-index, ancho), porque la caja
+// queda montada aunque no haya aviso; el fondo, el borde y el relleno los pone la franja, y solo
+// cuando hay algo que decir (un bg o una sombra en className se verían como una caja vacía).
+export default function AvisoConexion({ enLinea, ultimoOk, fallando, onReintentar, className }) {
+  const aviso = textoConexion({ enLinea, ultimoOk, fallando });
+  const [ocupado, reintentar] = useAccionOcupada(onReintentar);
+  const Icono = aviso?.tipo === "sin_red" ? WifiOff : CloudOff;
+
+  return (
+    <div
+      className={cn(
+        aviso && "flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-muted px-4 py-1.5 text-xs text-foreground",
+        className
+      )}
+    >
+      <p role="status" className={cn(aviso && "flex min-w-0 flex-1 items-start gap-2")}>
+        {aviso && (
+          <>
+            <Icono className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="min-w-0">{aviso.texto}</span>
+          </>
+        )}
+      </p>
+      {aviso && onReintentar && (
+        <button
+          type="button"
+          onClick={() => !ocupado && reintentar()}
+          aria-disabled={ocupado || undefined}
+          aria-busy={ocupado || undefined}
+          className="-my-1 min-h-6 shrink-0 font-medium underline underline-offset-2 hover:no-underline aria-disabled:cursor-wait aria-disabled:no-underline"
+        >
+          <EtiquetaFija activa={ocupado} normal="Reintentar" ocupada="Reintentando…" />
+        </button>
+      )}
+    </div>
+  );
+}

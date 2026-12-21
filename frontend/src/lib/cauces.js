@@ -6,9 +6,11 @@
 // lo prueba node --test (cauces.test.js). El Mashcón no entra: rio_vigilado manda (layers/rios.js lo
 // dibuja desde rio_vigilado_mapa con su mapa de zonas); un río sin trazo tampoco se inventa.
 import { textoRio } from "./lenguaje.js";
-import { caudalDelRio, estadoCauce, estadoZona } from "./zonaRio.js";
+import { caudalDelRio, claveNombre, claveRio, estadoCauce, estadoZona } from "./zonaRio.js";
+import { metrosALineas } from "./geo.js";
 
-const sinTildes = (s) => (s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+// sin tildes, mayúsculas ni puntuación ("Bigote." = "Bigote"): lib/zonaRio.js claveNombre
+const sinTildes = claveNombre;
 const ORDEN_CAUCE = ["sd", "normal", "atento", "alerta", "emergencia"];
 
 // Desde qué zoom se pide el trazo fino (~6 m) de los ríos a la vista (antes alcanza el de ~50 m:
@@ -62,12 +64,27 @@ export function guardarDetalle(rioAna, cauce) {
   if (g && cauce) g.cauce = partesDe(cauce);
 }
 
-// Filas de caudal_actual de un trazo: mismo río (rio_cauce.rio es caudal_actual.rio literal) y la
-// estación en su lista, sin tildes ni mayúsculas.
+// Filas de caudal_actual de un trazo: mismo río (rio_cauce.rio es caudal_actual.rio, comparado sin
+// tildes, mayúsculas ni puntuación y con los alias de claveRio) y la estación en su lista o, si no
+// está en ella, a JUNTO_TRAZO_M o menos del trazo: la lista se armó el 14-10 y las estaciones que ANA
+// sumó después quedaban sueltas (Puente Ñacara, a 75 m del Piura, es la que avisa antes a la ciudad
+// en un FEN; Chulucanas veía Puente Sánchez Cerro a 52 km). Un trazo sin lista de estaciones (bigote
+// y biabo hasta que el cargador las vuelva a emparejar: ANA escribe "Bigote." y "Biavo") toma las
+// estaciones de su mismo río que caen en su caja, con ~5 km de margen.
+const MARGEN_CAJA_GRADOS = 0.05;
+export const JUNTO_TRAZO_M = 1000;
+const MARGEN_JUNTO_GRADOS = 0.01; // ~1,1 km: la caja descarta rápido antes de medir al trazo
+const enCaja = (c, [o, s, e, n], m) => c.lat != null && c.lon != null && c.lon >= o - m && c.lon <= e + m && c.lat >= s - m && c.lat <= n + m;
 export function lecturasDelCauce(fila, caudales = []) {
-  const rio = sinTildes(fila.rio);
+  const rio = claveRio(fila.rio);
   const estaciones = (fila.estaciones ?? []).map(sinTildes);
-  return caudales.filter((c) => sinTildes(c.rio) === rio && estaciones.includes(sinTildes(c.estacion)));
+  const geo = GEOMETRIAS.get(fila.rio_ana);
+  const caja = geo?.caja ?? cajaDeLineas(fila.cauce_lejos);
+  const delRio = caudales.filter((c) => claveRio(c.rio) === rio);
+  if (!estaciones.length) return caja ? delRio.filter((c) => enCaja(c, caja, MARGEN_CAJA_GRADOS)) : [];
+  const lineas = geo?.lejos?.length ? geo.lejos : partesDe(fila.cauce_lejos);
+  const junto = (c) => Boolean(caja) && enCaja(c, caja, MARGEN_JUNTO_GRADOS) && (metrosALineas(c.lat, c.lon, lineas) ?? Infinity) <= JUNTO_TRAZO_M;
+  return delRio.filter((c) => estaciones.includes(sinTildes(c.estacion)) || junto(c));
 }
 
 // Empareja los trazos con las estaciones de ANA. Se saltan los trazos marcados `vigilado` y los que

@@ -1,6 +1,7 @@
 // Lógica pura del histórico por estación (/historico): parámetros de la ruta, rangos, series
 // para el gráfico, escala del eje y el CSV. Sin React ni Supabase (node --test).
-import { MESES, fechaPeru } from "./tiempo.js";
+import { MESES, diaLegible, fechaPeru, hhmmPeru } from "./tiempo.js";
+import { claveNombre } from "./zonaRio.js";
 
 export const RANGOS = [
   { id: "24h", label: "24 horas", dias: 1 },
@@ -11,7 +12,9 @@ export const RANGO_DEFECTO = "7d";
 const DIA_MS = 86_400_000;
 
 // Parámetros de la ruta (?tipo=rio|lluvia&id=...&rio=...&rango=24h|7d|30d) validados.
-// `errores` lista lo que faltó o no se entendió; `avisos` lo que se corrigió solo.
+// `errores` lista lo que faltó o no se entendió; `avisos` lo que se corrigió solo. `vacio`: la ruta
+// sin tipo, estación ni río (/historico sola): la página dice una sola cosa (elegir una estación en
+// el mapa) en vez de listar lo que falta.
 export function validarParametros(search) {
   const q = new URLSearchParams(search ?? "");
   const tipo = q.get("tipo");
@@ -26,7 +29,68 @@ export function validarParametros(search) {
   let rango = RANGO_DEFECTO;
   if (rangoPedido && RANGOS.some((r) => r.id === rangoPedido)) rango = rangoPedido;
   else if (rangoPedido) avisos.push("Ese rango no existe: se muestran los últimos 7 días.");
-  return { tipo, id, rio, rango, errores, avisos, ok: errores.length === 0 };
+  return { tipo, id, rio, rango, errores, avisos, ok: errores.length === 0, vacio: !tipo && !id && !rio };
+}
+
+// Lo escrito sin tildes, con sus mayúsculas: "Mashcón" -> "Mashcon".
+const sinTildes = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+
+// La fila de caudal_actual (`conocidas`) de la estación pedida, sin mirar tildes, mayúsculas ni
+// puntuación (lib/zonaRio.js claveNombre): "Mashcón" escrito a mano encuentra la estación "Mashcón" del
+// río "Mashcon". null si no está.
+export function estacionConocida({ id, rio = null } = {}, conocidas = []) {
+  const k = claveNombre(id);
+  if (!k) return null;
+  const kr = rio ? claveNombre(rio) : null;
+  return (conocidas ?? []).find((c) => c && claveNombre(c.estacion) === k && (!kr || claveNombre(c.rio) === kr)) ?? null;
+}
+
+// Con qué estación y río consultar lectura_caudal, que compara exacto ("Mashcón" no encuentra
+// "Mashcon"): [{ estacion, rio }] sin repetir, a lo más 4 (rio null si no se pidió). Si caudal_actual
+// conoce la estación, primero como la escribe ANA y después como vino en la dirección; si no, como vino
+// y sin tildes. Las lecturas de todas se juntan con unirLecturas.
+export function formasConsulta({ id, rio = null } = {}, conocidas = []) {
+  const estacion = String(id ?? "").trim();
+  if (!estacion) return [];
+  const r = rio ? String(rio).trim() : null;
+  const c = estacionConocida({ id: estacion, rio: r }, conocidas);
+  const estaciones = c ? [c.estacion, estacion] : [estacion, sinTildes(estacion)];
+  const rios = !r ? [null] : c ? [c.rio ?? r, r] : [r, sinTildes(r)];
+  const out = [];
+  const vistas = new Set();
+  for (const e of estaciones)
+    for (const x of rios) {
+      const clave = `${e}|${x ?? ""}`;
+      if (!e || vistas.has(clave)) continue;
+      vistas.add(clave);
+      out.push({ estacion: e, rio: x });
+    }
+  return out;
+}
+
+const momentoFila = (f) => `${f?.fecha ?? ""} ${String(f?.hora ?? "").slice(0, 5)}`;
+
+// Las lecturas de las consultas de formasConsulta en una sola lista, sin repetir una fecha y hora, de
+// la más vieja a la más nueva.
+export function unirLecturas(partes = []) {
+  const porMomento = new Map();
+  for (const filas of partes ?? []) for (const f of filas ?? []) if (f && !porMomento.has(momentoFila(f))) porMomento.set(momentoFila(f), f);
+  return [...porMomento.values()].sort((a, b) => momentoFila(a).localeCompare(momentoFila(b)));
+}
+
+// La primera lectura guardada entre varias ({ fecha, hora } o null): la más vieja, o null.
+export function primeraLectura(lecturas = []) {
+  const con = (lecturas ?? []).filter((f) => f?.fecha);
+  return con.length ? con.reduce((a, b) => (momentoFila(b) < momentoFila(a) ? b : a)) : null;
+}
+
+// El h1 de la página: "Histórico: río Mashcón", "Histórico: estación 472A0D2E" o, con el nombre de la
+// estación de lluvia ya leído (`nombre`), "Histórico: Weberbauer". Sin parámetros válidos, "Histórico
+// por estación". Lo usa también el marco que se ve mientras baja la página (lib/rutas.js).
+export function tituloHistorico(q, nombre = null) {
+  if (!q?.ok) return "Histórico por estación";
+  if (q.tipo === "rio") return `Histórico: ${q.rio ? `río ${q.rio}` : q.id}`;
+  return `Histórico: ${nombre || `estación ${q.id}`}`;
 }
 
 // Desde cuándo pedir (ISO) para un rango, y la fecha de Perú "AAAA-MM-DD" para lectura_caudal.
@@ -117,12 +181,20 @@ export function fechaLargaConAnio(x) {
   return `${d} de ${MESES[m - 1]} de ${a}`;
 }
 
-// "hoy 14:00", "13 oct 09:00" para la tabla y los ejes
+// "01/12 06:00": fecha y hora de Perú de ancho fijo (día y mes con dos cifras) para las marcas y el
+// globo del gráfico: components/GraficoSerie.jsx corta la fecha con slice(0, 5) y la hora con
+// slice(6). Antes el día iba sin cero ("1/12 06:00") y el eje de 24 h decía "6:00".
 export function horaCorta(ms) {
   const d = new Date(ms);
-  const hhmm = d.toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const [, m, dd] = fechaPeru(d).split("-").map(Number);
-  return `${dd}/${String(m).padStart(2, "0")} ${hhmm}`;
+  const [, m, dd] = fechaPeru(d).split("-");
+  return `${dd}/${m} ${hhmmPeru(d)}`;
+}
+
+// "hoy 14:00", "ayer 09:00", "13 oct 09:00" (lib/tiempo.js diaLegible, como el resto de la web) para
+// los textos y la tabla de la página.
+export function momentoCorto(ms, hoy = fechaPeru()) {
+  const d = new Date(ms);
+  return `${diaLegible(fechaPeru(d), hoy)} ${hhmmPeru(d)}`;
 }
 
 // CSV con punto y coma (Excel en español lo abre bien), valores escapados, UTF-8 con BOM.

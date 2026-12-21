@@ -5,6 +5,8 @@
 // BD vive en lib/queries.js y lib/sesion.js.
 import { haversineKm } from "./geo.js";
 import { textoHace } from "./tiempo.js";
+import { km as textoKm } from "./formato.js";
+import { esErrorDeRed } from "./red.js";
 import { REPORT_TYPE } from "./reportTypes.js";
 
 export const MAX_DESCRIPCION = 500;
@@ -29,12 +31,12 @@ export function distanciaKm(r, pos) {
   return haversineKm(pos.lat, pos.lon, r.lat, r.lon);
 }
 
-// "a 350 m", "a 1,2 km", "a 15 km"
+// "a 350 m", "a 1,2 km", "a 15 km": el mismo formato de distancias que el resto de la web
+// (lib/formato.js km, con coma decimal).
 export function textoDistancia(km) {
   if (km == null || !Number.isFinite(km)) return null;
-  if (km < 1) return `a ${Math.max(10, Math.round(km * 100) * 10)} m`;
-  if (km < 10) return `a ${km.toLocaleString("es-PE", { maximumFractionDigits: 1 })} km`;
-  return `a ${Math.round(km)} km`;
+  const t = textoKm(km * 1000);
+  return t ? `a ${t}` : null;
 }
 
 // Puntaje de un reporte: su confianza (la calcula la BD con los votos, 0 a 1) menos un castigo por
@@ -76,6 +78,78 @@ export function venceEn(expiraEn, ahora = Date.now()) {
 }
 
 export const vigente = (r, ahora = Date.now()) => Date.parse(r?.expira_en ?? 0) > ahora;
+
+// Si una lista que se refresca sola (Comunidad cada 2 min, Chat cada 10 s) debe pedir de nuevo: solo
+// con la pestaña a la vista, con red (navigator.onLine === false es "sin red") y si pasaron `minMs`
+// desde la última carga (`ultimaMs`; sin ella, sí). Con la pestaña oculta no se gastan datos ni
+// batería; al volver a la pestaña se recarga una vez si ya tocaba (hooks/useRecargaViva.js).
+export function tocaRecargar({ visible = true, enLinea = true, ultimaMs = null, minMs = 0, ahoraMs = Date.now() } = {}) {
+  if (!visible || enLinea === false) return false;
+  return !Number.isFinite(ultimaMs) || ahoraMs - ultimaMs >= minMs;
+}
+
+// Borrador de "Reportar incidente" (sessionStorage de la pestaña): si el envío falla, la conexión se
+// corta o la página se recarga, lo escrito no se pierde. Solo tipo, subtipo y descripción: la foto no
+// cabe en sessionStorage y la ubicación se vuelve a pedir (pudo cambiar). Se borra al enviar.
+export const CLAVE_BORRADOR = "sifec.reporte.borrador";
+const MAX_BORRADOR = MAX_DESCRIPCION + 50; // lo mismo que deja escribir el cuadro de texto
+
+// El texto (JSON) que se guarda, o null si no hay nada que guardar (entonces se borra el borrador).
+// Un tipo o subtipo que no existe se descarta.
+export function borradorATexto({ tipo, subtipo, descripcion } = {}) {
+  const t = REPORT_TYPE[tipo] ? tipo : null;
+  const d = typeof descripcion === "string" ? descripcion.slice(0, MAX_BORRADOR) : "";
+  if (!t && !d.trim()) return null;
+  const st = t && REPORT_TYPE[t].subtipos?.some((x) => x.id === subtipo) ? subtipo : null;
+  return JSON.stringify({ tipo: t, subtipo: st, descripcion: d });
+}
+
+// El borrador guardado ({ tipo, subtipo, descripcion }), revisado contra los tipos de hoy; null si no
+// hay o no se entiende.
+export function leerBorrador(texto) {
+  let b = null;
+  try {
+    b = JSON.parse(texto ?? "null");
+  } catch {
+    return null;
+  }
+  if (!b || typeof b !== "object" || Array.isArray(b)) return null;
+  const limpio = borradorATexto(b);
+  return limpio ? JSON.parse(limpio) : null;
+}
+
+// Un envío de reporte que quedó incierto (la conexión se cortó y lib/queries.js crearReporte no pudo
+// comprobar si llegó): { campos: { tipo, subtipo, descripcion, foto_url }, desdeMs, punto: { lat, lon } }.
+// Se guarda en sessionStorage para que, antes de enviar otra vez, se busque en Mis reportes (lib/red.js
+// buscarEnviado), aunque la persona haya ido a revisar y vuelto o haya recargado: así no se duplica.
+// Vale 12 h, lo que dura un reporte.
+export const CLAVE_PENDIENTE = "sifec.reporte.pendiente";
+export const VIDA_PENDIENTE_MS = 12 * 3_600_000;
+
+const textoONulo = (v) => (typeof v === "string" && v ? v : null);
+
+export function pendienteATexto({ campos, desdeMs, punto } = {}) {
+  if (!REPORT_TYPE[campos?.tipo] || !Number.isFinite(desdeMs)) return null;
+  const p = Number.isFinite(punto?.lat) && Number.isFinite(punto?.lon) ? { lat: punto.lat, lon: punto.lon } : null;
+  return JSON.stringify({
+    campos: { tipo: campos.tipo, subtipo: textoONulo(campos.subtipo), descripcion: textoONulo(campos.descripcion), foto_url: textoONulo(campos.foto_url) },
+    desdeMs,
+    punto: p,
+  });
+}
+
+// El envío pendiente guardado, o null si no hay, no se entiende o ya pasaron 12 h.
+export function leerPendiente(texto, ahoraMs = Date.now()) {
+  let v = null;
+  try {
+    v = JSON.parse(texto ?? "null");
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || ahoraMs - v.desdeMs > VIDA_PENDIENTE_MS) return null;
+  const limpio = pendienteATexto(v);
+  return limpio ? JSON.parse(limpio) : null;
+}
 
 // Nombre del tipo con su subtipo: "Atasco detenido", "Inundación".
 export function nombreReporte(r) {
@@ -207,9 +281,11 @@ export function mensajeErrorBD(error, que = "guardar") {
     return "La foto pesa demasiado (máximo 3 MB).";
   }
   if (m.includes("mime type") || m.includes("not supported")) return "La foto tiene que ser JPG, PNG o WebP.";
-  if (m.includes("failed to fetch") || m.includes("networkerror") || m.includes("network request failed")) {
+  if (/failed to fetch|networkerror|network request failed|load failed|fetch failed/.test(m)) {
     return "No hay conexión. Revisa tu internet e inténtalo de nuevo.";
   }
+  // tope de tiempo cumplido (lib/red.js): la conexión no respondió, pero no sabemos si falta red
+  if (esErrorDeRed(error)) return "La conexión no respondió a tiempo. Revisa tu internet e inténtalo de nuevo.";
   if (m.includes("vigente") || m.includes("expira")) return "Este reporte ya venció: no admite votos ni comentarios.";
   return `No se pudo ${que}. Inténtalo de nuevo en un momento.`;
 }

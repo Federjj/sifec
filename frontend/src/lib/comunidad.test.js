@@ -11,6 +11,12 @@ import {
   ordenarReportes,
   puntoDeWkb,
   textoDistancia,
+  tocaRecargar,
+  borradorATexto,
+  leerBorrador,
+  pendienteATexto,
+  leerPendiente,
+  VIDA_PENDIENTE_MS,
   validarCuenta,
   validarReporte,
   validarTexto,
@@ -41,7 +47,8 @@ test("ordenar reportes: más confianza primero; a igual confianza, el más cerca
 test("texto de distancia", () => {
   assert.equal(textoDistancia(0.35), "a 350 m");
   assert.equal(textoDistancia(0.004), "a 10 m");
-  assert.equal(textoDistancia(1.23), `a ${(1.2).toLocaleString("es-PE")} km`); // es-PE usa punto decimal
+  assert.equal(textoDistancia(1.23), "a 1,2 km"); // coma decimal, como en el resto de la web (lib/formato.js)
+  assert.equal(textoDistancia(0.999), "a 1,0 km");
   assert.equal(textoDistancia(15.4), "a 15 km");
   assert.equal(textoDistancia(null), null);
 });
@@ -103,7 +110,14 @@ test("errores de la BD y de Auth en lenguaje claro", () => {
   assert.ok(mensajeErrorBD({ code: "23514", message: 'new row violates check constraint "report_geom_check"' }).includes("fuera del Perú"));
   assert.ok(mensajeErrorBD({ message: "JWT expired", code: "PGRST301" }).includes("sesión venció"));
   assert.ok(mensajeErrorBD({ code: "42501", message: "new row violates row-level security policy" }).includes("permiso"));
-  assert.ok(mensajeErrorBD({ message: "TypeError: Failed to fetch" }).includes("conexión"));
+  assert.ok(mensajeErrorBD({ message: "TypeError: Failed to fetch" }).includes("No hay conexión"));
+  assert.ok(mensajeErrorBD({ message: "TypeError: Load failed" }).includes("No hay conexión")); // Safari sin red
+  // tope de tiempo (lib/red.js): no se sabe si falta red, solo que no respondió
+  assert.equal(
+    mensajeErrorBD({ name: "AbortError", message: "AbortError: signal is aborted without reason" }),
+    "La conexión no respondió a tiempo. Revisa tu internet e inténtalo de nuevo."
+  );
+  assert.ok(mensajeErrorBD({ message: "Request timed out" }, "comentar").includes("no respondió a tiempo"));
   assert.equal(mensajeErrorBD(null, "votar"), "No se pudo votar. Inténtalo de nuevo en un momento.");
   assert.equal(mensajeAuth({ code: "invalid_credentials", message: "Invalid login credentials" }), "Correo o contraseña incorrectos.");
   assert.ok(mensajeAuth({ code: "email_not_confirmed", message: "Email not confirmed" }).includes("no está confirmado"));
@@ -112,4 +126,41 @@ test("errores de la BD y de Auth en lenguaje claro", () => {
   assert.equal(validarCuenta({ email: "nadie@example.com", password: "123456" }).ok, true);
   assert.ok(validarCuenta({ email: "nadie", password: "123" }).errores.email);
   assert.ok(validarCuenta({ email: "nadie@example.com", password: "123456", conNombre: true, nombre: " " }).errores.nombre);
+});
+
+test("tocaRecargar: solo a la vista, con red y pasado el mínimo entre cargas", () => {
+  const ahoraMs = 1_000_000;
+  assert.equal(tocaRecargar({ visible: true, enLinea: true, ultimaMs: ahoraMs - 61_000, minMs: 60_000, ahoraMs }), true);
+  assert.equal(tocaRecargar({ visible: true, enLinea: true, ultimaMs: ahoraMs - 10_000, minMs: 60_000, ahoraMs }), false);
+  assert.equal(tocaRecargar({ visible: false, ultimaMs: ahoraMs - 600_000, minMs: 60_000, ahoraMs }), false); // pestaña oculta
+  assert.equal(tocaRecargar({ visible: true, enLinea: false, ultimaMs: null, ahoraMs }), false); // sin red
+  assert.equal(tocaRecargar({ visible: true, enLinea: undefined, ultimaMs: null, ahoraMs }), true); // sin dato de red: se intenta
+  assert.equal(tocaRecargar({ visible: true, ultimaMs: null, minMs: 60_000, ahoraMs }), true); // nunca cargó
+});
+
+test("borrador del reporte: se guarda lo escrito y se descarta lo que no existe", () => {
+  assert.equal(borradorATexto({ tipo: null, subtipo: null, descripcion: "   " }), null); // nada que guardar
+  const atasco = leerBorrador(borradorATexto({ tipo: "atasco", subtipo: "moderado", descripcion: "frente al mercado" }));
+  assert.deepEqual(atasco, { tipo: "atasco", subtipo: "moderado", descripcion: "frente al mercado" });
+  // el subtipo solo vale para su tipo; un tipo desconocido se descarta pero la descripción se queda
+  assert.deepEqual(leerBorrador(borradorATexto({ tipo: "huayco", subtipo: "leve", descripcion: "" })), { tipo: "huayco", subtipo: null, descripcion: "" });
+  assert.deepEqual(leerBorrador(JSON.stringify({ tipo: "tsunami", descripcion: "agua en la pista" })), { tipo: null, subtipo: null, descripcion: "agua en la pista" });
+  assert.equal(leerBorrador(JSON.stringify({ tipo: "tsunami" })), null);
+  assert.equal(leerBorrador("{roto"), null);
+  assert.equal(leerBorrador(null), null);
+  assert.equal(leerBorrador("[1,2]"), null);
+  assert.equal(leerBorrador(borradorATexto({ descripcion: "x".repeat(900) })).descripcion.length, 550); // tope del cuadro de texto
+});
+
+test("envío pendiente de un reporte: se guarda lo justo para buscarlo en Mis reportes", () => {
+  const desdeMs = Date.parse("2026-12-18T10:00:00-05:00");
+  const p = { campos: { tipo: "inundacion", subtipo: "", descripcion: "agua en la pista", foto_url: null }, desdeMs, punto: { lat: -7.16, lon: -78.51 } };
+  const leido = leerPendiente(pendienteATexto(p), desdeMs + 60_000);
+  assert.deepEqual(leido, { campos: { tipo: "inundacion", subtipo: null, descripcion: "agua en la pista", foto_url: null }, desdeMs, punto: { lat: -7.16, lon: -78.51 } });
+  assert.equal(leerPendiente(pendienteATexto(p), desdeMs + VIDA_PENDIENTE_MS + 1), null); // venció
+  assert.equal(pendienteATexto({ campos: { tipo: "otro_tipo" }, desdeMs }), null);
+  assert.equal(pendienteATexto({ campos: { tipo: "bache" }, desdeMs: NaN }), null);
+  assert.equal(leerPendiente(pendienteATexto({ campos: { tipo: "bache" }, desdeMs }), desdeMs).punto, null); // sin punto vale igual
+  assert.equal(leerPendiente("no es json"), null);
+  assert.equal(leerPendiente(null), null);
 });

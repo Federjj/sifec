@@ -24,11 +24,11 @@ export default function PanelPagina({ titulo, subtitulo, volver = "/", acciones,
       <header className="flex items-start gap-2 border-b border-border px-4 pb-3 pt-3 md:px-5">
         {volver && (
           <Button variant="ghost" size="icon" className="-ml-2 h-9 w-9 shrink-0 lg:hidden" onClick={() => navigate(volver)} aria-label="Volver al mapa">
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </Button>
         )}
         <div className="min-w-0 flex-1 pt-1">
-          <h1 ref={h1} tabIndex={-1} className="text-lg font-bold leading-tight tracking-tight outline-none md:text-xl">
+          <h1 ref={h1} tabIndex={-1} className="text-lg font-semibold leading-tight outline-none md:text-xl">
             {titulo}
           </h1>
           {subtitulo && <p className="mt-0.5 text-xs text-muted-foreground">{subtitulo}</p>}
@@ -37,14 +37,14 @@ export default function PanelPagina({ titulo, subtitulo, volver = "/", acciones,
         {volver && (
           <Button asChild variant="ghost" size="icon" className="hidden h-9 w-9 shrink-0 lg:inline-flex" aria-label="Cerrar y volver al mapa">
             <Link to={volver}>
-              <X className="h-5 w-5" />
+              <X className="h-5 w-5" aria-hidden="true" />
             </Link>
           </Button>
         )}
       </header>
       <div className={cn("min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-5", className)}>{children}</div>
       {(disclaimer || pie) && (
-        <footer className="border-t border-border px-4 py-2 text-[0.68rem] leading-snug text-muted-foreground md:px-5">
+        <footer className="border-t border-border px-4 py-2 text-xs text-muted-foreground md:px-5">
           {pie}
           {disclaimer && <p>{DISCLAIMER}</p>}
         </footer>

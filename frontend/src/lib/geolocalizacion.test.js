@@ -316,6 +316,10 @@ test("textos de precisión: redondeo legible, calidad y aviso", () => {
   assert.equal(textoMetrosPrecision(184), "180 m");
   assert.equal(textoMetrosPrecision(1540), "1,5 km");
   assert.equal(textoMetrosPrecision(12_400), "12 km");
+  // desde 100 m, el mismo formato que las distancias de toda la web (lib/formato.js km)
+  assert.equal(textoMetrosPrecision(996), "1,0 km");
+  assert.equal(textoMetrosPrecision(9_960), "10 km");
+  assert.equal(textoMetrosPrecision(9_940), "9,9 km");
   assert.equal(textoMetrosPrecision(null), null);
   assert.equal(textoMetrosPrecision(-3), null);
   assert.equal(calidadPrecision(25), "buena");

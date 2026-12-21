@@ -43,7 +43,7 @@ export default function TelefonoCopiable({ numero, className, titulo, children }
       onClick={copiar}
       title={titulo ?? "Tocar para copiar el número"}
       aria-label={`Copiar el número ${numero}`}
-      className={cn("cursor-copy underline decoration-dotted underline-offset-2 hover:text-foreground", className)}
+      className={cn("cursor-copy tabular-nums underline decoration-dotted underline-offset-2 hover:text-foreground", className)}
     >
       {copiado ? "Copiado" : (children ?? numero)}
     </button>

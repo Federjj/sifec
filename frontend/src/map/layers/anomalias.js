@@ -2,9 +2,10 @@ import L from "leaflet";
 import { Droplets } from "lucide-react";
 import { getMapaAnomalias } from "@/lib/queries";
 import { CLASES_ANOMALIA, nombreEstacion, textoAnomalia } from "@/lib/lenguaje";
+import { cifra } from "@/lib/formato";
 import { popupHtml } from "../markers";
 
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 2 });
+const num = (v) => cifra(v, 2); // coma decimal, como en toda la web (lib/formato.js)
 
 // Lluvia del mes por estación frente a lo normal (SENAMHI/IDESEP, tabla mapa). Se usan
 // las clases oficiales de SENAMHI (campo PORCENTAJE) traducidas a palabras.

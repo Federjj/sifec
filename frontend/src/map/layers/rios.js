@@ -1,6 +1,6 @@
 import L from "leaflet";
 import { Waves } from "lucide-react";
-import { getCauceRio, getCaucesRios, getCaudales, getRiosVigilados, getSenalesCauces, getSenalesRio, getZonasRio } from "@/lib/queries";
+import { getCauceRio, getCaucesRios, getCaudales, getLatido, getRiosVigilados, getSenalesCauces, getSenalesRio, getZonasRio } from "@/lib/queries";
 import { etiquetaEstacion, lecturaRio, textoRio } from "@/lib/lenguaje";
 import { avisoEsDeEstacion, caudalDelRio, diaHora, estacionDeAviso, estadoCauce, estadoZona, notaCuenca } from "@/lib/zonaRio";
 import {
@@ -8,13 +8,19 @@ import {
   enVista, esFuerte, estadoRio, extenderTramo, guardarDetalle, latLngsTramo, licenciaCorta, lista, notaCauces, tramoCubre,
 } from "@/lib/cauces";
 import { NOTA_SIMULACION, conSimulacion, simularCauce } from "@/lib/simulacion";
+import { fichaSinEstacion, notaSinEstacion, sinEstacionDeMedicion, tooltipSinEstacion } from "@/lib/hidroSenamhi";
+import { cifra } from "@/lib/formato";
+import { lecturaMasNueva } from "@/lib/salud";
+import { diaLegible } from "@/lib/tiempo";
 import { CAUCE_HEX, RIO_HEX, ZONA_HEX } from "../palette";
 import { enlaceSeguro, escapeHtml, popupHtml } from "../markers";
 import { iconoRio, textoRotulo } from "../marcadores";
 import { rotuloLinea } from "../rotuloLinea";
+import { claseLuz } from "../luzRio";
+import { fallasCapa, notaCapa, notaConFallas } from "../saludCapas";
 
 // Estaciones de río de ANA (vista caudal_actual) como discos con rótulo «Mashcón · Tranquilo
-// 0.13 m³/s» que acomoda map/acomodo.js (en alerta o emergencia el aro late y siempre se ven), y
+// 0,13 m³/s» que acomoda map/acomodo.js (en alerta o emergencia el aro late y siempre se ven), y
 // los ríos vigilados (vista rio_vigilado_mapa, primero el Mashcón) resaltados: halo blanco, cauce
 // del color de su estación (azul si está tranquilo), afluentes finos, el nombre escrito sobre la
 // línea (desde zoom 13) y el límite de la faja marginal de ANA (desde zoom 14). Los grosores por
@@ -44,6 +50,11 @@ import { rotuloLinea } from "../rotuloLinea";
 //     rotulado sigue cubriendo lo visible.
 // Un río con solo aviso de SENAMHI (sin estación de ANA: Biabo, Pampas...) se resalta únicamente
 // mientras tenga un aviso hidrológico vigente.
+// Un trazo sin ninguna estación de medición (ni de ANA ni de SENAMHI: el Moche para Trujillo, el Reque
+// para Chiclayo, el Huatanay para el Cusco) va en gris punteado (.sin-estacion, index.css), nunca del
+// color de un nivel: se nombra y su popup dice que no tiene estación de medición, así que SIFEC no
+// puede decir si está tranquilo o crecido (lib/hidroSenamhi.js fichaSinEstacion). Con un aviso
+// hidrológico vigente se resalta como los demás, con el color del aviso.
 // Un aviso hidrológico es de UNA estación (su título la nombra: "... - ESTACIÓN SAN REGIS"): el
 // trazo del río lleva su color y lo explica, pero el disco y el rótulo de una estación de ANA solo
 // dicen "Aviso" si el aviso es de esa misma estación (lib/zonaRio.js avisoEsDeEstacion). Antes el
@@ -57,9 +68,13 @@ import { rotuloLinea } from "../rotuloLinea";
 // (lib/zonaRio.js notaCuenca) con el enlace al aviso. Las dos cosas son ciertas a la vez: el río
 // está bajo ahora y puede subir. Y una luz suave que late debajo del halo (.rio-luz, index.css) del
 // color del nivel de la zona (estadoZona.nivel: ámbar atentos, naranja alerta, rojo emergencia; nada
-// sin señales): el cauce conserva el color de ANA. Quieta con prefers-reduced-motion.
+// sin señales): el cauce conserva el color de ANA. Late solo mientras el río tiene un aviso vigente
+// (hidrológico o de lluvia sobre su cuenca); con lluvia medida o ANA cerca de su nivel de alerta queda
+// quieta (map/luzRio.js). Quieta también con prefers-reduced-motion.
+// Si SIFEC no pudo leer los avisos hidrológicos de SENAMHI o ANA no respondió (latido del worker,
+// map/saludCapas.js), la nota de la capa lo dice.
 const ATRIB_ANA = "Niveles de ríos: ANA";
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 2 });
+const num = (v) => cifra(v, 2); // coma decimal, como en toda la web (lib/formato.js)
 const minuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 const NOTA_CAUCE =
   "Las franjas junto al río marcan la zona que podría afectar si se desborda (capa «Zonas que un río podría afectar»).";
@@ -68,8 +83,8 @@ const SIN_ZONAS =
   "Si SIFEC estimó zonas que este río podría afectar (con el relieve; no es un mapa oficial) se ven en la capa «Zonas que un río podría afectar» al acercarse; la franja punteada junto al cauce, solo en alerta o emergencia, es referencial.";
 const ESPERA_VISTA_MS = 150; // tras moveend, antes de revisar detalle y nombres
 const GUIA_PX = 6; // simplificación de la guía del nombre (píxeles con el zoom de ahora)
-// "2021-01-11" -> "11/01/2021"
-const fechaCorta = (f) => (/^\d{4}-\d{2}-\d{2}$/.test(f ?? "") ? f.split("-").reverse().join("/") : f);
+// "2021-01-11" -> "11 ene 2021" (lib/tiempo.js, como el resto de las fechas)
+const fechaCorta = (f) => (/^\d{4}-\d{2}-\d{2}$/.test(f ?? "") ? diaLegible(f) : f);
 const CORTA_AVISO = { amarillo: "Aviso amarillo", naranja: "Aviso naranja", rojo: "Aviso rojo" };
 // enlace al histórico de la estación (/historico, pages/Historico.jsx); Mapa.jsx navega los
 // <a data-ruta> de los popups sin recargar la página
@@ -86,12 +101,13 @@ const enlaceLluvia = (cu) =>
     ? `<div class="pop"><p class="enl"><a href="${escapeHtml(cu.url)}" target="_blank" rel="noopener noreferrer">${ENLACE_LLUVIA}</a></p></div>`
     : "";
 
-// La luz que late debajo del halo cuando la zona del río tiene señales (ninguna con sin_senales).
-// `clase` extra para los ríos del país (rio-nac y fuerte: en vista país se ocultan o afinan como el
-// halo). Devuelve la capa o null.
-function luzDe(group, latlngsOGeoJson, nivel, clase = "") {
-  if (!nivel || nivel === "sin_senales") return null;
-  const estilo = { className: `rio-luz n-${nivel}${clase ? ` ${clase}` : ""}`, color: ZONA_HEX[nivel], weight: 26, opacity: 0.5 };
+// La luz debajo del halo cuando la zona del río tiene señales (ninguna con sin_senales); late solo
+// con un aviso vigente entre sus señales (map/luzRio.js). `clase` extra para los ríos del país
+// (rio-nac y fuerte: en vista país se ocultan o afinan como el halo). Devuelve la capa o null.
+function luzDe(group, latlngsOGeoJson, zona, clase = "") {
+  const className = claseLuz(zona?.nivel, zona?.senales, clase);
+  if (!className) return null;
+  const estilo = { className, color: ZONA_HEX[zona.nivel], weight: 26, opacity: 0.5 };
   const capa = Array.isArray(latlngsOGeoJson)
     ? L.polyline(latlngsOGeoJson, { pane: "rios", interactive: false, ...estilo })
     : L.geoJSON(latlngsOGeoJson, { pane: "rios", interactive: false, style: estilo });
@@ -107,10 +123,13 @@ const opcional = (p, que = "ríos vigilados") =>
   });
 
 // "Hay un aviso hidrológico rojo de SENAMHI para este río (N.º 12, vigente hasta el 3 de octubre, 4:00 p. m.)."
-function notaAviso(h, color) {
+// Si el aviso no dice si es crecida o descenso (lib/zonaRio.js estadoCauce: indeterminado), se dice.
+const NO_INDICA = "no indica si es crecida o descenso";
+function notaAviso(h, color, indeterminado = false) {
   const cuando = h.fin ? `, vigente hasta el ${diaHora(h.fin)}` : "";
   return (
-    `Hay un aviso hidrológico ${color} de SENAMHI para este río (N.º ${h.numero}${cuando}). ` +
+    `Hay un aviso hidrológico ${color} de SENAMHI para este río (N.º ${h.numero}${cuando})` +
+    (indeterminado ? `; el aviso ${NO_INDICA}. ` : ". ") +
     "Tenlo en cuenta aunque la última medición de ANA diga otra cosa: el aviso puede llegar antes que la lectura nueva."
   );
 }
@@ -150,11 +169,11 @@ function popupEstacion(c, t, { nota, vig } = {}) {
     popupHtml({
       title: vig ? vig.rio.nombre : t.titulo,
       meta: [
-        aviso ? `Aviso hidrológico ${vig.cauce.color} (SENAMHI)` : vig ? null : t.etiqueta,
+        aviso ? `Aviso hidrológico ${vig.cauce.color} (SENAMHI${vig.cauce.indeterminado ? `; ${NO_INDICA}` : ""})` : vig ? null : t.etiqueta,
         vig ? etiquetaEstacion(c, t) : null,
         c.departamento,
       ],
-      resumen: aviso ? notaAviso(aviso, vig.cauce.color) : t.frase,
+      resumen: aviso ? notaAviso(aviso, vig.cauce.color, vig.cauce.indeterminado) : t.frase,
       filas: filasAna(c, t),
       nota: [aviso ? `Última medición de ANA: ${t.frase}` : null, cuenca?.texto, t.accion, nota],
       enlace: enlaceAviso ?? enlaceCuenca,
@@ -180,7 +199,7 @@ function dibujarRio(group, map, vig, c, fajas) {
   }
   if (r.cauce) {
     // la luz del nivel de la zona va debajo del halo blanco: el halo sigue separando el río del fondo
-    luzDe(group, r.cauce, vig.estado.nivel);
+    luzDe(group, r.cauce, vig.estado);
     L.geoJSON(r.cauce, {
       pane: "rios",
       interactive: false,
@@ -221,8 +240,9 @@ function dibujarRio(group, map, vig, c, fajas) {
   }
 }
 
-// «Río Huallaga · tranquilo (938.54 m³/s, ANA)» / «... · aviso hidrológico naranja de SENAMHI (ANA,
-// ayer 18:00: tranquilo, 938.54 m³/s)» / «... · sin medición». Con señales en la cuenca (notaCuenca)
+// «Río Huallaga · tranquilo (938,54 m³/s, ANA)» / «... · aviso hidrológico naranja de SENAMHI (ANA,
+// ayer 18:00: tranquilo, 938,54 m³/s)» / «... · sin medición». Un aviso que no dice si es crecida o
+// descenso lo dice («...; no indica si es crecida o descenso»). Con señales en la cuenca (notaCuenca)
 // se suma «· aviso naranja de SENAMHI por lluvias sobre su cuenca, el caudal puede subir».
 function tooltipRio(nombre, c, t, cauce, estacionAviso = null, cuenca = null) {
   const rot = c ? textoRotulo(c, t) : null;
@@ -230,7 +250,7 @@ function tooltipRio(nombre, c, t, cauce, estacionAviso = null, cuenca = null) {
   const ana = !c || c.valor == null ? null : `ANA${cuando ? `, ${cuando}` : ""}: ${rot.estado.toLowerCase()}, ${rot.valor}`;
   const mas = cuenca ? ` · ${cuenca.corto}` : "";
   if (cauce.porAviso)
-    return `${nombre} · aviso hidrológico ${cauce.color} de SENAMHI${estacionAviso ? ` en la estación ${estacionAviso}` : ""}${ana ? ` (${ana})` : ""}${mas}`;
+    return `${nombre} · aviso hidrológico ${cauce.color} de SENAMHI${estacionAviso ? ` en la estación ${estacionAviso}` : ""}${ana ? ` (${ana})` : ""}${cauce.indeterminado ? `; ${NO_INDICA}` : ""}${mas}`;
   if (!c || c.valor == null) return `${nombre} · sin medición${mas}`;
   return `${nombre} · ${rot.estado.toLowerCase()} (${rot.valor}, ANA)${mas}`;
 }
@@ -276,11 +296,11 @@ function popupCauce(rio, est) {
     popupHtml({
       title: fila.nombre,
       meta: [
-        aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI${estacionAviso ? `, estación ${estacionAviso}` : ""})` : null,
+        aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI${estacionAviso ? `, estación ${estacionAviso}` : ""}${cauce.indeterminado ? `; ${NO_INDICA}` : ""})` : null,
         c ? etiquetaEstacion(c, t) : "Sin estación de ANA",
         fila.departamento,
       ],
-      resumen: aviso ? notaAviso(aviso, cauce.color) : t?.frase,
+      resumen: aviso ? notaAviso(aviso, cauce.color, cauce.indeterminado) : t?.frase,
       filas: c ? filasAna(c, t) : [],
       nota: [
         aviso && t ? `Última medición de ANA en ${c.estacion}: ${t.frase}` : null,
@@ -299,20 +319,40 @@ function popupCauce(rio, est) {
   );
 }
 
+// Halo y cauce en gris punteado de un río sin estación de medición (`sinEstacion`, en dibujarNacionales).
+function dibujarSinEstacion(group, rio, ll) {
+  const clase = "rio-nac sin-estacion";
+  const halo = L.polyline(ll, {
+    pane: "rios", interactive: false, className: `rio-halo ${clase}`, color: "#fff", weight: 13, opacity: 0.92,
+  }).addTo(group);
+  const linea = L.polyline(ll, {
+    pane: "rioCauce", className: `rio-cauce ${clase}`, color: CAUCE_HEX.sd, weight: 6.5, opacity: 1, dashArray: "10 8",
+  })
+    .bindTooltip(escapeHtml(tooltipSinEstacion(rio.fila)), { sticky: true, className: "tip" })
+    .bindPopup(() => popupHtml(fichaSinEstacion(rio.fila)))
+    .addTo(group);
+  return { halo, linea };
+}
+
 // Luz (si la zona tiene señales), halo y cauce de cada río del país (con el trazo de ~50 m; el fino
-// lo pone seguirVista).
-//   -> Map rio_ana -> { rio, est, luz, halo, linea, detalle }
-function dibujarNacionales(group, nacionales, estados) {
+// lo pone seguirVista). Los de `sinEstacion` (rio_ana sin estación de medición) van en gris punteado.
+//   -> Map rio_ana -> { rio, est, luz, halo, linea, detalle, sinEstacion }
+function dibujarNacionales(group, nacionales, estados, sinEstacion = new Set()) {
   const trazos = new Map();
   for (const rio of nacionales) {
     const id = rio.fila.rio_ana;
     const g = GEOMETRIAS.get(id);
     const est = estados.get(id);
     if (!g?.lejos.length || !est) continue;
+    if (sinEstacion.has(id)) {
+      const { halo, linea } = dibujarSinEstacion(group, rio, aLatLngs(g.lejos));
+      trazos.set(id, { rio, est, luz: null, halo, linea, detalle: "lejos", sinEstacion: true });
+      continue;
+    }
     const fuerte = esFuerte(est);
     const clase = `rio-nac${fuerte ? " fuerte" : ""}`;
     const ll = aLatLngs(g.lejos);
-    const luz = luzDe(group, ll, est.zona.nivel, clase);
+    const luz = luzDe(group, ll, est.zona, clase);
     const halo = L.polyline(ll, {
       pane: "rios", interactive: false, className: `rio-halo ${clase}`, color: "#fff", weight: 13, opacity: 0.92,
     }).addTo(group);
@@ -464,9 +504,15 @@ export default {
       forma: "linea",
       color: ZONA_HEX.atentos,
       label:
-        "Halo amarillo que late: aviso de lluvia o lluvia medida sobre su cuenca (o el río cerca de su nivel de alerta), el río puede subir; el cauce sigue con el color de lo que mide ANA. Naranja o rojo que late: alerta o emergencia",
+        "Halo amarillo: aviso de lluvia o lluvia medida sobre su cuenca (o el río cerca de su nivel de alerta), el río puede subir; el cauce sigue con el color de lo que mide ANA. Naranja o rojo: alerta o emergencia. El halo late mientras haya un aviso vigente",
     },
     { forma: "linea", color: CAUCE_HEX.sd, label: "Gris fino: con el mapa en vista país (zoom 6 o menos), los ríos sin alerta; o sin nivel de alerta publicado" },
+    {
+      forma: "linea",
+      color: CAUCE_HEX.sd,
+      punteado: true,
+      label: "Gris punteado: río sin estación de medición (ni de ANA ni de SENAMHI); SIFEC no puede decir cómo está",
+    },
     { forma: "linea", color: "#0F4C81", punteado: true, label: "Límite de la faja marginal aprobada por ANA (desde zoom 14)" },
   ],
   fuente:
@@ -480,7 +526,10 @@ export default {
       opcional(getSenalesRio()),
       opcional(getCaucesRios(), "ríos del país"),
       opcional(getSenalesCauces(), "avisos de los ríos del país"),
-    ]).then(([caudales, rios, zonas, senales, cauces, senalesCauces]) => ({
+      // latido del worker: si no se pudieron leer los avisos hidrológicos o ANA no respondió, la nota
+      // lo dice (textos cortos: la huella de MapView solo cambia si cambia lo que dicen)
+      getLatido().catch(() => null),
+    ]).then(([caudales, rios, zonas, senales, cauces, senalesCauces, latido]) => ({
       caudales,
       rios: rios ?? [],
       fajas: zonas?.filter((z) => z.tipo === "faja") ?? [],
@@ -488,8 +537,9 @@ export default {
       // las geometrías quedan en lib/cauces.js GEOMETRIAS; null = la vista aún no existe
       cauces: cauces ? aligerar(cauces) : null,
       senalesCauces: senalesCauces ?? [],
+      fallas: fallasCapa(latido, "rio", { anaUltima: lecturaMasNueva(caudales) }),
     })),
-  render(group, { caudales, rios, fajas, senales = [], cauces = null, senalesCauces = [] }, { map, acomodo }) {
+  render(group, { caudales, rios, fajas, senales = [], cauces = null, senalesCauces = [], fallas = [] }, { map, acomodo }) {
     // simulación (solo en desarrollo, ?simular=...): la fila de ANA de un río vigilado cambia
     const reemplazo = new Map();
     const vigilados = new Map(); // fila de ANA -> {rio, estado, cauce}
@@ -506,10 +556,12 @@ export default {
       dibujarRio(group, map, vig, c, fajas.filter((z) => z.rio === r.id));
     }
 
-    // ríos del país con trazo (sin el Mashcón); uno con solo aviso de SENAMHI, mientras lo tenga
+    // ríos del país con trazo (sin el Mashcón); uno con solo aviso de SENAMHI, mientras lo tenga; uno
+    // sin ninguna estación de medición, en gris punteado
     const { rios: emparejados, sinTrazo } = emparejarCauces(cauces ?? [], caudales, rios);
     const estados = new Map(); // rio_ana -> estadoRio
     const nacionales = [];
+    const sinEstacion = new Set(); // rio_ana de los trazos sin estación de medición
     // fila de ANA -> {rio, estado, cauce}: la estación a la que se refiere el aviso hidrológico de
     // su río (solo esa: las demás estaciones del río no lo heredan)
     const conAviso = new Map();
@@ -520,7 +572,11 @@ export default {
       simulada ||= sim.activa;
       const rio = sim.activa ? { ...rio0, lecturas: sim.lecturas } : rio0;
       const est = estadoRio({ lecturas: sim.lecturas, avisos_hidro: sim.avisos_hidro });
-      if (!rio.lecturas.length && !est.zona.avisoHidro) continue;
+      const sinMedicion = !rio.lecturas.length && !est.zona.avisoHidro;
+      // sin lectura ni aviso: solo se dibuja (en gris punteado) si no tiene ninguna estación; uno con
+      // estación de SENAMHI o de ANA sin lectura de hoy no se resalta
+      if (sinMedicion && !sinEstacionDeMedicion(rio.fila)) continue;
+      if (sinMedicion) sinEstacion.add(id);
       estados.set(id, est);
       nacionales.push(rio);
       if (est.cauce.porAviso)
@@ -529,7 +585,7 @@ export default {
             conAviso.set(c, { rio: { nombre: rio.fila.nombre }, estado: est.zona, cauce: est.cauce });
       if (sim.activa) rio0.lecturas.forEach((c0, i) => sim.lecturas[i] !== c0 && reemplazo.set(c0, sim.lecturas[i]));
     }
-    const trazos = dibujarNacionales(group, nacionales, estados);
+    const trazos = dibujarNacionales(group, nacionales, estados, sinEstacion);
     if (trazos.size) seguirVista(group, map, trazos, estados);
 
     for (const c0 of caudales) {
@@ -579,14 +635,21 @@ export default {
         rotuloCorto: corto,
       });
     }
+    const sinEstacionDibujados = [...trazos.values()].filter((t) => t.sinEstacion).map((t) => t.rio.fila.rio ?? t.rio.fila.nombre);
     const nota =
       cauces == null
         ? "Los trazos de los ríos del país aún no están cargados: se ven solo las estaciones."
-        : notaCauces({
-            resaltados: trazos.size,
-            fuertes: nacionales.filter((r) => esFuerte(estados.get(r.fila.rio_ana))).map((r) => r.fila.nombre),
-            sinTrazo,
-          });
-    return simulada ? `${NOTA_SIMULACION} ${nota}` : nota;
+        : [
+            notaCauces({
+              resaltados: trazos.size - sinEstacionDibujados.length,
+              fuertes: nacionales.filter((r) => esFuerte(estados.get(r.fila.rio_ana))).map((r) => r.fila.nombre),
+              sinTrazo,
+            }),
+            notaSinEstacion(sinEstacionDibujados),
+          ]
+            .filter(Boolean)
+            .join(" ");
+    const conFallas = notaConFallas(nota, fallas);
+    return notaCapa(simulada ? `${NOTA_SIMULACION} ${conFallas}` : conFallas, fallas);
   },
 };

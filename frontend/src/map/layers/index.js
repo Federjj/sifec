@@ -30,6 +30,7 @@ import estaciones from "./estaciones";
 import zonasRio from "./zonasRio";
 import anomalias from "./anomalias";
 import rios from "./rios";
+import hidroSenamhi from "./hidroSenamhi";
 import desbordes from "./desbordes";
 import incidentes from "./incidentes";
 import huaycos from "./huaycos";
@@ -55,6 +56,7 @@ export const LAYERS = [
   lluviaSatelite,
   anomalias,
   rios,
+  hidroSenamhi,
   desbordes,
   estaciones,
   fenHistorico,

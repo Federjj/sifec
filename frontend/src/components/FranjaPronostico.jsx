@@ -1,23 +1,23 @@
 import { useState } from "react";
+import { Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Glifo from "@/components/Glifo";
+import { EsqFranja, EsqLinea } from "@/components/Esqueleto";
+import { ErrorCarga } from "@/components/EstadoCarga";
+import { Rotulo } from "@/components/Rotulo";
+import { km as textoKm } from "@/lib/formato";
 import { aspecto, emitidoTexto } from "@/lib/pronostico";
-import { DIAS_CORTOS, diaMesCorto, diaSemana } from "@/lib/tiempo";
+import { DIAS_CORTOS, diaSemana } from "@/lib/tiempo";
 
 // Franja de 3 días del panel de estado: el pronóstico oficial de SENAMHI para tu localidad (la
 // de la ciudad elegida o la más cercana a tu GPS), con su ícono, una frase corta y las
 // temperaturas. Tocar un día muestra el texto de SENAMHI tal cual. `pron` viene de
-// hooks/usePronosticoLocal; `fechaMapa` es el día elegido en el mapa (se marca).
-
-// Clases literales (Tailwind las genera solo si aparecen enteras en el código).
-const FONDO = {
-  lluvia: "from-sky-50 border-sky-200",
-  tormenta: "from-indigo-50 border-indigo-200",
-  nieve: "from-cyan-50 border-cyan-200",
-  sol: "from-amber-50 border-amber-200",
-  nublado: "from-slate-50 border-slate-200",
-};
-const fondo = (a) => cn(FONDO[a.clase === "seco" ? (a.sol ? "sol" : "nublado") : a.clase], a.posible && "border-dashed border-sky-300");
+// hooks/usePronosticoLocal; `fechaMapa` es el día elegido en el mapa (se marca con el borde oscuro).
+// Estados: consultando -> EsqFranja; no se pudo consultar -> ErrorCarga con Reintentar; no se pudo
+// actualizar -> lo que ya se tenía y el aviso compacto; atrasado -> la nota de atraso (notaAtraso:
+// no culpa a SENAMHI si el que falló es el lector de SIFEC).
+// Las tarjetas son neutras (el color lo pone el glifo); borde punteado = SENAMHI escribe "tendencia
+// a": es posible, no seguro.
 
 const PIE =
   "Ícono y resumen de SIFEC, basados en SENAMHI. Es el pronóstico para la localidad, no para todo el departamento. " +
@@ -28,7 +28,7 @@ function Temps({ fila, className }) {
   return (
     <span className={cn("tabular-nums", className)}>
       <span className="font-semibold text-foreground">{fila.tmax != null ? `${fila.tmax}°` : "–"}</span>{" "}
-      <span className="text-sky-700">{fila.tmin != null ? `${fila.tmin}°` : "–"}</span>
+      <span className="text-muted-foreground">{fila.tmin != null ? `${fila.tmin}°` : "–"}</span>
     </span>
   );
 }
@@ -36,11 +36,11 @@ function Temps({ fila, className }) {
 function Dia({ d, abierto, elegido, onToggle }) {
   if (!d.fila) {
     return (
-      <div className="flex h-full flex-col items-center rounded-xl border border-dashed border-border p-2 text-center sm:p-2.5">
-        <div className="text-[0.72rem] font-semibold">{d.etiqueta}</div>
-        <div className="text-[0.66rem] text-muted-foreground">{d.fechaCorta}</div>
+      <div className="flex h-full flex-col items-center rounded-xl border border-dashed border-border p-2 text-center sm:p-3">
+        <div className="text-xs font-semibold">{d.etiqueta}</div>
+        <div className="text-xs text-muted-foreground">{d.fechaCorta}</div>
         <div className="my-1 grid h-9 w-9 place-items-center text-lg font-semibold text-muted-foreground sm:h-11 sm:w-11">?</div>
-        <div className="text-[0.72rem] leading-tight text-muted-foreground">Sin pronóstico para este día</div>
+        <div className="text-xs leading-tight text-muted-foreground">Sin pronóstico para este día</div>
       </div>
     );
   }
@@ -50,18 +50,19 @@ function Dia({ d, abierto, elegido, onToggle }) {
       type="button"
       onClick={onToggle}
       aria-expanded={abierto}
+      aria-current={elegido ? "date" : undefined}
       className={cn(
-        "flex h-full flex-col items-center rounded-xl border bg-gradient-to-b to-card p-2 text-center transition-shadow hover:shadow-md sm:p-2.5",
-        fondo(a),
-        elegido && "ring-2 ring-foreground/80",
-        abierto && "shadow-md"
+        "flex h-full flex-col items-center rounded-xl border bg-card p-2 text-center transition-colors hover:bg-accent motion-reduce:transition-none sm:p-3",
+        elegido ? "border-foreground" : "border-border",
+        a.posible && "border-dashed",
+        abierto && "bg-accent"
       )}
     >
-      <span className="text-[0.72rem] font-semibold">{d.etiqueta}</span>
-      <span className="text-[0.66rem] text-muted-foreground">{d.fechaCorta}</span>
+      <span className="text-xs font-semibold">{d.etiqueta}</span>
+      <span className="text-xs text-muted-foreground">{d.fechaCorta}</span>
       <Glifo nombre={a.glifo} className="mx-auto my-1 h-9 w-9 sm:h-11 sm:w-11" />
-      <span className="line-clamp-2 text-[0.78rem] font-medium leading-tight sm:text-sm">{a.corto}</span>
-      {a.extra && <span className="text-[0.66rem] text-indigo-700">{a.extra}</span>}
+      <span className="line-clamp-2 text-xs font-medium leading-tight sm:text-sm">{a.corto}</span>
+      {a.extra && <span className="text-xs text-muted-foreground">{a.extra}</span>}
       <Temps fila={d.fila} className="mt-auto pt-1 text-sm" />
     </button>
   );
@@ -70,47 +71,55 @@ function Dia({ d, abierto, elegido, onToggle }) {
 export default function FranjaPronostico({ pron, fechaMapa }) {
   const [abierto, setAbierto] = useState(null);
   if (!pron || pron.estado === "sin_servicio") return null;
-  const { estado, localidad, dias, emision } = pron;
+  const { estado, localidad, dias = [], emision } = pron;
   const conDatos = estado === "ok" || estado === "cercana";
-  const km = localidad?.km != null ? Math.round(localidad.km) : null;
+  const distancia = localidad?.km != null && Number.isFinite(localidad.km) ? textoKm(localidad.km * 1000) : null;
   const diaAbierto = dias.find((d) => d.fecha === abierto && d.fila);
 
   return (
-    <section className="px-4 pt-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-        <div className="text-[0.68rem] uppercase tracking-wider text-muted-foreground">
+    <section className="px-4 pt-3" aria-label="Pronóstico de SENAMHI">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <Rotulo as="h3">
           Pronóstico de SENAMHI{conDatos && localidad?.nombre ? ` · ${localidad.nombre}` : ""}
-          {estado === "cercana" && km != null && <span className="normal-case tracking-normal">, a {km} km</span>}
-        </div>
+        </Rotulo>
+        {/* mientras carga, el lugar de "Emitido… · Ver en SENAMHI": en el celular va en su propia fila */}
+        {estado === "cargando" && <EsqLinea className="w-40 basis-full text-xs sm:basis-auto" />}
         {conDatos && (
-          <div className="text-[0.68rem] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {emitidoTexto(emision)}
             {localidad?.url && (
               <>
                 {" · "}
-                <a href={localidad.url} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
+                <a href={localidad.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
                   Ver en SENAMHI
                 </a>
               </>
             )}
-          </div>
+          </p>
         )}
       </div>
 
-      {estado === "cercana" && (
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Es la localidad con pronóstico más cercana a tu ubicación. En tu zona el tiempo puede ser distinto.
+      {/* con GPS, la localidad del pronóstico puede no ser la tuya: se nombra y se dice a cuánto está */}
+      {conDatos && (pron.otraLocalidad || estado === "cercana") && localidad?.nombre && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            Pronóstico de {localidad.nombre}
+            {distancia ? `, a ${distancia} de tu ubicación` : ""}
+          </span>
+          {estado === "cercana" ? ": es la localidad con pronóstico más cercana y en tu zona el tiempo puede ser distinto." : "."}
         </p>
       )}
 
+      {/* mientras carga, el pie ya va (no depende de los datos): la tarjeta no crece al llegar */}
       {estado === "cargando" && (
-        <div className="mt-1.5 grid grid-cols-3 gap-2">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="h-[118px] animate-pulse rounded-xl bg-muted" />
-          ))}
-        </div>
+        <>
+          <EsqFranja />
+          <p className="mt-2 text-xs leading-snug text-muted-foreground">{PIE}</p>
+        </>
       )}
-      {estado === "error" && <p className="mt-1 text-sm text-muted-foreground">No se pudo cargar el pronóstico de SENAMHI.</p>}
+      {estado === "error" && (
+        <ErrorCarga compacto className="mt-2" texto="No se pudo consultar el pronóstico. Revisa tu conexión." onReintentar={pron.reintentar} />
+      )}
       {estado === "sin_datos" && (
         <p className="mt-1 text-sm text-muted-foreground">
           El pronóstico de SENAMHI para {localidad?.nombre || "tu localidad"} no está disponible ahora.
@@ -118,14 +127,28 @@ export default function FranjaPronostico({ pron, fechaMapa }) {
       )}
       {estado === "lejos" && (
         <p className="mt-1 text-sm text-muted-foreground">
-          SENAMHI no publica pronóstico por localidad cerca de aquí (la más cercana es {localidad?.nombre}, a {km} km). Revisa
-          los avisos del mapa.
+          SENAMHI no publica pronóstico por localidad cerca de aquí (la más cercana es {localidad?.nombre}
+          {distancia ? `, a ${distancia}` : ""}). Revisa los avisos del mapa.
+        </p>
+      )}
+      {(estado === "sin_datos" || estado === "lejos") && pron.notaAtraso && (
+        <p className="mt-1 flex items-start gap-1 text-xs font-medium leading-snug text-foreground">
+          <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span>{pron.notaAtraso}</span>
         </p>
       )}
 
       {conDatos && (
         <>
-          <div className="mt-1.5 grid grid-cols-3 gap-2">
+          {pron.errorRefresco && (
+            <ErrorCarga
+              compacto
+              className="mt-2"
+              texto={`No se pudo actualizar el pronóstico. Se muestra el último que llegó${emision ? ` (${emitidoTexto(emision).toLowerCase()})` : ""}.`}
+              onReintentar={pron.reintentar}
+            />
+          )}
+          <div className="mt-2 grid grid-cols-3 gap-2">
             {dias.map((d) => (
               <Dia
                 key={d.fecha}
@@ -137,17 +160,17 @@ export default function FranjaPronostico({ pron, fechaMapa }) {
             ))}
           </div>
           {diaAbierto && (
-            <p className="mt-1.5 text-xs text-muted-foreground">
+            <p className="mt-2 text-xs text-muted-foreground">
               <span className="font-medium text-foreground">{diaAbierto.etiqueta}:</span> SENAMHI dice: «{diaAbierto.fila.texto}»
             </p>
           )}
-          {pron.atrasado && (
-            <p className="mt-1.5 text-xs text-nivel-alerta">
-              SENAMHI no publica un pronóstico más nuevo desde el {diaMesCorto(emision)} (no lo actualiza los fines de semana ni
-              feriados).
+          {pron.notaAtraso && (
+            <p className="mt-2 flex items-start gap-1 text-xs font-medium leading-snug text-foreground">
+              <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span>{pron.notaAtraso}</span>
             </p>
           )}
-          <p className="mt-1.5 text-[0.66rem] leading-snug text-muted-foreground">{PIE}</p>
+          <p className="mt-2 text-xs leading-snug text-muted-foreground">{PIE}</p>
         </>
       )}
     </section>
@@ -160,7 +183,7 @@ export function FranjaMini({ pron }) {
   const dias = pron.dias.filter((d) => d.fila);
   if (!dias.length) return null;
   return (
-    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
       {pron.dias.map((d, i) => {
         if (!d.fila) return null;
         const etiqueta = i === 2 ? DIAS_CORTOS[diaSemana(d.fecha)].replace(/^./, (c) => c.toUpperCase()) : d.etiqueta;

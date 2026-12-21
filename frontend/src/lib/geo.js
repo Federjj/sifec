@@ -43,3 +43,37 @@ export function cajaDeAnillo(anillo) {
   }
   return [o, s, e, n];
 }
+
+// Metros de un punto (lat, lon) al tramo más cercano de unas líneas [[[lon, lat], ...], ...] (las
+// partes de una MultiLineString o los anillos de un polígono): proyección plana local, que alcanza
+// para unos pocos km; con el punto a más de ~50 km se mide a los vértices sobre la esfera (la
+// proyección se deforma, pero ya es "lejos"). null sin líneas. La usan lib/zonaAhora.js
+// (metrosAlCauce: distancia al río) y lib/cauces.js (estaciones de ANA junto al trazo).
+export function metrosALineas(lat, lon, lineas) {
+  const partes = (lineas ?? []).filter((l) => Array.isArray(l) && l.length);
+  if (!partes.length) return null;
+  const kx = 111_320 * Math.cos(rad(lat));
+  const ky = 110_574;
+  let min = Infinity;
+  for (const linea of partes) {
+    for (let i = 0; i < linea.length; i++) {
+      const x2 = (linea[i][0] - lon) * kx;
+      const y2 = (linea[i][1] - lat) * ky;
+      if (i === 0) {
+        min = Math.min(min, Math.hypot(x2, y2));
+        continue;
+      }
+      const x1 = (linea[i - 1][0] - lon) * kx;
+      const y1 = (linea[i - 1][1] - lat) * ky;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const t = dx || dy ? Math.max(0, Math.min(1, -(x1 * dx + y1 * dy) / (dx * dx + dy * dy))) : 0;
+      min = Math.min(min, Math.hypot(x1 + t * dx, y1 + t * dy));
+    }
+  }
+  if (min > 50_000) {
+    min = Infinity;
+    for (const linea of partes) for (const [x, y] of linea) min = Math.min(min, haversineKm(lat, lon, y, x) * 1000);
+  }
+  return Number.isFinite(min) ? min : null;
+}

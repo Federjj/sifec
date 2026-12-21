@@ -1,5 +1,14 @@
-/* Las fuentes (Geist e Inter, Google Fonts) se cargan desde index.html con <link>: un @import aquí
-   recién se descubría al leer esta hoja y atrasaba el primer dibujo. */
+/* Geist autoalojada (@fontsource/geist, licencia OFL): solo 400, 500 y 600, y solo los juegos latin y
+   latin-ext (el navegador baja cada uno recién si la página usa una letra de su unicode-range). Vite
+   los deja en /assets/ con hash, el service worker los guarda como el resto de la cáscara y nada
+   depende de Google: antes la hoja de fonts.googleapis.com bloqueaba el primer dibujo y, sin red,
+   la pantalla quedaba en blanco hasta que fallaba. font-display: swap (lo trae Fontsource). */
+@import "@fontsource/geist/latin-400.css";
+@import "@fontsource/geist/latin-ext-400.css";
+@import "@fontsource/geist/latin-500.css";
+@import "@fontsource/geist/latin-ext-500.css";
+@import "@fontsource/geist/latin-600.css";
+@import "@fontsource/geist/latin-ext-600.css";
 
 @tailwind base;
 @tailwind components;
@@ -19,7 +28,10 @@
     --secondary: 0 0% 96.1%;
     --secondary-foreground: 0 0% 9%;
     --muted: 0 0% 96.1%;
-    --muted-foreground: 0 0% 45.1%;
+    /* 42 % (#6B6B6B) y no el 45,1 % de shadcn: así el texto apagado pasa 4,5:1 también sobre --muted
+       (4,89), sobre el fondo del mapa (#F0F0F0, 4,68) y sobre los tintes del nivel (.tz-suave y la
+       hoja teñida en alerta o emergencia, 4,62 o más); con 45,1 % quedaba en 4,16 a 4,36 */
+    --muted-foreground: 0 0% 42%;
     --accent: 0 0% 96.1%;
     --accent-foreground: 0 0% 9%;
     /* rojo fuerte de la paleta (#DB0404) */
@@ -30,6 +42,34 @@
     /* anillo de foco en negro, no azul */
     --ring: 0 0% 20%;
     --radius: 0.5rem;
+    /* bloque de esqueleto (.esq): más oscuro que --muted, que sobre blanco casi no se ve */
+    --esq: 0 0% 92%;
+
+    /* Movimiento: una sola curva (--ease) y tres duraciones. --ease-salida y --ease-dato quedan como
+       alias de la misma curva para las reglas que ya los usan. Con prefers-reduced-motion las
+       duraciones valen 0 (abajo) y todo queda en su estado final. */
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-salida: var(--ease);
+    --ease-dato: var(--ease);
+    --dur-rapida: 150ms; /* hover, toques, mostrar u ocultar */
+    --dur-base: 320ms; /* entradas: la hoja, los chips, el contenido que reemplaza a un esqueleto */
+    --dur-dato: 400ms; /* un dato que cambia: el arco y la aguja del medidor */
+    --dur-barra: 320ms; /* las barras de lluvia */
+    /* los únicos pulsos: 3 ciclos y paran (tu ubicación, la bienvenida del GPS, el aro de un río en
+       alerta); el halo del río con aviso (.rio-luz) es lo único que late sin parar */
+    --pulso: 1.8s;
+    --respiro: 1.6s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --dur-rapida: 0ms;
+      --dur-base: 0ms;
+      --dur-dato: 0ms;
+      --dur-barra: 0ms;
+      --pulso: 0s;
+      --respiro: 0s;
+    }
   }
 
   * {
@@ -56,6 +96,64 @@
   :focus-visible {
     outline-color: hsl(var(--ring));
   }
+  /* Pesos de 400 a 600: <b>, <strong> y <th> traen 700 (o "bolder") del navegador; los popups del
+     mapa usan <b> (map/popups.js). Solo se cargan Geist 400, 500 y 600. */
+  b,
+  strong,
+  th {
+    font-weight: 600;
+  }
+}
+
+/* Íconos de lucide con trazo de 1,5 (lucide-react trae 2 como atributo de presentación, y cualquier
+   regla de CSS le gana). Fuera de @layer para que Tailwind no la descarte (la clase .lucide la pone
+   lucide-react al dibujar, no está escrita en el código) y con :where (especificidad 0) para que
+   una utilidad (stroke-2) o una regla más específica, como la del disco del semáforo (.tz-disco,
+   más abajo), le ganen. Los íconos del mapa son SVG propios (map/iconos.js) y no llevan .lucide. */
+:where(svg.lucide) {
+  stroke-width: 1.5;
+}
+
+/* Esqueletos (components/Esqueleto.jsx): el lugar que va a ocupar un dato mientras llega. Bloque
+   gris (--esq) que respira suave (opacidad, 1,8 s); con prefers-reduced-motion queda quieto (abajo).
+   Las utilidades le ganan (rounded-*, h-*, w-*: está en la capa components).
+     .esq        el bloque: <span class="esq block h-10 w-full rounded-xl">
+     .esq-linea  una línea de texto: la caja mide el alto de la línea real (style height = su
+                 line-height) y el bloque de adentro, el 62 % (el ojo de la letra), redondeado
+     .esq-entra  el contenido que llega en lugar del esqueleto entra con un fundido (--dur-base) */
+@layer components {
+  .esq {
+    display: block;
+    background-color: hsl(var(--esq));
+    border-radius: var(--radius);
+    animation: esq-respira 1.8s ease-in-out infinite;
+  }
+  .esq-linea {
+    display: flex;
+    align-items: center;
+  }
+  .esq-linea > .esq {
+    height: 62%;
+    border-radius: 9999px;
+  }
+  .esq-entra {
+    animation: esq-entra var(--dur-base) var(--ease) both;
+  }
+}
+/* los bucles (este y el halo del río) van con ease-in-out: con una curva de salida el ciclo daría
+   un salto en cada vuelta */
+@keyframes esq-respira {
+  50% { opacity: 0.6; }
+}
+@keyframes esq-entra {
+  from { opacity: 0; }
+}
+
+/* Entradas y salidas de Radix (tooltip, select, menús; .animate-in/.animate-out de
+   tailwindcss-animate, que no pone curva): la misma --ease. Con :where una utilidad ease-* explícita
+   le sigue ganando. */
+:where(.animate-in, .animate-out) {
+  animation-timing-function: var(--ease);
 }
 
 /* ============================================================
@@ -67,10 +165,20 @@
   background: #f0f0f0;
   font-family: inherit;
 }
+/* botones de zoom: la misma superficie que los otros controles del mapa (sólida, borde fino y la
+   sombra "flota" de tailwind.config.js) en vez del borde gris de 2 px de Leaflet */
+.leaflet-bar,
+.leaflet-touch .leaflet-bar {
+  border: 1px solid hsl(var(--border));
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
 .leaflet-control-zoom a {
   background: hsl(var(--card)) !important;
   color: hsl(var(--foreground)) !important;
   border-color: hsl(var(--border)) !important;
+  transition: background-color var(--dur-rapida) var(--ease);
 }
 .leaflet-control-zoom a:hover {
   background: hsl(var(--accent)) !important;
@@ -89,7 +197,7 @@
   place-items: center;
   border-radius: 9999px;
   border: 3px solid #fff;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 .mk svg {
   width: 16px;
@@ -120,7 +228,7 @@
   width: 30px;
   height: 30px;
   border: 3px solid #fff;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
   border-radius: 50% 50% 50% 0;
   transform: rotate(-45deg);
 }
@@ -130,7 +238,7 @@
   transform: rotate(45deg);
 }
 
-/* flecha de navegacion = tu ubicacion */
+/* flecha de navegacion = tu ubicacion (el aro que pulsa 3 veces va más abajo, .mkself::after) */
 .mkself {
   display: grid;
   place-items: center;
@@ -139,68 +247,64 @@
   border-radius: 9999px;
   background: hsl(var(--primary));
   border: 3px solid #fff;
-  animation: pulse-self 1.8s infinite;
 }
 .mkself svg {
   width: 16px;
   height: 16px;
 }
-@keyframes pulse-self {
-  0% {
-    box-shadow: 0 0 0 0 hsl(var(--primary) / 0.5);
-  }
-  70% {
-    box-shadow: 0 0 0 12px hsl(var(--primary) / 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
-  }
-}
 
-/* popups */
+/* Popups (map/popups.js, layers/*). Misma escala que la interfaz: 16/24 el título, 14/20 lo que se
+   lee, 12/16 lo que acompaña (meta, notas, firma), 11 solo en las insignias; márgenes y huecos de
+   4, 8, 12 y 16 px; colores del gris neutro, sin tonos sueltos. El color de un nivel va solo en su
+   franja (.acento-*) y en su caja (.nivel-zona); el azul #1C7ED6 es solo agua (las barras de mm). */
 .leaflet-popup-content-wrapper {
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
   border: 1px solid hsl(var(--border));
-  border-radius: 14px;
-  box-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.25);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
 }
 .leaflet-popup-tip {
   background: hsl(var(--popover));
   border: 1px solid hsl(var(--border));
 }
 .leaflet-popup-content {
-  margin: 14px 16px;
+  margin: 16px;
   font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   width: 250px !important;
 }
 .pop h4 {
   margin: 0 0 4px;
   font-size: 1rem;
+  line-height: 1.5rem;
   font-weight: 600;
 }
 .pop .meta {
   color: hsl(var(--muted-foreground));
-  font-size: 0.78rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
   margin-bottom: 8px;
 }
 .pop p {
   margin: 0 0 12px;
-  font-size: 0.9rem;
-  line-height: 1.45;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 .pop .resumen {
   margin: 4px 0 8px;
-  font-size: 0.9rem;
+  font-size: 0.875rem;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.25rem;
 }
 .pop .filas {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 3px 12px;
+  gap: 4px 12px;
   margin: 0;
-  font-size: 0.85rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 .pop .filas dt {
   color: hsl(var(--muted-foreground));
@@ -208,40 +312,12 @@
 .pop .filas dd {
   margin: 0;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .pop .nota {
   margin: 8px 0 0;
-  font-size: 0.85rem;
-}
-.pop .acts {
-  display: flex;
-  gap: 8px;
-}
-.pop .vote {
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--secondary));
-  color: hsl(var(--foreground));
-  border-radius: 9px;
-  padding: 7px 11px;
-  font-family: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.pop .vote.up {
-  color: #2fb833;
-}
-.pop .vote.down {
-  color: #db0404;
-}
-.pop .vote-fill {
-  flex: 1;
-  background: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
-  border: none;
-  border-radius: 9px;
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 
 /* ============================================================
@@ -280,13 +356,13 @@
   border-radius: 9999px;
   background: #fff;
   transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
-  transition: opacity 0.18s, transform 0.18s;
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
 }
 .mk-ins .ins-cuerpo {
   width: 40px;
   height: 40px;
   border: 4px solid var(--aro);
-  box-shadow: 0 0 0 5px var(--halo), 0 3px 10px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 0 0 5px var(--halo), 0 3px 10px rgba(0, 0, 0, 0.3);
 }
 .mk-ins .ins-cuerpo .glifo-img {
   width: 24px;
@@ -297,14 +373,15 @@
   left: 0;
   top: 0;
   transform: translate(calc(-50% + var(--dx, 0px)), calc(20px + var(--dy, 0px)));
-  background: #0f172a;
+  background: hsl(var(--foreground));
   color: #fff;
-  font: 700 10px/16px Geist, Inter, sans-serif;
+  font: 600 11px/16px Geist, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   padding: 0 6px;
   border-radius: 9999px;
   border: 1.5px solid #fff;
   white-space: nowrap;
-  transition: opacity 0.18s, transform 0.18s;
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
 }
 .ins-chip:empty {
   display: none;
@@ -329,7 +406,7 @@
 .mk-loc .loc-cuerpo {
   width: 28px;
   height: 28px;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 .mk-loc .loc-cuerpo .glifo-img {
   width: 20px;
@@ -340,7 +417,7 @@
   height: 24px;
 }
 .mk-loc.posible .loc-cuerpo {
-  border: 2px dashed #475569;
+  border: 2px dashed hsl(var(--muted-foreground));
 }
 [data-escala="local"] .mk-loc .loc-cuerpo {
   width: 32px;
@@ -379,16 +456,16 @@
 
 /* tu localidad: aro negro (tambien cuando es un punto) */
 .mk-loc.tuya .loc-cuerpo {
-  border: 3px solid #0f172a;
+  border: 3px solid hsl(var(--foreground));
 }
 .mk-loc.tuya.posible .loc-cuerpo {
-  border: 3px dashed #0f172a;
+  border: 3px dashed hsl(var(--foreground));
 }
 [data-escala="pais"] .mk-loc.tuya .loc-cuerpo,
 .mk-loc.tuya.es-punto .loc-cuerpo {
   width: 12px;
   height: 12px;
-  border: 2.5px solid #0f172a;
+  border: 2.5px solid hsl(var(--foreground));
 }
 .loc-rot {
   display: none;
@@ -400,12 +477,12 @@
   background: rgba(255, 255, 255, 0.94);
   border-radius: 9999px;
   padding: 0 8px;
-  font: 600 11px/20px Geist, Inter, sans-serif;
-  color: #1e293b;
+  font: 600 11px/20px Geist, system-ui, sans-serif;
+  color: hsl(var(--foreground));
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 .loc-rot .t {
-  color: #64748b;
+  color: hsl(var(--muted-foreground));
   font-weight: 500;
   margin-left: 4px;
   font-variant-numeric: tabular-nums;
@@ -416,13 +493,15 @@
 .mk-loc.rot-izq .loc-rot {
   transform: translate(calc(-100% - 18px + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
 }
+/* el rótulo de tu localidad se distingue con un aro fino del color del texto, no con negrita 700
+   (la caja no cambia de tamaño: map/acomodo.js la mide igual) */
 .mk-loc.tuya .loc-rot {
-  font-weight: 700;
-  color: #0f172a;
+  color: hsl(var(--foreground));
+  box-shadow: 0 0 0 1.5px hsl(var(--foreground)), 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 .mk-ins:hover .ins-cuerpo,
 .mk-loc:hover .loc-cuerpo {
-  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(1.08);
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(1.04);
 }
 /* el ícono mide 0x0: el foco del teclado se marca en el disco, no en el punto */
 .leaflet-marker-icon:has(> .mkr):focus {
@@ -430,7 +509,7 @@
 }
 .leaflet-marker-icon:focus-visible .ins-cuerpo,
 .leaflet-marker-icon:focus-visible .loc-cuerpo {
-  outline: 2px solid #0f172a;
+  outline: 2px solid hsl(var(--ring));
   outline-offset: 3px;
 }
 .es-oculto .ins-cuerpo,
@@ -445,11 +524,15 @@
     transition: none !important;
   }
 }
+/* tooltips del mapa (permanentes o al pasar el mouse): sólidos, 12/16, sombra "flota"; Leaflet los
+   muestra y oculta sin animar */
 .leaflet-tooltip.tip {
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid hsl(var(--border));
-  box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.3);
-  font-size: 0.8rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.08);
+  color: hsl(var(--popover-foreground));
+  font-size: 0.75rem;
+  line-height: 1rem;
   padding: 4px 8px;
   max-width: 260px;
   white-space: normal;
@@ -474,9 +557,9 @@
   background: #fff;
   color: var(--g);
   border: 4px solid var(--c);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 22%, transparent), 0 3px 10px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 22%, transparent), 0 3px 10px rgba(0, 0, 0, 0.3);
   transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
-  transition: opacity 0.18s, transform 0.18s;
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
 }
 .rio-cuerpo .glifo-img {
   width: 22px;
@@ -505,32 +588,14 @@
   height: 14px;
   border: 2px solid #fff;
   background: var(--c);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 [data-escala="pais"] .rio-cuerpo .glifo-img,
 .mk-rio.es-punto .rio-cuerpo .glifo-img {
   display: none;
 }
-/* en alerta o emergencia: aro que late (quieto si la persona pidió menos movimiento) */
-.mk-rio.fuerte .rio-cuerpo {
-  animation: rio-late 1.6s ease-out infinite;
-}
-@keyframes rio-late {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 55%, transparent), 0 3px 10px rgba(15, 23, 42, 0.3);
-  }
-  70% {
-    box-shadow: 0 0 0 14px color-mix(in srgb, var(--c) 0%, transparent), 0 3px 10px rgba(15, 23, 42, 0.3);
-  }
-  100% {
-    box-shadow: 0 0 0 0 transparent, 0 3px 10px rgba(15, 23, 42, 0.3);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mk-rio.fuerte .rio-cuerpo {
-    animation: none;
-  }
-}
+/* en alerta o emergencia el disco lleva un aro que pulsa 3 veces (.mk-rio.fuerte .rio-cuerpo::after,
+   más abajo con los otros pulsos) */
 /* rótulo: empieza a 6 px del borde del disco (colocar.js usa lo mismo) */
 .rio-rot {
   display: none;
@@ -544,20 +609,20 @@
   background: rgba(255, 255, 255, 0.96);
   border-radius: 9999px;
   padding: 0 9px 0 7px;
-  font: 600 12px/22px Geist, Inter, sans-serif;
-  color: #0f172a;
+  font: 600 12px/22px Geist, system-ui, sans-serif;
+  color: hsl(var(--foreground));
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-  transition: opacity 0.18s, transform 0.18s;
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
 }
 .rio-rot .pt {
   width: 8px;
   height: 8px;
   border-radius: 9999px;
   background: var(--c);
-  box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(15, 23, 42, 0.15);
+  box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(0, 0, 0, 0.15);
 }
 .rio-rot .v {
-  color: #64748b;
+  color: hsl(var(--muted-foreground));
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -603,23 +668,26 @@
 [data-escala="pais"] .mk-rio.rot-aba .rio-rot {
   transform: translate(calc(-50% + var(--dx, 0px)), calc(11px + var(--dy, 0px)));
 }
-/* en alerta o emergencia el rótulo va en una pastilla del color del estado */
+/* en alerta o emergencia el rótulo va en una pastilla del color del estado. El texto sobre ella lo
+   da --sobre (lo pone map/marcadores.js en el style del marcador, como --c): #1F2937 sobre el
+   naranja de alerta (6,14:1; en blanco quedaba en 2,39) y blanco sobre el rojo de emergencia
+   (5,21:1). Sin --sobre queda en blanco, como antes. */
 .mk-rio.fuerte .rio-rot {
   background: var(--c);
-  color: #fff;
+  color: var(--sobre, #fff);
 }
 .mk-rio.fuerte .rio-rot .v {
-  color: #fff;
+  color: inherit;
   opacity: 0.9;
 }
 .mk-rio.fuerte .rio-rot .pt {
-  background: #fff;
+  background: var(--sobre, #fff);
 }
 .mk-rio:hover .rio-cuerpo {
-  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(1.08);
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(1.04);
 }
 .leaflet-marker-icon:focus-visible .rio-cuerpo {
-  outline: 2px solid #0f172a;
+  outline: 2px solid hsl(var(--ring));
   outline-offset: 3px;
 }
 .es-oculto .rio-cuerpo,
@@ -673,12 +741,20 @@
    zona del río (ámbar: aviso de lluvia o lluvia medida sobre la cuenca, o el río cerca de su nivel de
    alerta, puede subir; naranja o rojo: alerta o emergencia). No existe sin señales y no cambia el
    color del cauce (sigue siendo el de ANA). La leyenda y el tooltip lo dicen con texto. Un ciclo de
-   2,6 s entre 0,25 y 0,8 de opacidad; con prefers-reduced-motion queda fija a 0,55. */
+   2,6 s entre 0,25 y 0,8 de opacidad; con prefers-reduced-motion queda fija a 0,55.
+   Es lo único de SIFEC que late sin parar, y solo debería latir mientras el río tenga un aviso
+   vigente (hidrológico o de lluvias sobre su cuenca): con .sin-aviso (la señal es solo la lluvia
+   medida o el río cerca de su nivel de alerta; la pone layers/rios.js luzDe) la luz queda quieta a
+   0,55, con el mismo color. Sin la clase late, como hasta ahora. */
 .rio-luz {
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 26px;
   animation: rio-luz 2.6s ease-in-out infinite;
+}
+.rio-luz.sin-aviso {
+  animation: none;
+  stroke-opacity: 0.55;
 }
 @keyframes rio-luz {
   0%,
@@ -716,7 +792,7 @@
   }
 }
 .rio-nombre {
-  font: 600 12px/1 Geist, Inter, sans-serif;
+  font: 600 12px/1 Geist, system-ui, sans-serif;
   letter-spacing: 0.04em;
   fill: #12406b;
   paint-order: stroke;
@@ -761,7 +837,7 @@
   display: none;
 }
 .zona-nombre {
-  font: italic 600 11.5px/1 Geist, Inter, sans-serif;
+  font: italic 600 11.5px/1 Geist, system-ui, sans-serif;
   letter-spacing: 0.02em;
   fill: #1e3a8a;
   paint-order: stroke;
@@ -785,7 +861,8 @@
   display: none;
 }
 
-/* desborde o daño pasado (layers/desbordes.js): rombo pizarra con el año; "×2" si hay más de uno.
+/* desborde o daño pasado (layers/desbordes.js): rombo gris oscuro (#404040, el 700 de la escala
+   neutra; la leyenda de desbordes.js lo dibuja igual) con el año; "×2" si hay más de uno.
    Si quedaría tapado, el acomodo corre .inc (--dx/--dy) y una línea fina lo une con su punto. El
    ícono (24x24 en el punto) no recibe toques: los recibe .inc, esté donde esté. */
 .leaflet-marker-icon.mk-inc,
@@ -800,7 +877,7 @@
   pointer-events: auto;
   cursor: pointer;
   transform: translate(var(--dx, 0px), var(--dy, 0px));
-  transition: transform 0.18s;
+  transition: transform var(--dur-rapida) var(--ease);
 }
 .mk-inc .inc-linea {
   display: none;
@@ -809,7 +886,7 @@
   top: 11.25px;
   width: var(--len, 0px);
   height: 1.5px;
-  background: #334155;
+  background: #404040;
   transform-origin: 0 50%;
   transform: rotate(var(--ang, 0rad));
   pointer-events: none;
@@ -823,7 +900,7 @@
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: #334155;
+  background: #404040;
   box-shadow: 0 0 0 1.5px #fff;
 }
 .mk-inc .inc.corrido .inc-linea {
@@ -837,24 +914,27 @@
   width: 21px;
   height: 21px;
   border-radius: 5px;
-  background: #334155;
+  background: #404040;
   border: 2px solid #fff;
   transform: rotate(45deg);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 .mk-inc .inc-anio {
   position: relative;
   color: #fff;
-  font: 700 10px/1 Geist, Inter, sans-serif;
-  letter-spacing: -0.02em;
+  /* 11 px, el mínimo del texto en el mapa; el año ("’14") va con cifras proporcionales para caber
+     en el rombo */
+  font: 600 11px/1 Geist, system-ui, sans-serif;
+  letter-spacing: 0;
 }
 .mk-inc .inc-n {
   position: absolute;
   right: -12px;
   top: -9px;
-  background: #0f172a;
+  background: hsl(var(--foreground));
   color: #fff;
-  font: 700 9px/14px Geist, Inter, sans-serif;
+  font: 600 11px/16px Geist, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   padding: 0 4px;
   border-radius: 9999px;
   border: 1.5px solid #fff;
@@ -868,8 +948,8 @@
   width: 8px;
   height: 8px;
   border-radius: 9999px;
-  background: #0f172a;
-  box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(15, 23, 42, 0.45);
+  background: hsl(var(--foreground));
+  box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 .mk-lugar .lug-rot {
   position: absolute;
@@ -877,8 +957,8 @@
   top: 50%;
   transform: translateY(-50%);
   white-space: nowrap;
-  font: 600 11px/16px Geist, Inter, sans-serif;
-  color: #0f172a;
+  font: 600 11px/16px Geist, system-ui, sans-serif;
+  color: hsl(var(--foreground));
   text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
   pointer-events: none;
 }
@@ -889,11 +969,11 @@
   display: none;
 }
 .leaflet-marker-icon.mk-inc:focus-visible .inc-rombo {
-  outline: 2px solid #0f172a;
+  outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
 .leaflet-marker-icon.mk-lugar:focus-visible {
-  outline: 2px solid #0f172a;
+  outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -904,7 +984,7 @@
 
 /* en pantallas angostas, con un popup abierto los chips de arriba se apartan (MapView) */
 [data-tapa-mapa="arriba"] {
-  transition: opacity 0.15s;
+  transition: opacity var(--dur-rapida) var(--ease);
 }
 @media (max-width: 1023px) {
   html[data-popup] [data-tapa-mapa="arriba"] {
@@ -923,17 +1003,17 @@
 
 /* franja de 4 px del color del aviso, en el borde del popup (sigue a la vista al desplazar) */
 .pop-ancho.acento-2 .leaflet-popup-content-wrapper {
-  box-shadow: inset 0 4px 0 #EAB308, 0 12px 32px -8px rgba(15, 23, 42, 0.25);
+  box-shadow: inset 0 4px 0 #EAB308, 0 8px 24px rgba(0, 0, 0, 0.1);
 }
 .pop-ancho.acento-3 .leaflet-popup-content-wrapper {
-  box-shadow: inset 0 4px 0 #F58E27, 0 12px 32px -8px rgba(15, 23, 42, 0.25);
+  box-shadow: inset 0 4px 0 #F58E27, 0 8px 24px rgba(0, 0, 0, 0.1);
 }
 .pop-ancho.acento-4 .leaflet-popup-content-wrapper {
-  box-shadow: inset 0 4px 0 #DB0404, 0 12px 32px -8px rgba(15, 23, 42, 0.25);
+  box-shadow: inset 0 4px 0 #DB0404, 0 8px 24px rgba(0, 0, 0, 0.1);
 }
 .pop .cab {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
 }
 .pop .cab-txt {
@@ -941,21 +1021,21 @@
 }
 .pop .cab h4 {
   margin: 0;
-  font-size: 0.95rem;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  letter-spacing: 0;
 }
 .pop .cab .meta {
-  margin: 2px 0 0;
-  font-size: 0.74rem;
-  line-height: 1.3;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 .pop .pop-ins {
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 9999px;
   background: #fff;
   border: 3px solid var(--aro);
@@ -966,43 +1046,50 @@
   height: 20px;
 }
 .pop .tit {
-  margin: 10px 0 0;
-  font-size: 0.9rem;
+  margin: 12px 0 0;
+  font-size: 0.875rem;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.25rem;
 }
 .pop .donde {
-  margin: 2px 0 0;
-  font-size: 0.78rem;
-  line-height: 1.35;
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: hsl(var(--muted-foreground));
 }
+/* la línea principal del aviso: caja gris neutra (el color del nivel ya va en la franja de arriba) */
 .pop .caja {
-  background: #F0F9FF;
-  border-radius: 10px;
-  padding: 8px 10px;
+  background: hsl(var(--muted));
+  border-radius: 8px;
+  padding: 8px 12px;
   margin: 8px 0;
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.25rem;
 }
 .pop .caja .aclara {
   display: block;
-  margin-top: 2px;
+  margin-top: 4px;
   color: hsl(var(--muted-foreground));
-  font-size: 0.8rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
   font-weight: 400;
 }
+/* rótulo de sección dentro del popup: como Rotulo.jsx (12/16, 500, gris), sin mayúsculas */
 .pop .sub {
-  margin: 10px 0 5px;
-  font-size: 0.76rem;
-  font-weight: 600;
+  margin: 12px 0 4px;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
 }
+/* montos de lluvia por subregión: filas de 12/16 con su barra; la escala, debajo */
 .pop .mm {
   display: grid;
   grid-template-columns: auto auto 1fr;
   gap: 4px 8px;
-  font-size: 0.82rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
   align-items: center;
 }
 .pop .mm .v {
@@ -1013,7 +1100,7 @@
 .pop .mm .barra {
   position: relative;
   height: 6px;
-  background: #E0F2FE;
+  background: hsl(var(--border));
   border-radius: 3px;
 }
 .pop .mm .barra span {
@@ -1023,8 +1110,9 @@
   border-radius: 3px;
   background: #1C7ED6;
 }
+/* "más de N mm": tramo abierto, en un azul claro liso (sin degradé); el texto dice "más de" */
 .pop .mm .barra span.mas {
-  background: linear-gradient(90deg, #1C7ED6, rgba(28, 126, 214, 0.12));
+  background: color-mix(in srgb, #1C7ED6 25%, #fff);
 }
 .pop .mm .barra span.punto {
   top: -1px;
@@ -1038,109 +1126,122 @@
 .pop .mm .esc {
   display: flex;
   justify-content: space-between;
-  margin-top: -2px;
-  font-size: 0.62rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-variant-numeric: tabular-nums;
   color: hsl(var(--muted-foreground));
 }
 .pop .mm-nota {
   margin: 4px 0 0;
-  font-size: 0.72rem;
-  line-height: 1.35;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: hsl(var(--muted-foreground));
 }
+/* filas del aviso (Rayos, Viento, Granizo, Puede causar…): 14/20 como .filas, etiqueta de 64 px */
 .pop .filas-suave {
-  margin-top: 10px;
-  grid-template-columns: 58px 1fr;
-  gap: 5px 10px;
-  font-size: 0.82rem;
+  margin-top: 12px;
+  grid-template-columns: 64px 1fr;
+  gap: 4px 12px;
 }
 .pop .filas-suave dd {
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.25rem;
 }
 .pop .filas-suave dd .cita {
   display: block;
+  margin-top: 4px;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 400;
 }
+/* texto citado de SENAMHI: recto, entre comillas («…»), con una raya gris a la izquierda */
 .pop .cita {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   padding-left: 8px;
-  border-left: 3px solid hsl(var(--border));
-  font-style: italic;
-  font-size: 0.8rem;
+  border-left: 2px solid hsl(var(--border));
+  font-style: normal;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   color: hsl(var(--muted-foreground));
 }
 .pop details summary {
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   color: hsl(var(--muted-foreground));
   margin-top: 8px;
 }
 .pop details blockquote {
-  margin: 6px 0 0;
-  padding: 6px 8px;
+  margin: 8px 0 0;
+  padding: 8px 12px;
   border-radius: 8px;
   background: hsl(var(--muted));
-  font-size: 0.78rem;
-  line-height: 1.45;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 .pop .pie-det {
   margin: 4px 0 0;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: hsl(var(--muted-foreground));
 }
 .pop .enl {
-  margin: 10px 0 0;
-  font-size: 0.82rem;
+  margin: 12px 0 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   font-weight: 600;
 }
 .pop .enl a {
   color: hsl(var(--foreground));
 }
 .pop .firma {
-  margin: 6px 0 0;
-  font-size: 0.68rem;
-  line-height: 1.35;
+  margin: 8px 0 0;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: hsl(var(--muted-foreground));
 }
 .pop .aclara {
-  margin: 6px 0 0;
-  font-size: 0.78rem;
-  line-height: 1.4;
+  margin: 8px 0 0;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: hsl(var(--muted-foreground));
 }
+/* separador entre avisos ("También rige aquí"): raya fina y rótulo de 12/16, sin mayúsculas */
 .pop .sep {
-  margin: 10px 0 6px;
+  margin: 12px 0 8px;
   border-top: 1px solid hsl(var(--border));
-  padding-top: 6px;
-  font-size: 0.66rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  padding-top: 8px;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
   color: hsl(var(--muted-foreground));
 }
+/* insignia ("Experimental", "Estimado"): 11 px, borde punteado gris; la oficial ("Estudio 2005"),
+   borde liso y texto oscuro */
 .pop .insig {
   display: inline-block;
-  border: 1px dashed #94a3b8;
+  border: 1px dashed hsl(var(--muted-foreground) / 0.5);
   border-radius: 4px;
   padding: 0 4px;
-  font-size: 0.58rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #475569;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
 }
 .pop .mini3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  gap: 8px;
   margin: 8px 0;
   text-align: center;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 .pop .mini3 .glifo {
   display: block;
   width: 28px;
   height: 28px;
-  margin: 2px auto;
+  margin: 4px auto;
 }
 .pop .mini3 .d {
   border-radius: 8px;
@@ -1162,57 +1263,58 @@
   color: hsl(var(--muted-foreground));
 }
 .pop-loc .resumen {
-  margin: 6px 0 2px;
+  margin: 8px 0 4px;
 }
 .pop-loc .resumen .cuando {
   font-weight: 600;
 }
 .pop-loc .resumen .extra {
   display: block;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
   font-weight: 500;
-  color: #4338CA;
+  color: hsl(var(--foreground));
 }
 .pop-loc .temps {
-  margin: 0 0 6px;
-  font-size: 0.82rem;
+  margin: 0 0 8px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
 }
 .pop-loc .literal {
-  margin: 6px 0;
-  padding: 6px 8px 6px 10px;
-  border-left: 3px solid #93C5FD;
-  border-radius: 0 8px 8px 0;
-  background: #F8FAFC;
-  font-size: 0.8rem;
-  font-style: italic;
-  line-height: 1.45;
+  margin: 8px 0;
+  padding-left: 8px;
+  border-left: 2px solid hsl(var(--border));
+  font-size: 0.875rem;
+  font-style: normal;
+  line-height: 1.25rem;
 }
 .pop-loc .literal .de {
   display: block;
-  margin-top: 2px;
-  font-size: 0.7rem;
-  font-style: normal;
+  margin-top: 4px;
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: hsl(var(--muted-foreground));
 }
 .pop-nc .cab h4 {
   display: inline;
 }
 .pop-nc .insig {
-  margin-left: 6px;
+  margin-left: 8px;
   vertical-align: 2px;
 }
 .pop-nc .resumen {
   margin: 8px 0 0;
 }
 .pop-nc .meta {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
 }
 
 /* zona que un río podría afectar y desbordes pasados (map/popups.js popupZonaRio, popupIncidentes) */
 .pop .insig.oficial {
-  border: 1px solid #bae6fd;
-  background: #f0f9ff;
-  color: #075985;
+  border-style: solid;
+  border-color: hsl(var(--border));
+  color: hsl(var(--foreground));
 }
 .pop-zona .meta .insig {
   vertical-align: 1px;
@@ -1222,54 +1324,48 @@
   gap: 8px;
   align-items: flex-start;
   margin: 8px 0;
-  padding: 7px 10px;
-  border-radius: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--c) 12%, #fff);
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.25rem;
 }
 .pop-zona .nivel-zona i {
   flex: none;
   width: 12px;
   height: 12px;
-  margin-top: 3px;
+  margin-top: 4px;
   border-radius: 3px;
   background: var(--c);
 }
 .pop-zona p {
   margin: 0 0 8px;
-  font-size: 0.84rem;
-  line-height: 1.4;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 .pop-zona ul {
-  margin: 0 0 6px;
-  padding-left: 18px;
-  font-size: 0.82rem;
-  line-height: 1.4;
+  margin: 0 0 8px;
+  padding-left: 20px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   list-style: disc;
 }
 .pop-zona li {
-  margin: 3px 0;
+  margin: 4px 0;
 }
 .pop-zona a,
 .pop-inc a {
   color: hsl(var(--foreground));
   text-decoration: underline;
 }
-.pop-zona .sub {
-  margin: 10px 0 4px;
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #475569;
-}
 /* "Cerca de aquí" / "En otros tramos del río" dentro de "Pasó antes" */
 .pop-zona .tramo {
-  margin: 4px 0 2px;
+  margin: 4px 0;
   font-size: 0.75rem;
+  line-height: 1rem;
   font-weight: 600;
-  color: #0f172a;
+  color: hsl(var(--foreground));
 }
 .pop-zona .cita {
   margin: 0 0 8px;
@@ -1288,9 +1384,10 @@
   font-weight: 400;
 }
 .pop-inc .enl {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   font-weight: 500;
-  font-size: 0.78rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 
 /* --- acudir-frontend: marcadores y popup de "A dónde acudir" (map/layers/acudir.js) --- */
@@ -1300,25 +1397,26 @@
   height: 26px;
   place-items: center;
   border-radius: 9999px;
-  background: var(--c, #475569);
+  background: var(--c, hsl(var(--muted-foreground)));
   border: 2.5px solid #fff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 .mk-acudir svg {
   width: 15px;
   height: 15px;
 }
 .mk-acudir.ac-otro {
-  border-radius: 7px; /* las oficinas (Defensa Civil, municipalidad) se distinguen por la forma */
+  border-radius: 8px; /* las oficinas (Defensa Civil, municipalidad) se distinguen por la forma */
 }
 .pop-acudir .tel {
   margin: 4px 0 0;
   font-weight: 500;
 }
 .pop-acudir .enl {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   font-weight: 500;
-  font-size: 0.78rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 /* tarjeta "A dónde acudir" (components/AcudirCercanos.jsx): el ícono del tipo */
 .ac-icono {
@@ -1331,8 +1429,8 @@
   flex-shrink: 0;
 }
 .ac-icono svg {
-  width: 1.05rem;
-  height: 1.05rem;
+  width: 1rem;
+  height: 1rem;
 }
 
 /* --- rios-frontend: ríos del país con trazo de ANA (map/layers/rios.js y zonasRio.js, lib/cauces.js) ---
@@ -1346,7 +1444,7 @@
   display: none;
 }
 [data-escala="pais"] .rio-cauce.rio-nac:not(.fuerte) {
-  stroke: #94a3b8;
+  stroke: #A3A3A3;
   stroke-width: 1.5px;
   stroke-opacity: 0.9;
 }
@@ -1361,6 +1459,13 @@
 }
 [data-escala="region"] .rio-cauce.rio-nac {
   stroke-width: 2.5px;
+}
+/* río sin estación de medición (layers/rios.js dibujarSinEstacion): gris punteado a todo zoom, nunca del
+   color de un nivel. Extremos rectos: con los redondos y los grosores por banda de zoom el punteado se
+   cerraba en una línea continua. */
+.rio-cauce.sin-estacion {
+  stroke-linecap: butt;
+  stroke-dasharray: 10 8;
 }
 [data-zoom-banda="z10"] .rio-nombre.nac,
 [data-zoom-banda="z12"] .rio-nombre.nac {
@@ -1386,66 +1491,50 @@
 
 /* --- inicio-impacto: "Tu zona ahora" (TuZona.jsx), hoja de 3 alturas (StatusPanel.jsx), medidor de
    caudal, barras de lluvia y bienvenida del GPS. Reglas: solo transform y opacity (y
-   stroke-dashoffset en SVG); pulsos de 3 ciclos salvo en alerta o emergencia; con
-   prefers-reduced-motion todo queda en su estado final y el color se mantiene. --- */
-:root {
-  --dur-rapida: 150ms;
-  --dur-base: 280ms;
-  --dur-dato: 900ms;
-  --dur-barra: 500ms;
-  --dur-vuelo: 800ms;
-  --pulso: 1.8s;
-  --respiro: 1.6s;
-  --ease-salida: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-dato: cubic-bezier(0.16, 1, 0.3, 1);
-}
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --dur-rapida: 0ms;
-    --dur-base: 0ms;
-    --dur-dato: 0ms;
-    --dur-barra: 0ms;
-    --dur-vuelo: 0ms;
-    --pulso: 0s;
-    --respiro: 0s;
-  }
-}
+   stroke-dashoffset en SVG), con --ease y las duraciones de :root (arriba, en @layer base); pulsos
+   de 3 ciclos; con prefers-reduced-motion todo queda en su estado final y el color se mantiene. --- */
 /* Tonos por nivel (lib/zonaAhora.js TONOS): --nv relleno (franja, disco, botón), --nv-tinta texto
-   sobre fondo claro (contraste >= 4,5:1), --nv-sobre texto sobre el relleno, --nv-suave fondo. */
+   sobre fondo claro (contraste >= 4,5:1), --nv-sobre texto e íconos sobre el relleno, --nv-suave
+   fondo. Sobre el naranja de alerta y el gris de sin datos el texto va oscuro (#1F2937: 6,14:1 y
+   5,78:1; 4,81 y 4,52 con el hover); en blanco quedaba en 2,39 y 2,54. Emergencia sigue en blanco
+   (5,21:1). Los rellenos no cambian.
+   --nv-suave es tan claro como hace falta para que la tinta pase 4,5:1 encima: aviso 12 % (con 15 %
+   quedaba en 4,46), sin datos 8 % (4,39 con 12 %) y emergencia 8 % (el texto apagado sobre la hoja
+   teñida quedaba en 4,46). Tinta sobre su tinte: normal 4,73, aviso 4,55, alerta 4,76, emergencia
+   5,61, sin datos 4,54. */
 .tz-normal { --nv: #3BEB40; --nv-tinta: #15803D; --nv-sobre: #1F2937; --nv-suave: rgba(59, 235, 64, 0.1); }
-.tz-aviso { --nv: #EAB308; --nv-tinta: #A16207; --nv-sobre: #1F2937; --nv-suave: rgba(234, 179, 8, 0.15); }
-.tz-alerta { --nv: #F58E27; --nv-tinta: #C2410C; --nv-sobre: #FFFFFF; --nv-suave: rgba(245, 142, 39, 0.1); }
-.tz-emergencia { --nv: #DB0404; --nv-tinta: #B91C1C; --nv-sobre: #FFFFFF; --nv-suave: rgba(219, 4, 4, 0.1); }
-.tz-sin_dato { --nv: #9CA3AF; --nv-tinta: #6B7280; --nv-sobre: #FFFFFF; --nv-suave: rgba(156, 163, 175, 0.12); }
+.tz-aviso { --nv: #EAB308; --nv-tinta: #A16207; --nv-sobre: #1F2937; --nv-suave: rgba(234, 179, 8, 0.12); }
+.tz-alerta { --nv: #F58E27; --nv-tinta: #C2410C; --nv-sobre: #1F2937; --nv-suave: rgba(245, 142, 39, 0.1); }
+.tz-emergencia { --nv: #DB0404; --nv-tinta: #B91C1C; --nv-sobre: #FFFFFF; --nv-suave: rgba(219, 4, 4, 0.08); }
+.tz-sin_dato { --nv: #9CA3AF; --nv-tinta: #6B7280; --nv-sobre: #1F2937; --nv-suave: rgba(156, 163, 175, 0.08); }
 .tz-tinta { color: var(--nv-tinta); }
 .tz-relleno { background: var(--nv); color: var(--nv-sobre); }
 .tz-relleno:hover { background: color-mix(in srgb, var(--nv) 88%, #000); }
-.tz-suave { background: var(--nv-suave); }
+/* el tinte va sobre la tarjeta opaca, no sobre lo que haya debajo: un chip dentro de la hoja ya
+   teñida (alerta, emergencia) no suma los dos tintes (así la tinta bajaba a 3,73-4,41:1) */
+.tz-suave { background: linear-gradient(var(--nv-suave), var(--nv-suave)), hsl(var(--card)); }
 
-/* la hoja inferior (móvil) o tarjeta abajo a la izquierda (lg): entra una sola vez subiendo 16 px */
+/* la hoja inferior (móvil) o tarjeta abajo a la izquierda (lg): entra una sola vez subiendo 8 px */
 .hoja {
-  transition: background-color 400ms;
+  transition: background-color var(--dur-base) var(--ease);
 }
 .hoja-entra {
-  animation: hoja-entra var(--dur-base) var(--ease-salida) both;
+  animation: hoja-entra var(--dur-base) var(--ease) both;
   will-change: transform, opacity;
 }
 @keyframes hoja-entra {
-  from { transform: translateY(16px); opacity: 0; }
+  from { transform: translateY(8px); opacity: 0; }
   to { transform: none; opacity: 1; }
 }
+/* franja del color del nivel en el borde de arriba de la hoja: 4 px, y 8 px en emergencia; quieta
+   (el único latido es el halo del río) */
 .hoja-franja {
-  height: 6px;
+  height: 4px;
   background: var(--nv);
-  transition: background-color 400ms;
+  transition: background-color var(--dur-base) var(--ease);
 }
 .hoja.es-emergencia .hoja-franja {
-  height: 10px;
-  animation: franja-respira var(--respiro) ease-in-out infinite;
-}
-@keyframes franja-respira {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
+  height: 8px;
 }
 .hoja-asa {
   width: 36px;
@@ -1471,9 +1560,14 @@
   border-radius: 9999px;
   background: var(--nv);
   color: var(--nv-sobre);
-  animation: tz-respiro 600ms var(--ease-salida) 1; /* un solo "respiro" al cambiar de nivel (key) */
+  animation: tz-respiro var(--dur-dato) var(--ease) 1; /* un solo "respiro" al cambiar de nivel (key) */
 }
 .tz-disco svg { width: 28px; height: 28px; }
+/* el ícono del disco lleva trazo 2 (el resto de los íconos, 1,5); el punto lleno de "normal"
+   (Circle con fill y strokeWidth 0 en TuZona.jsx) sigue sin trazo */
+.tz-disco svg { stroke-width: 2; }
+.tz-disco svg[stroke-width="0"],
+.tz-normal .tz-disco svg { stroke-width: 0; }
 @media (min-width: 1024px) {
   .tz-disco { width: 64px; height: 64px; }
   .tz-disco svg { width: 32px; height: 32px; }
@@ -1483,25 +1577,28 @@
   50% { transform: scale(1.06); }
   100% { transform: scale(1); }
 }
+/* la palabra del nivel bajo el disco: 12/16, 600, en tipo oración (el texto viene de
+   ETIQUETA_NIVEL o del titular, lib/zonaAhora.js) */
 .tz-etiqueta {
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  font-weight: 700;
-  line-height: 1.1;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 .tz-titular {
   font-size: 1.25rem;
-  line-height: 1.3;
+  line-height: 1.75rem;
   font-weight: 600;
   text-wrap: balance;
 }
 @media (min-width: 1024px) {
-  .tz-titular { font-size: 1.4rem; }
+  .tz-titular { font-size: 1.5rem; line-height: 2rem; }
 }
+/* los chips entran escalonados 60 ms, como mucho 6 */
 .tz-chip {
-  animation: chip-entra var(--dur-base) var(--ease-salida) both;
-  animation-delay: calc(var(--i, 0) * 60ms);
+  animation: chip-entra var(--dur-base) var(--ease) both;
+  animation-delay: calc(min(var(--i, 0), 5) * 60ms);
 }
 @keyframes chip-entra {
   from { transform: translateY(6px); opacity: 0; }
@@ -1510,33 +1607,34 @@
 .tz-num { font-variant-numeric: tabular-nums; }
 
 /* medidor de caudal (MedidorCaudal.jsx): el arco de progreso se dibuja con stroke-dashoffset y la
-   aguja gira con transform; en alerta o emergencia el arco late suave (opacity) */
-.med-progreso { transition: stroke-dashoffset var(--dur-dato) var(--ease-dato); }
-.med-aguja { transition: transform var(--dur-dato) var(--ease-dato); }
-.med-late { animation: med-late var(--respiro) ease-in-out infinite; }
-@keyframes med-late {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.75; }
-}
-.med-numero { font-size: 2rem; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; }
+   aguja gira con transform, los dos en --dur-dato; el arco no late (el estado lo dicen el color y
+   el texto) */
+.med-progreso { transition: stroke-dashoffset var(--dur-dato) var(--ease); }
+.med-aguja { transition: transform var(--dur-dato) var(--ease); }
+.med-numero { font-size: 2rem; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* barras de lluvia (BarrasLluvia.jsx): crecen desde abajo con scaleY, escalonadas 40 ms */
+/* barras de lluvia (BarrasLluvia.jsx): crecen desde abajo con scaleY, escalonadas 40 ms; desde la
+   sexta salen todas juntas (las 24 de la serie ya no esperan casi un segundo) */
 .bl-barra {
   transform-origin: bottom;
   transform: scaleY(var(--f, 0));
-  transition: transform var(--dur-barra) var(--ease-salida);
-  transition-delay: calc(var(--i, 0) * 40ms);
+  transition: transform var(--dur-barra) var(--ease);
+  transition-delay: calc(min(var(--i, 0), 5) * 40ms);
 }
 .bl-barra.plegada { transform: scaleY(0); }
 .bl-ref {
   border-top: 2px dashed currentColor;
 }
 
-/* tu ubicación: el pulso va por ::after con transform y opacity (ya no por box-shadow), 3 ciclos y
-   para; con la zona en alerta o emergencia (html[data-nivel]) sigue */
+/* Pulsos: un aro que se abre y se apaga por ::after (transform y opacity), 3 ciclos y para, también
+   en alerta o emergencia. Llaman la atención cuando el marcador aparece o cambia (Leaflet lo vuelve
+   a dibujar al refrescar la capa) y después quedan quietos: lo único que late sin parar en SIFEC es
+   el halo del río con aviso (.rio-luz).
+   - tu ubicación (.mkself, MapView);
+   - el disco de un río en alerta o emergencia (.mk-rio.fuerte, map/marcadores.js);
+   - el disco del ícono de la bienvenida del GPS (OnboardingGps.jsx). */
 .mkself {
   position: relative;
-  animation: none;
 }
 .mkself::after {
   content: "";
@@ -1545,18 +1643,12 @@
   border-radius: 9999px;
   border: 2px solid hsl(var(--primary) / 0.45);
   pointer-events: none;
-  animation: pulso-anillo var(--pulso) ease-out 3;
-}
-html[data-nivel="alerta"] .mkself::after,
-html[data-nivel="emergencia"] .mkself::after {
-  animation-iteration-count: infinite;
+  animation: pulso-anillo var(--pulso) var(--ease) 3;
 }
 @keyframes pulso-anillo {
   0% { transform: scale(1); opacity: 0.45; }
   100% { transform: scale(2.2); opacity: 0; }
 }
-/* río en alerta o emergencia: el aro que late también por ::after (antes box-shadow en cada cuadro) */
-.mk-rio.fuerte .rio-cuerpo { animation: none; }
 .mk-rio.fuerte .rio-cuerpo::after {
   content: "";
   position: absolute;
@@ -1564,10 +1656,8 @@ html[data-nivel="emergencia"] .mkself::after {
   border-radius: 9999px;
   border: 3px solid var(--c);
   pointer-events: none;
-  animation: pulso-anillo var(--respiro) ease-out infinite;
+  animation: pulso-anillo var(--respiro) var(--ease) 3;
 }
-
-/* bienvenida del GPS (OnboardingGps.jsx): el disco del ícono pulsa 3 ciclos y para */
 .gps-disco { position: relative; }
 .gps-disco::after {
   content: "";
@@ -1576,25 +1666,47 @@ html[data-nivel="emergencia"] .mkself::after {
   border-radius: 9999px;
   border: 2px solid hsl(var(--primary) / 0.45);
   pointer-events: none;
-  animation: pulso-anillo var(--pulso) ease-out 3;
+  animation: pulso-anillo var(--pulso) var(--ease) 3;
 }
 
 /* chip de estado de arriba: hereda el nivel máximo (fondo fuerte en alerta y emergencia) */
-.chip-estado { transition: background-color 400ms, color 400ms; }
+.chip-estado { transition: background-color var(--dur-base) var(--ease), color var(--dur-base) var(--ease); }
 
 @media (prefers-reduced-motion: reduce) {
   .hoja-entra,
   .tz-disco,
   .tz-chip,
-  .hoja.es-emergencia .hoja-franja,
-  .med-late,
   .mkself::after,
   .mk-rio.fuerte .rio-cuerpo::after,
-  .gps-disco::after {
+  .gps-disco::after,
+  .esq,
+  .esq-entra {
     animation: none;
   }
   .hoja-entra { opacity: 1; transform: none; }
   .tz-chip { opacity: 1; transform: none; }
+  .bl-barra { transition-delay: 0s; }
+  /* lo que gira o late sin fin en los componentes (animate-spin de "Cargando" y del GPS,
+     animate-pulse de "Datos en vivo", animate-ping) queda quieto: el texto de al lado dice el estado.
+     Va fuera de @layer, así que les gana a las utilidades. */
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce {
+    animation: none;
+  }
+  /* tooltips, menús y diálogos de Radix: solo el fundido, sin zoom, giro ni desplazamiento */
+  .animate-in,
+  .animate-out {
+    --tw-enter-scale: 1 !important;
+    --tw-enter-rotate: 0 !important;
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-exit-rotate: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+  }
 }
 /* en el celular los controles de Leaflet (zoom y atribución, abajo a la derecha) suben por encima
    de la hoja (hooks/useAltoHoja.js publica --hoja-alto); desde lg la hoja va a la izquierda */

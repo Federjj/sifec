@@ -3,7 +3,9 @@
 // que habla con la base, getPuntosAcudir, carga lib/queries.js solo cuando se llama.
 // Los datos salen de la tabla punto_acudir (backend/mapas/cargar_acudir.py): cada punto trae su
 // fuente, su enlace y su fecha, y aquí nunca se inventa un horario ni un teléfono.
+import { km } from "./formato.js";
 import { haversineKm } from "./geo.js";
+import { MESES_CORTOS, fechaPeru, sufijoAnio } from "./tiempo.js";
 
 // Cómo se ve cada tipo (colores lejos del semáforo verde/ámbar/naranja/rojo de los niveles).
 export const TIPO_ACUDIR = {
@@ -108,13 +110,11 @@ export function masCercanos(puntos = [], lat, lon, { porTipo = true, maximo = 3,
   return out.slice(0, maximo);
 }
 
-// "a 850 m", "a 2,3 km", "a 23 km" (menos de 1 km, redondeado a 10 m; a menos de 10 km, con un decimal).
+// "a 850 m", "a 2,3 km", "a 23 km": el formato de distancias de toda la web (lib/formato.js km: menos
+// de 1 km, de 10 en 10 m; a menos de 10 km, con un decimal; después, en km enteros).
 export function textoDistancia(metros) {
   if (metros == null || !Number.isFinite(metros)) return null;
-  if (metros < 1000) return `a ${Math.max(10, Math.round(metros / 10) * 10)} m`;
-  const km = metros / 1000;
-  if (km < 10) return `a ${km.toFixed(1).replace(".", ",")} km`; // coma decimal, como se escribe en el Perú (sin depender del ICU del navegador)
-  return `a ${Math.round(km)} km`;
+  return `a ${km(metros)}`;
 }
 
 // "076599040 / 076599030" -> ["076599040", "076599030"]
@@ -142,20 +142,45 @@ export function esAndroid(ua = typeof navigator !== "undefined" ? navigator.user
   return /android/i.test(ua ?? "");
 }
 
-// "2026-09-30" -> "30-09-2026"
-export function fechaCorta(iso) {
+// Fecha de un padrón "AAAA-MM-DD" con el estilo de fechas de toda la web (lib/tiempo.js): "30 set", con
+// el año solo si no es el de `hoy` ("30 set 2025"). Sin "hoy" ni "ayer": es la fecha de un padrón.
+export function fechaCorta(iso, hoy = fechaPeru()) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
-  return m ? `${m[3]}-${m[2]}-${m[1]}` : iso ?? "";
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return iso ?? "";
+  return `${Number(m[3])} ${MESES_CORTOS[Number(m[2]) - 1]}${sufijoAnio(m[0], hoy)}`;
+}
+
+// De dónde sale un tipo de punto, sin la fecha: "SUSALUD, RENIPRESS", "CGBVP", ...
+function quienPublica(p) {
+  if (p.tipo === "comisaria") return "MININTER, padrón de comisarías de noviembre de 2019 vía CENEPRED";
+  if (p.tipo === "bomberos") return "CGBVP";
+  if (p.tipo === "salud") return "SUSALUD, RENIPRESS";
+  return p.fuente ?? "no indicada";
 }
 
 // De dónde sale el punto y de cuándo es, con la salvedad del padrón de comisarías (2019).
-export function notaFuente(p) {
+export function notaFuente(p, hoy = fechaPeru()) {
   if (!p) return "";
-  const fecha = p.actualizado ? ` (${fechaCorta(p.actualizado)})` : "";
-  if (p.tipo === "comisaria") return `Fuente: MININTER, padrón de comisarías de noviembre de 2019 vía CENEPRED; puede haber cambios.`;
+  const fecha = p.actualizado ? ` (${fechaCorta(p.actualizado, hoy)})` : "";
+  if (p.tipo === "comisaria") return `Fuente: ${quienPublica(p)}; puede haber cambios.`;
   if (p.tipo === "bomberos") return `Fuente: CGBVP${fecha}; ubicación de CENEPRED/COEN.`;
-  if (p.tipo === "salud") return `Fuente: SUSALUD, RENIPRESS${fecha}.`;
-  return `Fuente: ${p.fuente ?? "no indicada"}${fecha}.`;
+  return `Fuente: ${quienPublica(p)}${fecha}.`;
+}
+
+// La línea de fuentes de la tarjeta "A dónde acudir", una vez por fuente y con la fecha de cada padrón
+// tal como viene en los puntos que se muestran: "SUSALUD, RENIPRESS (30 set) · MININTER, padrón de
+// comisarías de noviembre de 2019 vía CENEPRED · CGBVP (2 oct)". Si un padrón trae puntos de fechas
+// distintas, se dice la más vieja (lo que se muestra es "de hasta" esa fecha). "" sin puntos.
+export function fuentesCortas(puntos = [], hoy = fechaPeru()) {
+  const porFuente = new Map();
+  for (const p of puntos ?? []) {
+    if (!p) continue;
+    const quien = quienPublica(p);
+    const fecha = p.tipo === "comisaria" ? null : /^\d{4}-\d{2}-\d{2}/.exec(p.actualizado ?? "")?.[0] ?? null;
+    const antes = porFuente.get(quien);
+    if (!porFuente.has(quien) || (fecha && (!antes || fecha < antes))) porFuente.set(quien, fecha ?? antes ?? null);
+  }
+  return [...porFuente].map(([quien, fecha]) => (fecha ? `${quien} (${fechaCorta(fecha, hoy)})` : quien)).join(" · ");
 }
 
 // Nombre corto del tipo para la tarjeta ("Hospital", "Comisaría", "Bomberos").

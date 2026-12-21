@@ -15,8 +15,11 @@
 // lluvia sola deja "atentos". Un aviso amarillo de lluvia o uno de mañana se menciona, no sube. La
 // zona refleja siempre hoy (no sigue el selector de día). Ningún nivel dice hasta dónde llegará el
 // agua: no hay relación entre m³/s y la extensión de la zona.
-import { minusculaInicial, referenciaLluvia, textoRio } from "./lenguaje.js";
-import { MESES } from "./tiempo.js";
+import { minusculaInicial, referenciaLluvia, textoRio, unidadRio } from "./lenguaje.js";
+import { MESES_CORTOS, deCuando, diaCorto, fechaPeru, hhmmPeru, horaPeru, isoPeru, sufijoAnio } from "./tiempo.js";
+import { cifra } from "./formato.js";
+import { VENTANA_CON_DATO_H } from "./salud.js";
+import { ENLACES_SENAMHI } from "../map/enlacesSenamhi.js";
 
 // los colores viven en la paleta del mapa; se reexportan para quien solo importa este módulo
 export { CAUCE_HEX, ZONA_HEX, ZONA_OSCURO } from "../map/palette.js";
@@ -30,73 +33,171 @@ export const TITULO_NIVEL = {
 };
 const COLOR = { 2: "amarillo", 3: "naranja", 4: "rojo" };
 const DE_AVISO = { 2: "atentos", 3: "alerta", 4: "emergencia" };
-const PERU = "America/Lima";
-// enlace oficial de un aviso de lluvia (lluvia24h no trae página propia)
-export const urlAvisoLluvia = (a) =>
-  a.url ?? (a.tipo === "lluvia24h" ? "https://www.senamhi.gob.pe/?p=aviso-24H" : "https://www.senamhi.gob.pe/?p=aviso-meteorologico");
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 2 });
-const mayor = (a, b) => (ORDEN.indexOf(a) >= ORDEN.indexOf(b) ? a : b);
-// cierra una frase con punto, sin duplicarlo ("1:00 p. m." ya lo trae)
-const conPunto = (t) => (t.endsWith(".") ? t : `${t}.`);
-const sinTildes = (s) => (s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
-
-// "3 de octubre, 1:00 p. m." en hora de Perú (con el año si no es el de hoy)
-export function diaHora(fecha) {
-  const d = new Date(fecha);
-  const [a, m, dd] = d.toLocaleDateString("en-CA", { timeZone: PERU }).split("-").map(Number);
-  const h = d.toLocaleTimeString("es-PE", { timeZone: PERU, hour: "numeric", minute: "2-digit", hour12: true });
-  return `${dd} de ${MESES[m - 1]}${a !== new Date().getFullYear() ? ` de ${a}` : ""}, ${h}`;
+// Nivel de zona que pone un aviso hidrológico: el de su color si es de crecida; si SENAMHI no dice
+// si es crecida o descenso ("indeterminado" o sin sentido), atentos; de descenso, ninguno.
+export function nivelDeAvisoHidro(h) {
+  if (!h || h.sentido === "descenso" || !DE_AVISO[h.nivel]) return "sin_senales";
+  return h.sentido === "crecida" ? DE_AVISO[h.nivel] : "atentos";
 }
+const FRASE_INDETERMINADO = (color) => `SENAMHI emitió un aviso hidrológico ${color} para el río; no indica si es crecida o descenso.`;
+const PERU = "America/Lima";
+// enlace oficial de un aviso de lluvia (lluvia24h no trae página propia): las páginas del
+// observatorio de SENAMHI (map/enlacesSenamhi.js; las de www.senamhi.gob.pe/?p=... ya no llevan)
+export const urlAvisoLluvia = (a) => a.url ?? (a.tipo === "lluvia24h" ? ENLACES_SENAMHI.aviso24h : ENLACES_SENAMHI.avisos);
+const num = (v) => cifra(v, 2); // coma decimal (lib/formato.js)
+const mayor = (a, b) => (ORDEN.indexOf(a) >= ORDEN.indexOf(b) ? a : b);
+// cierra una frase con punto, sin duplicarlo (la unidad "m s. n. m." ya lo trae)
+const conPunto = (t) => (t.endsWith(".") ? t : `${t}.`);
+// Nombre comparable de un río o una estación: sin tildes ni mayúsculas, la puntuación como espacio
+// y los espacios juntos ("Bigote." = "Bigote", "Pte. Coata-Unocolla" = "Pte Coata Unocolla"; el
+// espacio duro de "Madre De Dios" cuenta como espacio). La usan también lib/cauces.js y la capa.
+export const claveNombre = (s) =>
+  String(s ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+// Ríos que ANA escribe distinto que el trazo (backend/data/rios/cauces_alias.json tiene el mismo
+// alias para SENAMHI): la estación Biavo es del río "Biavo" y el trazo es el "Biabo".
+const ALIAS_RIO = { biavo: "biabo" };
+// Clave de un nombre de río: claveNombre más los alias.
+export const claveRio = (s) => {
+  const k = claveNombre(s);
+  return ALIAS_RIO[k] ?? k;
+};
+const sinTildes = claveNombre;
+
+// "3 oct" en hora de Perú ("3 oct 2025" si no es del año de `hoy`): el estilo de fecha de toda la web
+// (lib/tiempo.js)
+function diaMesPeru(fecha, hoy = fechaPeru()) {
+  const iso = fechaPeru(new Date(fecha));
+  const [, m, dd] = iso.split("-").map(Number);
+  return `${dd} ${MESES_CORTOS[m - 1]}${sufijoAnio(iso, hoy)}`;
+}
+// "3 oct 13:00" en hora de Perú, siempre con la fecha (el fin de un aviso puede ser hoy o mañana) y
+// el reloj de 24 h, como el resto de la web; con el año si no es el de `hoy`.
+export function diaHora(fecha, hoy = fechaPeru()) {
+  return `${diaMesPeru(fecha, hoy)} ${hhmmPeru(fecha)}`;
+}
+
+// Desde cuándo rige algo que todavía no empezó (un aviso hidrológico que SENAMHI publica antes de su
+// inicio): "desde las 07:00" si es hoy; si no, "desde el dom 20 07:00" (el día de la semana evita
+// confundir el día del mes), en hora de Perú.
+export function desdeDiaHora(fecha, ahora = new Date()) {
+  const hhmm = hhmmPeru(fecha);
+  const iso = fechaPeru(new Date(fecha));
+  if (iso === fechaPeru(ahora)) return `desde ${hhmm.startsWith("01:") ? "la" : "las"} ${hhmm}`;
+  return `desde el ${diaCorto(iso)} ${hhmm}`;
+}
+
+const HORA_MS = 3_600_000;
+// ISO de una lectura de ANA (fecha y hora de Perú); null sin fecha (las filas de prueba: se toman por
+// recientes, como en lib/zonaAhora.js estadoLectura)
+const momentoDe = (c) => (c?.fecha ? isoPeru(c.fecha, c.hora ?? "00:00") : null);
+// Si un aviso hidrológico ya terminó, o si todavía no empieza (SENAMHI publica algunos con su inicio
+// horas o días después: no encienden nada antes)
+const termino = (h, ahora) => Boolean(h?.fin) && new Date(h.fin) <= new Date(ahora);
+const porEmpezar = (h, ahora) => Boolean(h?.inicio) && new Date(h.inicio) > new Date(ahora);
 
 // Fila de caudal_actual de la estación del río (mismo nombre de estación y de río, sin tildes).
 export function caudalDelRio(rio, caudales = []) {
   return (
     caudales.find(
-      (c) => sinTildes(c.estacion) === sinTildes(rio.estacion_ana) && sinTildes(c.rio) === sinTildes(rio.rio_ana)
+      (c) => sinTildes(c.estacion) === sinTildes(rio.estacion_ana) && claveRio(c.rio) === claveRio(rio.rio_ana)
     ) ?? null
   );
 }
 
-// { nivel, t, senales: [{clave, nivel, titulo, texto, url?}], menciones: [{clave, texto, url?}], avisoHidro }
-export function estadoZona({ caudal = null, senal = null, ahora = new Date() } = {}) {
+// { nivel, t, senales: [{clave, nivel, titulo, texto, url?}], menciones: [{clave, texto, url?}], avisoHidro,
+//   proximoHidro, vieja, sinMedicion }
+// `ventanaH`: cuántas horas vale una lectura de ANA (30, lib/salud.js VENTANA_CON_DATO_H; quien sabe que
+// ANA no está enviando datos pasa 6). Una lectura más vieja no dice cómo está el río hoy: `t` queda en
+// null (como sin lectura: lib/vacioAlertas.js faltaMedicionRio dice "Sin medición de ANA") y la zona
+// nunca se lee como "sin señales" por ella (`sinMedicion`, `vieja`); lo que avisaba (alerta, emergencia o
+// cerca del nivel) se sigue diciendo, con la hora de esa medición.
+export function estadoZona({ caudal = null, senal = null, ahora = new Date(), ventanaH = VENTANA_CON_DATO_H } = {}) {
   const senales = [];
   const menciones = [];
-  const t = caudal ? textoRio(caudal) : null;
+  const hoy = fechaPeru(ahora);
+  const iso = momentoDe(caudal);
+  const vieja = Boolean(caudal && caudal.valor != null && iso && new Date(ahora).getTime() - Date.parse(iso) > ventanaH * HORA_MS);
+  const tLectura = caudal ? textoRio(caudal) : null;
+  const t = vieja ? null : tLectura;
 
   // 1. ANA (crecida; un río muy bajo no se desborda)
-  if (t && !t.bajo) {
-    const medida = caudal.valor != null ? `${num(caudal.valor)} ${caudal.unidad}` : null;
-    if (t.estado === "emergencia")
+  if (tLectura && !tLectura.bajo) {
+    const unidad = unidadRio(caudal.unidad);
+    const medida = caudal.valor != null ? `${num(caudal.valor)} ${unidad}` : null;
+    const lleva = vieja ? `Su última medición de ANA (${horaPeru(iso, hoy)}) marcaba ${medida}` : `Lleva ${medida}`;
+    const deCuandoEs = vieja ? { vieja: true, desde: iso } : {};
+    if (tLectura.estado === "emergencia")
       senales.push({ clave: "ana", nivel: "emergencia", titulo: "El río pasó su nivel de emergencia (ANA)",
-        texto: `Lleva ${medida}; su nivel de emergencia es ${num(t.ue)} ${caudal.unidad}.` });
-    else if (t.estado === "alerta")
+        texto: conPunto(`${lleva}; su nivel de emergencia es ${num(tLectura.ue)} ${unidad}`), ...deCuandoEs });
+    else if (tLectura.estado === "alerta")
       senales.push({ clave: "ana", nivel: "alerta", titulo: "El río pasó su nivel de alerta (ANA)",
-        texto: `Lleva ${medida}; su nivel de alerta es ${num(t.ua)} ${caudal.unidad}.` });
-    else if (t.estado === "atento")
+        texto: conPunto(`${lleva}; su nivel de alerta es ${num(tLectura.ua)} ${unidad}`), ...deCuandoEs });
+    else if (tLectura.estado === "atento")
       senales.push({ clave: "ana", nivel: "atentos", titulo: "El río está cerca de su nivel de alerta",
-        texto: `${t.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.` });
+        texto: vieja
+          ? `${conPunto(`${lleva}, cerca de su nivel de alerta`)} “Cerca” es un criterio de SIFEC, no un aviso de ANA.`
+          : `${tLectura.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.`, ...deCuandoEs });
   }
   if (!caudal) menciones.push({ clave: "sin_ana", texto: "ANA no tiene una medición reciente de la estación de este río." });
+  else if (vieja)
+    menciones.push({ clave: "sin_ana", vieja: true, desde: iso, texto: `ANA no tiene una medición reciente de la estación de este río: la última es ${deCuando(iso, hoy)}.` });
 
-  // 2. aviso hidrológico de SENAMHI para la estación del río (solo crecida, vigente)
-  const hidro = (senal?.avisos_hidro ?? [])
-    .filter((h) => h.sentido === "crecida" && DE_AVISO[h.nivel] && !(h.fin && new Date(h.fin) <= ahora))
-    .sort((a, b) => b.nivel - a.nivel)[0] ?? null;
+  // 2. aviso hidrológico de SENAMHI para la estación del río, vigente. Uno de crecida sube la zona a
+  // su color. Uno "indeterminado" (el título "SITUACIÓN ACTUAL DEL NIVEL..." no dice si sube o baja;
+  // también uno sin sentido) queda en atentos y se dice su color y por qué: un aviso naranja o rojo
+  // nunca desaparece sin decir nada. Solo uno de descenso (vaciante) no cuenta. Uno que todavía no
+  // empieza no enciende nada: se dice desde cuándo rige (menciones "hidro_proximo").
+  const hidros = senal?.avisos_hidro ?? [];
+  const vigentes = hidros.filter((h) => h.sentido !== "descenso" && DE_AVISO[h.nivel] && !termino(h, ahora) && !porEmpezar(h, ahora));
+  const hidro = [...vigentes].sort((a, b) => ORDEN.indexOf(nivelDeAvisoHidro(b)) - ORDEN.indexOf(nivelDeAvisoHidro(a)) || b.nivel - a.nivel)[0] ?? null;
   if (hidro) {
-    const valor = hidro.valor != null ? ` La estación registró ${num(hidro.valor)} ${hidro.unidad === "m3/s" ? "m³/s" : hidro.unidad}.` : "";
-    senales.push({ clave: "hidro", nivel: DE_AVISO[hidro.nivel], titulo: `Aviso hidrológico ${COLOR[hidro.nivel]} de SENAMHI para el río`,
-      texto: `${conPunto(`Aviso N.º ${hidro.numero}${hidro.fin ? `, vigente hasta el ${diaHora(hidro.fin)}` : ""}`)}${valor}`, url: hidro.url });
+    const indeterminado = hidro.sentido !== "crecida";
+    const color = COLOR[hidro.nivel];
+    const valor = hidro.valor != null ? ` La estación registró ${num(hidro.valor)} ${unidadRio(hidro.unidad)}.` : "";
+    const vigencia = conPunto(`Aviso N.º ${hidro.numero}${hidro.fin ? `, vigente hasta el ${diaHora(hidro.fin)}` : ""}`);
+    senales.push({ clave: "hidro", nivel: nivelDeAvisoHidro(hidro), titulo: `Aviso hidrológico ${color} de SENAMHI para el río`,
+      texto: indeterminado ? `${FRASE_INDETERMINADO(color)} ${vigencia}${valor}` : `${vigencia}${valor}`, url: hidro.url, color, indeterminado });
     // con SENAMHI caído el aviso sigue hasta su fin (vista aviso_hidrologico_vigente): se avisa que
     // es el último conocido
     if (hidro.visto_en && ahora - new Date(hidro.visto_en) > 3 * 3_600_000)
       menciones.push({ clave: "hidro_viejo", texto: `La web de SENAMHI no responde desde el ${diaHora(hidro.visto_en)}: este es su último aviso conocido para el río.`, url: hidro.url });
   }
+  // uno más alto que el que manda pero sin sentido (p. ej. rojo indeterminado junto a uno naranja de
+  // crecida): no sube la zona, pero se dice
+  const otro = vigentes.find((h) => h !== hidro && h.sentido !== "crecida" && h.nivel > (hidro?.nivel ?? 0));
+  if (otro)
+    menciones.push({ clave: "hidro_indeterminado", texto: `SENAMHI emitió además un aviso hidrológico ${COLOR[otro.nivel]} para el río (N.º ${otro.numero}); no indica si es crecida o descenso.`, url: otro.url });
   // un aviso de crecida que la lista publica sin nivel: no sube la zona (no se sabe cuánto), se menciona
-  const sinNivel = (senal?.avisos_hidro ?? []).find(
-    (h) => h.sentido === "crecida" && h.nivel == null && !(h.fin && new Date(h.fin) <= ahora)
-  );
+  const sinNivel = hidros.find((h) => h.sentido === "crecida" && h.nivel == null && !termino(h, ahora) && !porEmpezar(h, ahora));
   if (sinNivel && !hidro)
     menciones.push({ clave: "hidro_sin_nivel", texto: `SENAMHI publicó un aviso hidrológico para el río (N.º ${sinNivel.numero}) sin indicar su nivel.`, url: sinNivel.url });
+  // el que viene: el más alto de los que todavía no empiezan, si sube sobre el que rige (con el mismo
+  // color ya se dice el vigente); no enciende la zona ni el río hasta su inicio
+  const proximo =
+    hidros
+      .filter((h) => h.sentido !== "descenso" && DE_AVISO[h.nivel] && !termino(h, ahora) && porEmpezar(h, ahora))
+      .sort((a, b) => b.nivel - a.nivel || Date.parse(a.inicio) - Date.parse(b.inicio))
+      .find((h) => h.nivel > (hidro?.nivel ?? 0)) ?? null;
+  if (proximo) {
+    const color = COLOR[proximo.nivel];
+    const cuando = desdeDiaHora(proximo.inicio, ahora);
+    const indeterminado = proximo.sentido !== "crecida";
+    menciones.push({
+      clave: "hidro_proximo",
+      texto: `SENAMHI emitió un aviso hidrológico ${color} para el río que rige ${cuando}${indeterminado ? "; no indica si es crecida o descenso" : ""} (N.º ${proximo.numero}).`,
+      url: proximo.url,
+      color,
+      cuando,
+      desde: proximo.inicio,
+      indeterminado,
+    });
+  }
 
   // 3. avisos de lluvia sobre la cuenca
   const lluvia = senal?.avisos_lluvia ?? [];
@@ -131,30 +232,41 @@ export function estadoZona({ caudal = null, senal = null, ahora = new Date() } =
 
   senales.sort((a, b) => ORDEN.indexOf(b.nivel) - ORDEN.indexOf(a.nivel));
   const nivel = senales.reduce((n, s) => mayor(s.nivel, n), "sin_senales");
-  return { nivel, t, senales, menciones, avisoHidro: hidro };
+  return { nivel, t, senales, menciones, avisoHidro: hidro, proximoHidro: proximo, vieja, sinMedicion: !caudal || caudal.valor == null || vieja };
 }
 
 // Estado que muestran el cauce y el disco de un río vigilado (capa `rio`): el de su estación de
 // ANA o, si es más alto, el del aviso hidrológico de SENAMHI para el río (estado.avisoHidro). El
 // aviso puede llegar antes que la nueva lectura de ANA (que es horaria y a veces llega con horas de
 // atraso): sin esto la zona saldría roja y el río "tranquilo". Un río muy bajo cuenta como normal.
-// -> { estado: normal|atento|alerta|emergencia|sd, porAviso, color: "amarillo"|"naranja"|"rojo"|null }
+// Un aviso que no dice si es crecida o descenso pinta como mucho "atento" (amarillo), con su color
+// real en `color` e `indeterminado` para que el texto lo diga.
+// -> { estado: normal|atento|alerta|emergencia|sd, porAviso, color: "amarillo"|"naranja"|"rojo"|null,
+//      indeterminado: true (solo si el aviso que pinta no dice si es crecida o descenso) }
 const ORDEN_CAUCE = ["sd", "normal", "atento", "alerta", "emergencia"];
-const CAUCE_DE_AVISO = { 2: "atento", 3: "alerta", 4: "emergencia" };
 export function estadoCauce(t, avisoHidro = null) {
   const ana = !t ? "sd" : t.bajo ? "normal" : t.estado;
-  const aviso = avisoHidro ? CAUCE_DE_AVISO[avisoHidro.nivel] : null;
-  if (aviso && ORDEN_CAUCE.indexOf(aviso) > ORDEN_CAUCE.indexOf(ana))
-    return { estado: aviso, porAviso: true, color: COLOR[avisoHidro.nivel] };
+  const zona = nivelDeAvisoHidro(avisoHidro); // sin_senales | atentos | alerta | emergencia
+  const aviso = { atentos: "atento", alerta: "alerta", emergencia: "emergencia" }[zona] ?? null;
+  if (aviso && ORDEN_CAUCE.indexOf(aviso) > ORDEN_CAUCE.indexOf(ana)) {
+    const r = { estado: aviso, porAviso: true, color: COLOR[avisoHidro.nivel] };
+    return avisoHidro.sentido === "crecida" ? r : { ...r, indeterminado: true };
+  }
   return { estado: ana, porAviso: false, color: null };
 }
 
 // De qué estación es un aviso hidrológico de SENAMHI: su título termina en "- ESTACIÓN SAN REGIS"
-// ("SITUACIÓN ACTUAL DEL NIVEL DEL RÍO MARAÑÓN - ESTACIÓN SAN REGIS"). Sin tildes ni mayúsculas,
-// o null si el título no la nombra.
+// ("SITUACIÓN ACTUAL DEL NIVEL DEL RÍO MARAÑÓN - ESTACIÓN SAN REGIS"). Sin tildes ni mayúsculas
+// (para comparar), o null si el título no la nombra.
 export function estacionDeAviso(aviso) {
+  const t = estacionDeAvisoTexto(aviso);
+  return t ? sinTildes(t).replace(/\s+/g, " ") : null;
+}
+// La misma estación como la escribe SENAMHI, con sus tildes y eñes ("PUENTE ÑACARA"): para
+// mostrarla (lib/zonaAhora.js la pasa a "Puente Ñacara"); para comparar, estacionDeAviso.
+export function estacionDeAvisoTexto(aviso) {
   const m = /ESTACI[OÓ]N\s+(.+?)\s*$/i.exec(aviso?.titulo ?? "");
-  return m ? sinTildes(m[1]).replace(/\s+/g, " ") : null;
+  return m ? m[1].replace(/\s+/g, " ").trim() : null;
 }
 
 // Si el aviso hidrológico es de esa estación de ANA (mismo nombre, sin tildes ni mayúsculas). Un
@@ -172,7 +284,7 @@ const diaPeru = (f) => new Date(f).toLocaleDateString("en-CA", { timeZone: PERU 
 function desdeCuando(inicio, ahora) {
   if (diaPeru(inicio) === diaPeru(new Date(ahora).getTime() + 86_400_000)) return "mañana";
   if (diaPeru(inicio) === diaPeru(ahora)) return "hoy";
-  return `el ${diaHora(inicio).split(",")[0]}`;
+  return `el ${diaMesPeru(inicio, diaPeru(ahora))}`;
 }
 
 // Lo que pasa en la cuenca aunque la estación mida tranquilo, en una línea para la tarjeta del río
@@ -182,17 +294,26 @@ function desdeCuando(inicio, ahora) {
 // menciones de estadoZona (misma regla, no otra): aviso de lluvia naranja o rojo en curso, lluvia
 // medida sobre la referencia, el aviso amarillo en curso y el aviso que empieza después
 // (rio_senal.avisos_lluvia trae los que no terminaron, en curso o no). El aviso hidrológico no va
-// aquí: es del río mismo y ya titula el popup. null sin nada en la cuenca.
+// aquí en los popups: es del río mismo y ya los titula. `conHidro` (el medidor de la tarjeta, donde
+// la medición de ANA puede decir "tranquilo" con un aviso hidrológico vigente) lo pone primero.
+// null sin nada en la cuenca.
 // -> { texto: "Cuenca: ...", cuerpo: "..." (sin el "Cuenca: "), corto (para el tooltip), url, sube }
-export function notaCuenca(estado, ahora = new Date()) {
+export function notaCuenca(estado, ahora = new Date(), { conHidro = false } = {}) {
   const { senales = [], menciones = [], t = null } = estado ?? {};
+  const hidro = conHidro ? senales.find((s) => s.clave === "hidro") : null;
   const hoy = senales.find((s) => s.clave === "aviso_lluvia");
   const lluvia = senales.find((s) => s.clave === "lluvia_medida");
   const amarillo = menciones.find((m) => m.clave === "aviso_amarillo");
   const luego = menciones.find((m) => m.clave === "aviso_manana");
-  if (!hoy && !lluvia && !amarillo && !luego) return null;
+  // un aviso hidrológico que todavía no rige: va siempre (el título del popup no lo puede decir)
+  const proximo = menciones.find((m) => m.clave === "hidro_proximo");
+  if (!hidro && !hoy && !lluvia && !amarillo && !luego && !proximo) return null;
   const partes = [];
   const cortas = [];
+  if (hidro) {
+    partes.push(`aviso hidrológico ${hidro.color} de SENAMHI para el río${hidro.indeterminado ? " (no indica si es crecida o descenso)" : ""}`);
+    cortas.push(`aviso hidrológico ${hidro.color} de SENAMHI`);
+  }
   if (hoy) {
     partes.push(`aviso ${hoy.color} de SENAMHI por lluvias vigente hoy (hasta el ${diaHora(hoy.hasta)})`);
     cortas.push(`aviso ${hoy.color} de SENAMHI por lluvias sobre su cuenca`);
@@ -204,9 +325,9 @@ export function notaCuenca(estado, ahora = new Date()) {
     partes.push(lluvia.corto);
     cortas.push(hoy || amarillo ? "lluvia fuerte medida en su cuenca" : "llovió fuerte en su cuenca");
   }
-  // solo lo naranja o rojo de hoy, o la lluvia medida, dicen que puede subir (el amarillo y el de
-  // mañana se mencionan, como en estadoZona)
-  const sube = Boolean(hoy || lluvia);
+  // solo lo naranja o rojo de hoy, la lluvia medida o un aviso hidrológico de crecida dicen que
+  // puede subir (el amarillo y el de mañana se mencionan, como en estadoZona)
+  const sube = Boolean(hoy || lluvia || (hidro && !hidro.indeterminado));
   const que = !t ? "el río" : t.esCaudal ? "el caudal" : "el nivel";
   const yaSubio = t && !t.bajo && (t.estado === "alerta" || t.estado === "emergencia");
   const oraciones = [];
@@ -216,12 +337,17 @@ export function notaCuenca(estado, ahora = new Date()) {
     oraciones.push(hoy && hoy.color === luego.color ? `${cuando.charAt(0).toUpperCase()}${cuando.slice(1)} sigue con aviso ${luego.color}.` : `Desde ${cuando}, aviso ${luego.color}.`);
     if (!partes.length) cortas.push(`aviso ${luego.color} de SENAMHI por lluvias sobre su cuenca desde ${cuando}`);
   }
+  if (proximo) {
+    const cual = `aviso hidrológico ${proximo.color} de SENAMHI para el río${proximo.indeterminado ? " (no indica si es crecida o descenso)" : ""}`;
+    oraciones.push(`${proximo.cuando.charAt(0).toUpperCase()}${proximo.cuando.slice(1)}, ${cual}.`);
+    cortas.push(`aviso hidrológico ${proximo.color} de SENAMHI ${proximo.cuando}`);
+  }
   const cuerpo = minusculaInicial(oraciones.join(" "));
   return {
     texto: `Cuenca: ${cuerpo}`,
     cuerpo,
     corto: `${cortas.join(" y ")}${sube ? `, ${que} puede ${yaSubio ? "seguir subiendo" : "subir"}` : ""}`,
-    url: hoy?.url ?? luego?.url ?? amarillo?.url ?? null,
+    url: hidro?.url ?? hoy?.url ?? luego?.url ?? amarillo?.url ?? proximo?.url ?? null,
     sube,
   };
 }
@@ -232,16 +358,27 @@ const ACCION = {
   emergencia: "Aléjate de la orilla, no cruces el río y sigue las indicaciones de Defensa Civil.",
 };
 
-// Frase corta para la nota de la capa y el panel de estado: "Río Mashcón: ..." + qué hacer.
+// Frase corta para la nota de la capa y el panel de estado: "Río Mashcón: ..." + qué hacer. Sin
+// señales y sin una medición de ANA que valga (ninguna o vieja: estado.sinMedicion) no se dice "sin
+// señales de crecida": se dice que falta la medición. El aviso hidrológico que todavía no rige va al
+// final, con desde cuándo.
 export function fraseCorta(rio, estado) {
   const { nivel, senales, t } = estado;
   const principal = senales[0];
   const n = rio.nombre;
-  if (nivel === "sin_senales") return { texto: `${n}: sin señales de crecida ahora.`, accion: null };
+  if (nivel === "sin_senales") {
+    const prox = (estado.menciones ?? []).find((m) => m.clave === "hidro_proximo");
+    const hoyTxt = estado.sinMedicion ? "sin medición reciente de ANA" : "sin señales de crecida ahora";
+    return { texto: `${n}: ${hoyTxt}${prox ? `; aviso hidrológico ${prox.color} de SENAMHI ${prox.cuando}` : ""}.`, accion: null };
+  }
   if (principal.clave === "ana" || principal.clave === "hidro") {
+    const color = principal.color ?? { emergencia: "rojo", alerta: "naranja", atentos: "amarillo" }[nivel];
+    // de una medición vieja (estadoZona `vieja`) se dice de cuándo es
     const quien = principal.clave === "ana"
-      ? { emergencia: "pasó su nivel de emergencia (ANA)", alerta: "pasó su nivel de alerta (ANA)", atentos: "cerca de su nivel de alerta (ANA)" }[nivel]
-      : `aviso hidrológico ${{ emergencia: "rojo", alerta: "naranja", atentos: "amarillo" }[nivel]} de SENAMHI`;
+      ? principal.vieja && principal.desde
+        ? `${{ emergencia: "pasó su nivel de emergencia", alerta: "pasó su nivel de alerta", atentos: "estaba cerca de su nivel de alerta" }[nivel]} en su última medición de ANA (${horaPeru(principal.desde)})`
+        : { emergencia: "pasó su nivel de emergencia (ANA)", alerta: "pasó su nivel de alerta (ANA)", atentos: "cerca de su nivel de alerta (ANA)" }[nivel]
+      : `aviso hidrológico ${color} de SENAMHI${principal.indeterminado ? " (no indica si es crecida o descenso)" : ""}`;
     return { texto: `${n}: ${quien}.`, accion: ACCION[nivel] };
   }
   // la lluvia: si es un aviso (pronóstico) no se dice que "llueve fuerte"; si se midió, sí
@@ -252,10 +389,21 @@ export function fraseCorta(rio, estado) {
   return { texto: `${n}: ${que}.`, accion: ACCION.atentos };
 }
 
+// Título del nivel de la zona de un río (popup, lista de alertas): el de TITULO_NIVEL, salvo "sin
+// señales" sin una medición de ANA que valga, que no es calma: "Sin medición reciente de ANA".
+export function tituloZona(estado) {
+  if (estado?.nivel === "sin_senales" && estado.sinMedicion) return "Sin medición reciente de ANA";
+  return TITULO_NIVEL[estado?.nivel] ?? TITULO_NIVEL.sin_senales;
+}
+
 // Nota bajo el switch de la capa (todos los ríos vigilados que se cargaron: [{rio, estado}]).
 export function notaZonas(rios) {
   const activos = rios.filter((r) => r.estado.nivel !== "sin_senales")
     .sort((a, b) => ORDEN.indexOf(b.estado.nivel) - ORDEN.indexOf(a.estado.nivel));
+  // sin señales pero sin medición de ANA que valga: no se afirma que estén sin señales
+  const sinMedir = rios.filter((r) => r.estado.nivel === "sin_senales" && r.estado.sinMedicion);
+  if (!activos.length && sinMedir.length)
+    return `${sinMedir.length === 1 ? `${sinMedir[0].rio.nombre} no tiene` : `${sinMedir.length} ríos vigilados no tienen`} medición reciente de ANA: no se puede decir si tiene${sinMedir.length === 1 ? "" : "n"} señales. Toca una zona para ver qué pasó antes.`;
   if (!activos.length) return "Ningún río vigilado tiene señales ahora. Toca una zona para ver qué pasó antes.";
   const { texto } = fraseCorta(activos[0].rio, activos[0].estado);
   return activos.length > 1 ? `${texto} Y ${activos.length - 1} río más con señales.` : texto;

@@ -4,9 +4,10 @@ import L from "leaflet";
 // como imágenes WMS; si el servidor no responde (es intermitente), la capa avisa.
 export const GEOSERVER = "https://idesep.senamhi.gob.pe/geoserver";
 
-// Leyenda literal que piden los términos de uso de SENAMHI en todo soporte
-// (https://www.senamhi.gob.pe/?p=terminos-condiciones). El panel de capas la muestra entera;
-// en la barra del mapa va la versión corta.
+// Leyenda literal que piden los términos de uso de SENAMHI en todo soporte (estaban en la página
+// "terminos-condiciones" del sitio anterior; el observatorio, desde diciembre de 2026, no tiene una
+// página equivalente conocida). El panel de capas la muestra entera; en la barra del mapa va la
+// versión corta. Los enlaces a las páginas de SENAMHI: map/enlacesSenamhi.js.
 export const ATRIBUCION_SENAMHI =
   "Información recopilada y trabajada por el Servicio Nacional de Meteorología e Hidrología del Perú. " +
   "El uso que se le da a esta información es de mi (nuestra) entera responsabilidad.";

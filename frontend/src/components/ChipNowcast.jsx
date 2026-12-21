@@ -3,8 +3,9 @@ import InsigniaCapa from "@/components/InsigniaCapa";
 
 const OTRO_DIA = "El nowcasting es solo para las próximas 2 horas: elige Hoy.";
 
-// Chip del nowcasting (con la capa encendida): qué muestra y de cuándo es, con un punto azul
-// que late si el dato está fresco y gris si está viejo o falló. Al tocarlo abre el panel de capas.
+// Chip del nowcasting (con la capa encendida): qué muestra y de cuándo es, con un punto azul (el de
+// la lluvia fuerte de la capa) si el dato está fresco y gris si está viejo o falló; el punto no late:
+// el chip no es una alerta. Al tocarlo abre el panel de capas.
 // `nota` es la que devuelve layers/nowcast.js ({texto, corto, estado}); un texto suelto es de
 // MapView ("Cargando…" o "No se pudo cargar…").
 export default function ChipNowcast({ nota, dia = "ahora", onAbrir, className }) {
@@ -31,16 +32,11 @@ export default function ChipNowcast({ nota, dia = "ahora", onAbrir, className })
       onClick={onAbrir}
       title={obj && !otroDia ? obj.texto : texto}
       className={cn(
-        "flex max-w-full items-center gap-2 rounded-full border border-border bg-card/90 py-1.5 pl-3 pr-2 text-xs font-medium shadow-lg backdrop-blur hover:bg-accent",
+        "flex max-w-full items-center gap-2 rounded-full border border-border bg-card py-1.5 pl-3 pr-2 text-xs font-medium shadow-flota transition-colors duration-rapida hover:bg-accent",
         className
       )}
     >
-      <span
-        className={cn(
-          "h-2 w-2 shrink-0 rounded-full",
-          fresco ? "animate-pulse bg-[#3B3BEB] motion-reduce:animate-none" : "bg-slate-400"
-        )}
-      />
+      <span aria-hidden="true" className={cn("h-2 w-2 shrink-0 rounded-full", fresco ? "bg-[#3B3BEB]" : "bg-[#A3A3A3]")} />
       <span className={cn("min-w-0 truncate", !fresco && "text-muted-foreground")}>{texto}</span>
       <InsigniaCapa tipo="Experimental" className="ml-0 shrink-0" />
     </button>

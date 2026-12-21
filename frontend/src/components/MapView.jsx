@@ -12,6 +12,10 @@ import { bandaDeZoom, crearAcomodo, escalaDeZoom } from "@/map/acomodo";
 // (o un objeto {texto, ...}), es su nota (p. ej. "dato de las 10:30") y se avisa con onNota.
 // Las insignias de los avisos y los discos del pronóstico los acomoda map/acomodo.js: cada capa
 // recibe `acomodo` (su registro) en render, y localidadUsuario marca tu localidad.
+// El estado de carga de cada capa se avisa con onEstado(id, estado) (map/estadoCapas.js: cargando,
+// listo, error o atrasada) para que la página marque el botón de capas y avise sobre el mapa;
+// `recarga` ({ id, vez }) vuelve a pedir una capa encendida (el "Reintentar" de ese aviso) y
+// `ocupado` pone aria-busy en el mapa mientras alguna capa encendida carga por primera vez.
 const REINTENTOS_MS = [5_000, 15_000, 60_000];
 
 // Un refresco que trae exactamente los mismos datos no vuelve a dibujar la capa: rehacer los 130
@@ -73,12 +77,14 @@ const PANES = [
   ["rioCauce", 412],
 ];
 
-export default function MapView({ layers, visible, opciones = {}, focus, userPos, onNota, localidadUsuario }) {
+export default function MapView({ layers, visible, opciones = {}, focus, userPos, onNota, onEstado, recarga, ocupado = false, localidadUsuario }) {
   const elRef = useRef(null);
   const ctxRef = useRef(null);
   const userMkRef = useRef(null);
   const onNotaRef = useRef(onNota);
   onNotaRef.current = onNota;
+  const onEstadoRef = useRef(onEstado);
+  onEstadoRef.current = onEstado;
 
   // init (una vez)
   useEffect(() => {
@@ -108,6 +114,12 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
         .forEach((d) => d.addEventListener("toggle", () => popup.update()));
     });
     map.on("popupclose", () => delete document.documentElement.dataset.popup);
+    // Leaflet solo sigue el tamaño de la ventana: si el contenedor cambia de alto sin que cambie la
+    // ventana (la franja de "Sin conexión" que aparece arriba, la columna de una página desde lg),
+    // las teselas de abajo quedaban sin pedir. Sin ResizeObserver (navegadores viejos), como antes.
+    const observador =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => map.invalidateSize({ pan: false }));
+    observador?.observe(elRef.current);
     const ctx = {
       map,
       groups: Object.fromEntries(layers.map((l) => [l.id, L.layerGroup()])),
@@ -119,12 +131,20 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
       turno: {},
       timers: {},
       opciones: {},
+      estado: {},
       vivo: true,
       nota: (id, texto) => onNotaRef.current?.(id, texto),
+      // cargando | listo | error | atrasada (map/estadoCapas.js); solo se avisa si cambia
+      marcar: (id, estado) => {
+        if (!ctx.vivo || ctx.estado[id] === estado) return;
+        ctx.estado[id] = estado;
+        onEstadoRef.current?.(id, estado);
+      },
     };
     ctxRef.current = ctx;
     return () => {
       ctx.vivo = false;
+      observador?.disconnect();
       Object.values(ctx.timers).forEach(clearInterval);
       ctx.acomodo.destruir();
       delete document.documentElement.dataset.popup;
@@ -163,6 +183,15 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
     }
   }, [visible, opciones]);
 
+  // "Reintentar" desde el aviso de una capa que no cargó: se vuelve a pedir si sigue encendida
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    const layer = recarga?.id ? layers.find((l) => l.id === recarga.id) : null;
+    if (!ctx || !layer || !ctx.map.hasLayer(ctx.groups[layer.id])) return;
+    ctx.cargadas.add(layer.id);
+    cargar(ctx, layer);
+  }, [recarga]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // recentra el mapa cuando cambia la ciudad / ubicación; con `bounds` (p. ej. "Ver en el mapa" de
   // un río) encuadra esa caja en lo que queda libre del mapa, sin pasar de `zoom`
   useEffect(() => {
@@ -195,7 +224,7 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
     }
   }, [userPos]);
 
-  return <div ref={elRef} className="absolute inset-0" />;
+  return <div ref={elRef} className="absolute inset-0" aria-busy={ocupado || undefined} />;
 }
 
 function cargar(ctx, layer, intento = 0) {
@@ -213,18 +242,25 @@ function cargar(ctx, layer, intento = 0) {
     ctx.nota(layer.id, "Cargando…");
   }
   ctx.opcionCargada[layer.id] = opcion;
+  // primera carga (o con otra opción): todavía no hay nada dibujado de esta capa
+  const dibujada = layer.id in ctx.huella;
+  if (!dibujada) ctx.marcar(layer.id, "cargando");
   layer
     .load(opcion)
     .then((datos) => {
       if (!ctx.vivo || ctx.turno[layer.id] !== turno) return; // desmontado, o llegó una carga más nueva
       const huella = huellaDe(datos, opcion);
-      if (huella != null && huella === ctx.huella[layer.id] && group.getLayers().length) return; // lo mismo que ya está dibujado
-      ctx.huella[layer.id] = huella;
+      if (huella != null && huella === ctx.huella[layer.id] && group.getLayers().length) {
+        ctx.marcar(layer.id, "listo"); // lo mismo que ya está dibujado
+        return;
+      }
       acomodo.limpiar();
       group.clearLayers();
       const avisar = (texto) => ctx.vivo && ctx.turno[layer.id] === turno && ctx.nota(layer.id, texto);
       const nota = layer.render(group, datos, { opcion, map: ctx.map, avisar, acomodo });
+      ctx.huella[layer.id] = huella; // después de dibujar: si render falla, la capa sigue sin dibujar
       ctx.nota(layer.id, typeof nota === "string" || (nota && typeof nota === "object") ? nota : null);
+      ctx.marcar(layer.id, "listo");
     })
     .catch((err) => {
       console.error(`capa ${layer.id}`, err);
@@ -232,7 +268,15 @@ function cargar(ctx, layer, intento = 0) {
       const espera = REINTENTOS_MS[intento];
       if (espera == null) {
         ctx.cargadas.delete(layer.id); // agotados los reintentos: se vuelve a probar al encenderla
-        ctx.nota(layer.id, "No se pudo cargar: se reintentará al volver a encenderla.");
+        const atrasada = layer.id in ctx.huella; // queda a la vista lo de la carga anterior
+        // el panel de capas y el aviso sobre el mapa ofrecen "Reintentar" (Mapa.jsx: recarga)
+        ctx.nota(
+          layer.id,
+          atrasada
+            ? "No se pudo actualizar esta capa: lo que ves es de la carga anterior."
+            : "No se pudo cargar esta capa. Reintenta, o apágala y vuelve a encenderla más tarde."
+        );
+        ctx.marcar(layer.id, atrasada ? "atrasada" : "error");
         return;
       }
       setTimeout(() => {

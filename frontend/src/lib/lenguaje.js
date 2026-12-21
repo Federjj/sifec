@@ -11,6 +11,7 @@
 //   Referencia  la que SENAMHI usa para cada estación (1 h y 6 h); no es un aviso oficial
 //   "Atento" (80 % del umbral o menos de 0.5 m) y lo de meses secos son criterios de SIFEC.
 import { MESES, diaLegible, diasDesde, fechaPeru } from "./tiempo.js";
+import { cifra } from "./formato.js";
 
 const TRIMESTRES = {
   DJF: "dic–feb", JFM: "ene–mar", FMA: "feb–abr", MAM: "mar–may", AMJ: "abr–jun", MJJ: "may–jul",
@@ -19,7 +20,8 @@ const TRIMESTRES = {
 
 export const TENDENCIA = { Ascendente: "subiendo", Descendente: "bajando", Estable: "estable" };
 
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 2 });
+// hasta 2 decimales, con la coma de lib/formato.js (un solo formato de números en toda la web)
+const num = (v) => cifra(v, 2);
 const signo = (v) => (v >= 0 ? "+" : "") + num(v);
 
 // "Tranquilo. Lleva..." -> "tranquilo. Lleva..." para seguir a "Estación Mashcón (ANA): ". Una sigla
@@ -142,12 +144,37 @@ const ETIQUETA = {
 // "Cerca del nivel de alerta" no es de ANA: es un criterio de SIFEC y se dice.
 const NOTA_ATENTO = "“Cerca” es un criterio de SIFEC (80 % del caudal de alerta, o menos de 50 cm del nivel), no un aviso de ANA.";
 
+// Unidad de una lectura de ANA como se escribe: las cotas llegan como "m.s.n.m" o "m.s.n.m." y se
+// escriben "m s. n. m."; "m³/s" (o "m3/s") y "m" quedan igual.
+export function unidadRio(u) {
+  if (u == null) return u;
+  const t = String(u).trim();
+  if (/^m\.?\s*s\.?\s*n\.?\s*m\.?$/i.test(t)) return "m s. n. m.";
+  if (/^m3\/s$/i.test(t)) return "m³/s";
+  return t;
+}
+
+// Nombre del río de una fila de ANA sin la palabra "Río" delante (caudal_actual.rio trae a veces
+// "Río Santiago": sin esto el título decía "Río Río Santiago").
+// El punto final que ANA escribe a veces ("Bigote.") tampoco va.
+export const nombreRioAna = (rio) =>
+  String(rio ?? "")
+    .replace(/^R[ií]o\s+/i, "")
+    .trim()
+    .replace(/\s*\.+$/, "");
+
+// Cierra una frase con un punto, sin duplicarlo: la unidad "m s. n. m." ya termina en punto.
+const conPunto = (t) => (t.endsWith(".") ? t : `${t}.`);
+
 // Todo lo que el mapa dice de una estación de río. `estado` decide el color.
 export function textoRio(c) {
-  const esCaudal = c.unidad === "m³/s";
-  const que = c.rio === "Titicaca" ? "Lago" : "Río";
-  const titulo = c.rio ? `${que} ${c.rio} (${c.estacion})` : c.estacion;
-  const medida = c.valor == null ? null : `${num(c.valor)} ${c.unidad}`;
+  const unidad = unidadRio(c.unidad);
+  c = { ...c, unidad }; // los textos de abajo dicen la unidad ya escrita como se lee
+  const esCaudal = unidad === "m³/s";
+  const rio = nombreRioAna(c.rio);
+  const que = rio === "Titicaca" ? "Lago" : "Río";
+  const titulo = rio ? `${que} ${rio} (${c.estacion})` : c.estacion;
+  const medida = c.valor == null ? null : `${num(c.valor)} ${unidad}`;
   const tendencia = TENDENCIA[c.tendencia];
   const va = tendencia ? ` Está ${tendencia}.` : "";
   const ua = c.umbral_alerta;
@@ -158,7 +185,7 @@ export function textoRio(c) {
     return { ...base, estado: "sd", etiqueta: "Sin medición", frase: "ANA no tiene una medición reciente de esta estación." };
   }
   if (ua == null) {
-    return { ...base, estado: "sd", etiqueta: ETIQUETA.sd, frase: `ANA no publica un nivel de alerta para esta estación. Medida: ${medida}.${va}` };
+    return { ...base, estado: "sd", etiqueta: ETIQUETA.sd, frase: `ANA no publica un nivel de alerta para esta estación. ${conPunto(`Medida: ${medida}`)}${va}` };
   }
 
   // Umbrales de nivel bajo (vaciante): el peligro es que el río baje.
@@ -185,10 +212,10 @@ export function textoRio(c) {
 
   // Umbrales de crecida
   if (ue != null && c.valor >= ue) {
-    return { ...base, estado: "emergencia", etiqueta: ETIQUETA.emergencia, frase: `Pasó su nivel de emergencia (${num(ue)} ${c.unidad}). Lleva ${medida}.${va}`, accion: "Aléjate de la orilla, no cruces el río y sigue las indicaciones de Defensa Civil." };
+    return { ...base, estado: "emergencia", etiqueta: ETIQUETA.emergencia, frase: `Pasó su nivel de emergencia (${num(ue)} ${c.unidad}). ${conPunto(`Lleva ${medida}`)}${va}`, accion: "Aléjate de la orilla, no cruces el río y sigue las indicaciones de Defensa Civil." };
   }
   if (c.valor >= ua) {
-    return { ...base, estado: "alerta", etiqueta: ETIQUETA.alerta, frase: `Pasó su nivel de alerta (${num(ua)} ${c.unidad}). Lleva ${medida}.${va}`, accion: "Aléjate de la orilla y no cruces el río." };
+    return { ...base, estado: "alerta", etiqueta: ETIQUETA.alerta, frase: `Pasó su nivel de alerta (${num(ua)} ${c.unidad}). ${conPunto(`Lleva ${medida}`)}${va}`, accion: "Aléjate de la orilla y no cruces el río." };
   }
   if (esCaudal) {
     const pct = (c.valor / ua) * 100;
@@ -199,7 +226,7 @@ export function textoRio(c) {
   // niveles (m, m s. n. m.): el porcentaje engaña, se dice cuánto falta. En un lago (el
   // Titicaca varía ~1 m en toda la temporada) medio metro no es "cerca": no se usa "atento".
   const faltan = ua - c.valor;
-  const atento = faltan <= 0.5 && c.rio !== "Titicaca";
+  const atento = faltan <= 0.5 && rio !== "Titicaca";
   return { ...base, estado: atento ? "atento" : "normal", etiqueta: atento ? ETIQUETA.atento : ETIQUETA.normal, frase: `${atento ? "Cerca del nivel de alerta" : "Tranquilo"}. El agua está a ${medida}; le faltan ${distancia(faltan)} para el nivel de alerta (${num(ua)} ${c.unidad}).${va}`, accion: atento ? NOTA_ATENTO : null };
 }
 
@@ -224,6 +251,59 @@ export function etiquetaEstacion(c, t = textoRio(c)) {
 
 export function lecturaRio(c) {
   return c.fecha ? `${diaLegible(c.fecha)} ${c.hora ?? ""} (ANA)`.replace("  ", " ") : null;
+}
+
+// Etiqueta y frase de textoRio en una línea ("En alerta. Pasó su nivel de alerta..."), sin repetir
+// la etiqueta cuando la frase ya empieza con ella: la de un río tranquilo o muy bajo lo hace, y el
+// histórico decía "Tranquilo. Tranquilo. Lleva 2,83 m³/s...".
+export function estadoConFrase(t) {
+  if (!t) return "";
+  const llano = (s) => (s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return llano(t.frase).startsWith(llano(t.etiqueta)) ? t.frase : `${t.etiqueta}. ${t.frase}`;
+}
+
+// Oraciones de un texto: corta tras ". " (o "! ", "? ") cuando sigue algo que no es minúscula (sin
+// lookbehind en la expresión: Safari lo entiende recién desde 16.4).
+const oraciones = (t) =>
+  (t ?? "")
+    .trim()
+    .replace(/([.!?])\s+(?=[^a-záéíóúñü\s])/gu, "$1\n")
+    .split("\n")
+    .filter(Boolean);
+// misma oración aunque cambien los espacios, las mayúsculas, el "En " del principio ("En Cajamarca:
+// 3 avisos..." de la web y "Cajamarca: 3 avisos..." del servidor) o la fuente nombrada al final ("... y
+// 1 río en alerta." de la web y "... y 1 río en alerta según ANA." del servidor). Solo para comparar:
+// la oración que queda se muestra tal cual.
+const FUENTE_AL_FINAL = /,?\s+(?:según (?:ana|senamhi)(?: y (?:ana|senamhi))?|\((?:ana|senamhi)\))$/;
+const claveOracion = (o) =>
+  o
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/^en /, "")
+    .trim()
+    .replace(/[.!?]+$/, "")
+    .replace(FUENTE_AL_FINAL, "")
+    .trim();
+
+// El resumen del servidor (titular_zona: titular y detalle) sin repetir lo ya dicho. El detalle del
+// worker repite el titular entero y le suma la lluvia de la última hora y las fuentes: juntos se leía
+// todo dos veces. Si el detalle trae todas las oraciones del titular, va solo él; si no, el titular y
+// lo que el detalle agrega. `yaDicho`: textos que ya están a la vista (la frase de la zona de la
+// web), cuyas oraciones también se omiten. "" si no queda nada nuevo.
+export function resumenSinRepetir(titular, detalle, yaDicho = []) {
+  const ot = oraciones(titular);
+  const od = oraciones(detalle);
+  const enDetalle = new Set(od.map(claveOracion));
+  const base = od.length && ot.every((o) => enDetalle.has(claveOracion(o))) ? od : [...ot, ...od];
+  const vistas = new Set(yaDicho.flatMap((t) => oraciones(t)).map(claveOracion));
+  const salida = [];
+  for (const o of base) {
+    const k = claveOracion(o);
+    if (vistas.has(k)) continue;
+    vistas.add(k);
+    salida.push(o);
+  }
+  return salida.join(" ");
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +366,8 @@ export function resumenLluvia(filas, depto) {
       ? `No llovió en las últimas 24 h en la estación de SENAMHI de ${depto}.`
       : `No llovió en las últimas 24 h en las ${n} estaciones de SENAMHI de ${depto}.`;
   } else {
-    const top = conLluvia.slice(0, 3).map((e) => `${nombreEstacion(e.nombre)} ${num(Math.round(e.total * 10) / 10)} mm`).join(", ");
+    // la cifra y "mm" no se separan al cortar la línea (espacio duro)
+    const top = conLluvia.slice(0, 3).map((e) => `${nombreEstacion(e.nombre)} ${num(Math.round(e.total * 10) / 10)}\u00A0mm`).join(", ");
     frase = `En las últimas 24 h llovió en ${conLluvia.length} de ${cuantas(n)} (lo más intenso: lluvia ${peor}). Más lluvia: ${top}.`;
   }
   // "ahora" = la última lectura de cada estación, si es de las últimas 2 h
@@ -389,6 +470,9 @@ export const FRASES_RIO_PAIS = {
   dentroZona: "Dentro de la zona que podría inundarse (estimación SIFEC con el relieve)",
   fueraZona: "Fuera de la zona que podría inundarse (estimación SIFEC con el relieve)",
   sinZonas: "Este río no tiene mapa de zonas; la franja junto al cauce es solo referencial",
+  // el río tiene zonas estimadas, pero de otro tramo (a más de 2 km más que el río): no se afirma
+  // "fuera de la zona"
+  otroTramo: "El mapa de zonas de este río es de otro tramo; aquí la franja junto al cauce es solo referencial",
   // solo cuando el departamento no tiene ningún río con trazo ni vigilado
   sinRiosDepto: "Aquí SIFEC no vigila ríos con mapa de zonas todavía",
   lejosTrazo: "El río con trazo más cercano está a",

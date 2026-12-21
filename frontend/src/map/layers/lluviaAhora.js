@@ -3,6 +3,7 @@ import { CloudRainWind } from "lucide-react";
 import { getLluviaAhora } from "@/lib/queries";
 import { intensidad, nombreEstacion, referenciaLluvia } from "@/lib/lenguaje";
 import { horaPeru } from "@/lib/tiempo";
+import { cifra } from "@/lib/formato";
 import { popupHtml } from "../markers";
 import { NIVEL_HEX } from "../palette";
 import { FUENTE_SENAMHI } from "../senamhi";
@@ -20,7 +21,7 @@ const COLORES = {
   torrencial: "#DB0404",
 };
 const RADIO = { "sin lluvia": 3, ligera: 6, moderada: 8, fuerte: 10, "muy fuerte": 12, torrencial: 13 };
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 1 });
+const num = (v) => cifra(v, 1); // coma decimal, como en toda la web (lib/formato.js)
 const NO_OFICIAL = "Es lo que midió la estación, no un aviso oficial. Fuente: SENAMHI.";
 
 // Los ~210 círculos van en un solo canvas (un elemento) en vez de 210 <path> SVG que el navegador

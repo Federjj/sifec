@@ -4,6 +4,7 @@
 // hecha del backend (backend/ingesta/lectura_pronostico.py). Módulo puro (node --test).
 import { DIAS, diaCorto, diaMesCorto, diaSemana, fechaPeru } from "./tiempo.js";
 import { haversineKm } from "./geo.js";
+import { ENLACES_SENAMHI } from "../map/enlacesSenamhi.js";
 
 const DIA_MS = 86_400_000;
 const mayuscula = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : "");
@@ -40,7 +41,7 @@ export function emitidoTexto(emision, hoy = fechaPeru()) {
   if (!emision) return "";
   if (emision === hoy) return "Emitido hoy";
   if (emision === sumarDias(hoy, -1)) return "Emitido anoche";
-  return `Emitido el ${diaMesCorto(emision)}`;
+  return `Emitido el ${diaMesCorto(emision, hoy)}`;
 }
 
 // Más de 3 días sin un pronóstico nuevo (SENAMHI no lo actualiza los fines de semana ni feriados).
@@ -94,10 +95,14 @@ export function aspecto(f) {
   return a("sol_nube", "seco", false, f.cielo === "parcial" ? "Algo nublado" : "Sin lluvia");
 }
 
-export const urlLocalidad = (codigo) => {
-  const [dp, localidad] = String(codigo).split("-");
-  return `https://www.senamhi.gob.pe/?p=pronostico-detalle&dp=${dp}&localidad=${localidad}`;
-};
+// Enlace "Ver el pronóstico en SENAMHI". Desde el 17-12-2026 el pronóstico por localidad ya no tiene
+// página propia: las de www.senamhi.gob.pe/?p=pronostico-detalle redirigen a la portada del
+// observatorio. Se enlaza su página de pronósticos (map/enlacesSenamhi.js), también en lugar de la
+// URL vieja que todavía arma la vista pronostico_vigente (cambio pendiente en la BD).
+const SITIO_VIEJO = /^https?:\/\/(www\.)?senamhi\.gob\.pe\/\?p=/i;
+export const enlacePronostico = (url) => (url && !SITIO_VIEJO.test(url) ? url : ENLACES_SENAMHI.pronostico);
+// (el código de la localidad ya no arma un enlace propio; se conserva el parámetro por compatibilidad)
+export const urlLocalidad = () => ENLACES_SENAMHI.pronostico;
 
 const datosLocalidad = (f) => ({
   codigo: f.codigo,
@@ -105,13 +110,16 @@ const datosLocalidad = (f) => ({
   departamento: f.departamento,
   lat: f.lat,
   lon: f.lon,
-  url: f.url ?? urlLocalidad(f.codigo),
+  url: enlacePronostico(f.url),
 });
 
 // Localidad con pronóstico más cercana a un punto: hasta 10 km "ok", hasta 30 km "cercana",
-// más lejos "lejos". null si no hay ninguna con coordenadas.
+// más lejos "lejos". null si no hay ninguna con coordenadas. `otraLocalidad`: a más de 3 km ya no es
+// "tu" localidad sino la vecina (41 localidades de SENAMHI no tienen coordenadas: con GPS en San Juan
+// de Lurigancho la más cercana es Lima Oeste / Callao, a 8,7 km), y la franja debe nombrarla.
 export const KM_OK = 10;
 export const KM_CERCANA = 30;
+export const KM_PROPIA = 3;
 export function localidadCercana(filas, lat, lon) {
   let mejor = null;
   for (const f of filas ?? []) {
@@ -120,7 +128,11 @@ export function localidadCercana(filas, lat, lon) {
     if (!mejor || km < mejor.km) mejor = { ...datosLocalidad(f), km };
   }
   if (!mejor) return null;
-  return { ...mejor, estado: mejor.km <= KM_OK ? "ok" : mejor.km <= KM_CERCANA ? "cercana" : "lejos" };
+  return {
+    ...mejor,
+    estado: mejor.km <= KM_OK ? "ok" : mejor.km <= KM_CERCANA ? "cercana" : "lejos",
+    otraLocalidad: mejor.km > KM_PROPIA,
+  };
 }
 
 // Centro del mapa al elegir una ciudad: sobre la línea de la ciudad al punto de su localidad del
@@ -149,20 +161,42 @@ export function franja(filas, codigo, hoy = fechaPeru()) {
 
 const emisionMax = (filas) => filas.reduce((m, f) => (f.emision && (!m || f.emision > m) ? f.emision : m), null);
 
+// Nota de atraso de la franja y de la capa, sin culpar a SENAMHI de lo que falla en SIFEC:
+//   - el lector de SIFEC falló (latido 'pronostico') y lo que hay es de antes de anoche: "SIFEC no
+//     pudo leer el pronóstico nuevo de SENAMHI; este es del mar 16 dic."
+//   - el lector anda bien y SENAMHI no publica uno nuevo hace más de 3 días: el texto de siempre
+//     (fines de semana y feriados).
+// null si no hay nada que decir (con un pronóstico de anoche o de hoy, aunque el lector falle).
+export function notaAtraso(emision, { lectorFalla = false, hoy = fechaPeru() } = {}) {
+  if (lectorFalla) {
+    if (!emision) return "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.";
+    if (emision < sumarDias(hoy, -1)) return `SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del ${diaMesCorto(emision, hoy)}.`;
+    return null;
+  }
+  if (atrasado(emision, hoy)) {
+    return `SENAMHI no publica un pronóstico más nuevo desde el ${diaMesCorto(emision, hoy)} (no lo actualiza los fines de semana ni feriados).`;
+  }
+  return null;
+}
+
 // Estado de la franja de tu localidad (hooks/usePronosticoLocal):
 //   filas undefined = cargando · null = la vista aún no existe · error = falló la carga.
 // Sin GPS se usa la localidad de la ciudad elegida; con GPS, la más cercana (ok / cercana / lejos).
-export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = fechaPeru() }) {
-  const vacio = { localidad: null, dias: [], emision: null, atrasado: false };
+// Además de {estado, localidad, dias, emision, atrasado}, devuelve otraLocalidad (con GPS, la
+// localidad del pronóstico no es la tuya: nombrarla) y notaAtraso (texto o null; `lectorFalla` =
+// el lector de SIFEC falló en su última vuelta, lib/salud.js lectorFalla(salud, "pronostico")).
+export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = fechaPeru(), lectorFalla = false }) {
+  const vacio = { localidad: null, dias: [], emision: null, atrasado: false, otraLocalidad: false, notaAtraso: null };
   if (error) return { estado: "error", ...vacio };
   if (filas === undefined) return { estado: "cargando", ...vacio };
   if (filas === null) return { estado: "sin_servicio", ...vacio };
   let localidad;
   let estado = "ok";
+  let otraLocalidad = false;
   if (porGps && userPos) {
     const c = localidadCercana(filas, userPos[0], userPos[1]);
-    if (!c) return { estado: "sin_datos", ...vacio, localidad: { nombre: ciudad?.name ?? "tu zona" } };
-    ({ estado, ...localidad } = c);
+    if (!c) return { estado: "sin_datos", ...vacio, localidad: { nombre: ciudad?.name ?? "tu zona" }, notaAtraso: notaAtraso(null, { lectorFalla, hoy }) };
+    ({ estado, otraLocalidad, ...localidad } = c);
   } else {
     const codigo = ciudad?.localidad;
     const f = filas.find((x) => x.codigo === codigo);
@@ -174,14 +208,28 @@ export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = f
   const propias = filas.filter((f) => f.codigo === localidad.codigo);
   if (estado !== "lejos" && !dias.some((d) => d.fila)) estado = "sin_datos";
   const emision = emisionMax(propias);
-  return { estado, localidad, dias, emision, atrasado: atrasado(emision, hoy) };
+  return {
+    estado,
+    localidad,
+    dias,
+    emision,
+    atrasado: atrasado(emision, hoy),
+    otraLocalidad,
+    // sin pronóstico propio (la vista descarta los de más de 5 días) la nota dice igual si el lector falló
+    notaAtraso: notaAtraso(estado === "sin_datos" ? null : emision, { lectorFalla, hoy }),
+  };
 }
 
 // Nota de la capa: "Hoy, mié 23: lluvia en 57 localidades, puede llover en 42, tormenta en 4,
-// sin lluvia en 174." (las categorías en cero no se nombran).
-export function notaPronostico(filas, fecha, hoy = fechaPeru()) {
+// sin lluvia en 174." (las categorías en cero no se nombran). `lectorFalla`: el lector de SIFEC
+// falló (latido 'pronostico'): la nota no culpa a SENAMHI.
+export function notaPronostico(filas, fecha, hoy = fechaPeru(), { lectorFalla = false } = {}) {
   const deDia = (filas ?? []).filter((f) => f.fecha === fecha);
-  if (!deDia.length) return "SENAMHI no tiene pronóstico por localidad para ese día.";
+  if (!deDia.length) {
+    return lectorFalla
+      ? "SIFEC no pudo leer el pronóstico nuevo de SENAMHI: no hay pronóstico por localidad para ese día."
+      : "SENAMHI no tiene pronóstico por localidad para ese día.";
+  }
   const n = { lluvia: 0, posible: 0, tormenta: 0, nieve: 0, seco: 0 };
   for (const f of deDia) n[aspecto(f).tono]++;
   const partes = [
@@ -195,7 +243,11 @@ export function notaPronostico(filas, fecha, hoy = fechaPeru()) {
     .map(([k, t], i) => `${t} ${n[k]}${i === 0 ? (n[k] === 1 ? " localidad" : " localidades") : ""}`);
   let texto = `${diaConFecha(fecha, hoy, true)}: ${partes.join(", ")}.`;
   const emision = emisionMax(deDia);
-  if (atrasado(emision, hoy))
-    texto += ` Emitido el ${diaMesCorto(emision)}: SENAMHI no lo actualiza los fines de semana ni feriados.`;
+  if (lectorFalla) {
+    const nota = notaAtraso(emision, { lectorFalla, hoy });
+    if (nota) texto += ` ${nota}`;
+  } else if (atrasado(emision, hoy)) {
+    texto += ` Emitido el ${diaMesCorto(emision, hoy)}: SENAMHI no lo actualiza los fines de semana ni feriados.`;
+  }
   return texto;
 }

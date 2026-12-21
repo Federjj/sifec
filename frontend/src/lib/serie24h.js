@@ -5,6 +5,7 @@
 // lat, lon, pp_1h, pp_6h, umbral_1h, umbral_6h, ts) y las de lectura_lluvia de las últimas 24 h
 // (getLluvia24h(depto): cod, medido_en, precip_mm, estacion.nombre). Una hora sin fila es un hueco
 // (null), nunca un cero: "no hay dato" no es "no llovió".
+import { km as metrosATexto } from "./formato.js";
 import { haversineKm } from "./geo.js";
 import { intensidad, nombreEstacion, referenciaLluvia } from "./lenguaje.js";
 
@@ -18,18 +19,22 @@ export function estacionesCercanas(estaciones = [], lat, lon, { n = 3, maxKm = C
   if (lat == null || lon == null) return [];
   const lista = (estaciones ?? [])
     .filter((e) => e.lat != null && e.lon != null && referenciaLluvia(e).evaluable)
-    .map((e) => ({ ...e, km: haversineKm(lat, lon, e.lat, e.lon), pasa: referenciaLluvia(e).pasa, corto: nombreEstacion(e.nombre ?? "") }))
+    .map((e) => {
+      // pasa1 / pasa6: cuál de las dos referencias pasó (BarrasLluvia pinta la barra de la hora en
+      // ámbar solo con la de 1 h: con la de 6 h sola, un "0 mm" en ámbar no se entendía)
+      const { pasa, pasa1, pasa6 } = referenciaLluvia(e);
+      return { ...e, km: haversineKm(lat, lon, e.lat, e.lon), pasa, pasa1, pasa6, corto: nombreEstacion(e.nombre ?? "") };
+    })
     .sort((a, b) => a.km - b.km);
   if (!lista.length) return [];
   const cerca = lista.filter((e) => e.km <= maxKm).slice(0, n);
   return cerca.length ? cerca : [{ ...lista[0], lejos: true }];
 }
 
-// "2 km" / "850 m" / "45 km"
+// "2,3 km" / "850 m" / "45 km": el formato de distancias de toda la web (lib/formato.js km).
 export function textoKm(km) {
   if (km == null || !Number.isFinite(km)) return null;
-  if (km < 1) return `${Math.max(10, Math.round((km * 1000) / 10) * 10)} m`;
-  return `${km < 10 ? km.toLocaleString("es-PE", { maximumFractionDigits: 1 }) : Math.round(km)} km`;
+  return metrosATexto(km * 1000);
 }
 
 // Alto de una barra como fracción 0..1 de la escala: la escala es la referencia x 1,5 o el mayor

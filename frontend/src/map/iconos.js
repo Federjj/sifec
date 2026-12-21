@@ -39,7 +39,7 @@ const DEGRADADOS = `<linearGradient id="sifec-gNube" x1="0" y1="4" x2="0" y2="25
 <radialGradient id="sifec-gSol" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#FFE9A3"/><stop offset=".55" stop-color="#FFC53D"/><stop offset="1" stop-color="#F59E0B"/></radialGradient>
 <linearGradient id="sifec-gCalor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF8A5B"/><stop offset="1" stop-color="#E03E1A"/></linearGradient>
 <linearGradient id="sifec-gFrio" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7CC4FF"/><stop offset="1" stop-color="#2563EB"/></linearGradient>
-<filter id="sifec-fSombra" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy=".8" stdDeviation=".6" flood-color="#0f172a" flood-opacity=".38"/></filter>`;
+<filter id="sifec-fSombra" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy=".8" stdDeviation=".6" flood-color="#0a0a0a" flood-opacity=".38"/></filter>`;
 
 export const DEFS_SVG = `<svg id="${DEFS_ID}" width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 ${DEGRADADOS}
@@ -110,7 +110,7 @@ const sol = (cx, cy, r) => {
 
 const termometro = (degradado) =>
   s(
-    `<rect x="12.5" y="3" width="7" height="19" rx="3.5" fill="#fff" stroke="#94A3B8" stroke-width="1.3"/>` +
+    `<rect x="12.5" y="3" width="7" height="19" rx="3.5" fill="#fff" stroke="#A3A3A3" stroke-width="1.3"/>` +
       `<circle cx="16" cy="23.5" r="5.6" fill="url(#${degradado})" stroke="#fff" stroke-width="1.2"/>` +
       `<rect x="14.4" y="10" width="3.2" height="12" rx="1.6" fill="url(#${degradado})"/>`
   );
@@ -127,7 +127,7 @@ export const GLIFOS = {
   termometro: termometro("sifec-gCalor"),
   termometro_frio: termometro("sifec-gFrio"),
   viento: s(
-    `<g transform="translate(4 4)" fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round">` +
+    `<g transform="translate(4 4)" fill="none" stroke="#737373" stroke-width="2.2" stroke-linecap="round">` +
       `<path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/></g>`
   ),
   // pronóstico por localidad

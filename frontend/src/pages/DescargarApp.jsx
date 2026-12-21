@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bell, Check, Copy, Download, ExternalLink, MapPin, Smartphone, TriangleAlert } from "lucide-react";
+import { Bell, Check, Copy, Download, ExternalLink, MapPin, TriangleAlert } from "lucide-react";
+import MarcaSifec from "@/components/MarcaSifec";
 import PanelPagina from "@/components/PanelPagina";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -73,7 +74,7 @@ function CopiarEnlace() {
   return (
     <div>
       <Button type="button" variant="outline" className="w-full" onClick={copiar} aria-live="polite">
-        {estado === "copiado" ? <Check className="h-4 w-4 text-green-700" /> : <Copy className="h-4 w-4" />}
+        {estado === "copiado" ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
         {estado === "copiado" ? "Enlace copiado" : "Copiar enlace"}
       </Button>
       <p className="mt-1.5 text-xs text-muted-foreground">Pégalo en WhatsApp para compartirlo con tu familia o tus vecinos.</p>
@@ -104,9 +105,8 @@ export default function DescargarApp() {
       <div className="space-y-5 text-sm">
         <section className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-start gap-3">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
-              <Smartphone className="h-6 w-6" />
-            </span>
+            {/* la marca de la app (su mismo ícono), no un celular genérico */}
+            <MarcaSifec tamano={44} className="shrink-0" />
             <div>
               <h2 className="text-base font-semibold">La misma información, en una app</h2>
               <p className="mt-1 text-muted-foreground">
@@ -141,7 +141,7 @@ export default function DescargarApp() {
           </ol>
         </section>
 
-        <section className="rounded-xl border border-nivel-alerta/50 bg-nivel-alerta/10 px-4 py-3">
+        <section className="rounded-xl border border-border bg-muted px-4 py-3 text-foreground">
           <h2 className="text-sm font-semibold">Todavía no está en Play Store</h2>
           <p className="mt-1 text-muted-foreground">
             Por eso se instala desde este archivo y Android avisa que viene de "origen desconocido": es normal. La

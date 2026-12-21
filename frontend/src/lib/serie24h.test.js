@@ -18,7 +18,14 @@ test("estaciones cercanas: evaluables, ordenadas por distancia, con km y si pasa
   assert.equal(c[0].pasa, false);
   assert.equal(c[1].corto, "Celendin");
   assert.equal(c[1].pasa, true);
+  assert.equal(c[1].pasa1, true);
+  assert.equal(c[1].pasa6, true);
   assert.equal(c[1].lejos, undefined);
+  // solo la de 6 h: pasa, pero no la de 1 h (la barra de la hora no va en ámbar)
+  const [seis] = estacionesCercanas([{ ...EST[0], pp_1h: 0, pp_6h: 5.2 }], ...CAJ);
+  assert.equal(seis.pasa, true);
+  assert.equal(seis.pasa1, false);
+  assert.equal(seis.pasa6, true);
   // ninguna a menos de 30 km: la más cercana con lejos: true
   const lejos = estacionesCercanas(EST, -5.4, -80.4);
   assert.equal(lejos.length, 1);
@@ -30,7 +37,9 @@ test("estaciones cercanas: evaluables, ordenadas por distancia, con km y si pasa
 
 test("textos y escala de las barras", () => {
   assert.equal(textoKm(0.42), "420 m");
-  assert.match(textoKm(2.26), /^2[,.]3 km$/);
+  assert.equal(textoKm(2.26), "2,3 km"); // coma decimal, el formato de lib/formato.js
+  assert.equal(textoKm(0), "10 m"); // nunca "0 m"
+  assert.equal(textoKm(NaN), null);
   assert.equal(textoKm(45.4), "45 km");
   assert.equal(textoKm(null), null);
   const e = escalaBarras([0, 2.2, null], 1);

@@ -22,7 +22,8 @@ export const SIN_DATO_HEX = "#9CA3AF";
 export const AVISO_ARO = { 2: "#EAB308", 3: "#F58E27", 4: "#DB0404" };
 export const AVISO_HALO = { 2: "#EAB30838", 3: "#F58E2738", 4: "#DB040438" };
 // Pronóstico por localidad y nowcasting: nunca amarillo, naranja ni rojo (esos son de los avisos).
-export const PRONOSTICO_HEX = { lluvia: "#1C7ED6", posible: "#93C5FD", tormenta: "#4338CA", nieve: "#0891B2", seco: "#CBD5E1" };
+// Sin lluvia (seco), gris de la escala neutra.
+export const PRONOSTICO_HEX = { lluvia: "#1C7ED6", posible: "#93C5FD", tormenta: "#4338CA", nieve: "#0891B2", seco: "#D4D4D4" };
 export const NOWCAST_HEX = { 1: "#3BA5EB", 2: "#3B3BEB", 3: "#7B2FBE" };
 
 // Zonas que un río vigilado podría afectar (lib/zonaRio.js): relleno y trazo oscuro del rayado por
@@ -33,8 +34,9 @@ export const NOWCAST_HEX = { 1: "#3BA5EB", 2: "#3B3BEB", 3: "#7B2FBE" };
 export const ZONA_HEX = { emergencia: "#DB0404", alerta: "#F58E27", atentos: "#EAB308", sin_senales: "#1D4ED8" };
 export const ZONA_OSCURO = { emergencia: "#991B1B", alerta: "#C2410C", atentos: "#A16207", sin_senales: "#1E3A8A" };
 // Cauce de un río resaltado: azul agua si está tranquilo (un río verde se confunde con un parque o
-// una pista); si no, el color de su estación (amarillo oscuro: #EBEB3B no se lee sobre el halo).
-export const CAUCE_HEX = { normal: "#1C7ED6", atento: "#EAB308", alerta: "#F58E27", emergencia: "#DB0404", sd: "#94A3B8" };
+// una pista); si no, el color de su estación (amarillo oscuro: #EBEB3B no se lee sobre el halo). Sin
+// dato, el gris de la escala neutra (el mismo de los ríos del país en vista país, index.css).
+export const CAUCE_HEX = { normal: "#1C7ED6", atento: "#EAB308", alerta: "#F58E27", emergencia: "#DB0404", sd: "#A3A3A3" };
 
 // Las clases de la anomalía mensual de lluvia viven en lib/lenguaje.js (CLASES_ANOMALIA),
 // junto con su texto: son las clases oficiales de SENAMHI.

@@ -8,7 +8,7 @@ import { opcionesPopup, popupIncidentes } from "../popups";
 
 // Desbordes y daños pasados de los ríos vigilados (tabla rio_incidente, primero el Mashcón): solo
 // los que nombran al río en su fuente (ANA, INDECI, SENAMHI, municipio, prensa, tesis), cada uno
-// con su enlace. Un rombo pizarra con el año ("×2" si junta más de uno): con cada zoom se juntan
+// con su enlace. Un rombo gris oscuro con el año ("×2" si junta más de uno): con cada zoom se juntan
 // los que en pantalla quedarían encimados (a menos de RADIO_PX del más nuevo del grupo) y el popup
 // los lista todos. El acomodo (map/acomodo.js) corre el rombo que quedaría bajo el disco de un río,
 // una insignia u otro rombo, con una línea fina hasta su punto. Los que solo tienen el distrito y
@@ -47,7 +47,7 @@ export default {
   label: "Desbordes y daños pasados",
   Icon: History,
   defaultVisible: true,
-  legend: [{ forma: "rombo", color: "#334155", label: "Desborde, erosión o puente caído documentado (con su año)" }],
+  legend: [{ forma: "rombo", color: "#404040", label: "Desborde, erosión o puente caído documentado (con su año)" }],
   fuente:
     "Solo incidentes que nombran al río Mashcón en su fuente: ANA, INDECI, SENAMHI, Municipalidad Provincial de " +
     "Cajamarca, Red Integrada de Salud Cajamarca, DesInventar, RPP, SOLTV y tesis UNC. Cada rombo cita la suya.",

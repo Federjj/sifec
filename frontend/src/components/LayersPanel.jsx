@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleAlert } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import Glifo from "@/components/Glifo";
 import InsigniaCapa from "@/components/InsigniaCapa";
 import { cn } from "@/lib/utils";
 import { GRUPOS } from "@/map/layers";
+import { conError } from "@/map/estadoCapas";
 import { ATRIBUCION_SENAMHI } from "@/map/senamhi";
+
+// Grises de la escala neutra para las muestras (bordes punteados, aros): los del tema.
+const GRIS_TEXTO = "hsl(var(--muted-foreground))";
+const GRIS_BORDE = "hsl(var(--border))";
 
 // Muestra de color de la leyenda: punto (marcadores), anillo (borde de un marcador),
 // gota (reportes) o cuadro translúcido (áreas sombreadas). Con `forma`: insignia de un aviso
@@ -28,7 +34,7 @@ function Muestra({ color, zona, gota, anillo, forma, glifo, punteado }) {
     return (
       <span
         className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-white shadow"
-        style={punteado ? { border: "1.5px dashed #475569" } : undefined}
+        style={punteado ? { border: `1.5px dashed ${GRIS_TEXTO}` } : undefined}
       >
         <Glifo nombre={glifo} className="h-3.5 w-3.5" />
       </span>
@@ -51,7 +57,7 @@ function Muestra({ color, zona, gota, anillo, forma, glifo, punteado }) {
     return (
       <span
         className="h-1 w-4 shrink-0 rounded-sm"
-        style={punteado ? { borderTop: `2px dashed ${color}` } : { background: color, boxShadow: "0 0 0 1.5px #fff, 0 0 0 2.5px #cbd5e1" }}
+        style={punteado ? { borderTop: `2px dashed ${color}` } : { background: color, boxShadow: `0 0 0 1.5px #fff, 0 0 0 2.5px ${GRIS_BORDE}` }}
       />
     );
   if (forma === "circulo")
@@ -64,7 +70,7 @@ function Muestra({ color, zona, gota, anillo, forma, glifo, punteado }) {
   if (forma === "rombo")
     return <span className="mx-px h-2.5 w-2.5 shrink-0 rotate-45 rounded-[2px] border border-white shadow" style={{ background: color }} />;
   if (forma === "punto")
-    return <span className="mx-0.5 h-2 w-2 shrink-0 rounded-full" style={{ background: color, boxShadow: "0 0 0 2px #fff, 0 0 0 3px #cbd5e1" }} />;
+    return <span className="mx-0.5 h-2 w-2 shrink-0 rounded-full" style={{ background: color, boxShadow: `0 0 0 2px #fff, 0 0 0 3px ${GRIS_BORDE}` }} />;
   return (
     <span
       className={cn(
@@ -83,10 +89,17 @@ function Muestra({ color, zona, gota, anillo, forma, glifo, punteado }) {
   );
 }
 
-function Capa({ layer, on, nueva, opcion, nota, destacada, onToggle, onOpcion }) {
+// Una capa encendida que no cargó (estado de MapView: error o atrasada) o cuya nota dice que una
+// fuente falló ({texto, estado: "falla"} de las capas con el latido del worker, o el "error" del
+// nowcasting) lo muestra siempre, sin abrir la descripción; si no cargó, con Reintentar.
+const NOTA_FALLA = new Set(["falla", "error"]);
+
+function Capa({ layer, on, nueva, opcion, nota, estado, destacada, onToggle, onOpcion, onReintentar }) {
   const { id, label, Icon, legend = [], opciones, fuente, insignia } = layer;
   // la nota puede ser un texto o un objeto {texto, ...} (p. ej. el nowcasting)
   const textoNota = nota && typeof nota === "object" ? nota.texto : nota;
+  const noCargo = conError(estado);
+  const falla = Boolean(textoNota) && (noCargo || (nota && typeof nota === "object" && NOTA_FALLA.has(nota.estado)));
   const leyenda = typeof legend === "function" ? legend(opcion ?? opciones?.defecto) : legend;
   const ref = useRef(null);
   const [anillo, setAnillo] = useState(false);
@@ -105,18 +118,31 @@ function Capa({ layer, on, nueva, opcion, nota, destacada, onToggle, onOpcion })
   return (
     <div ref={ref} className={cn("rounded-md transition-shadow", anillo && "ring-1 ring-primary/40")}>
       <label className="flex cursor-pointer items-center gap-3 rounded-md px-1.5 py-1.5 text-sm hover:bg-accent">
-        <Icon className="h-[18px] w-[18px] shrink-0 text-muted-foreground" />
+        <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
         <span className="leading-tight">
           {label}
           {insignia && <InsigniaCapa tipo={insignia} className="relative -top-px whitespace-nowrap" />}
           {nueva && (
-            <span className="relative -top-px ml-1 whitespace-nowrap rounded bg-primary px-1 text-[0.55rem] font-semibold uppercase tracking-wider text-primary-foreground">
+            <span className="relative -top-px ml-1 whitespace-nowrap rounded bg-muted px-1.5 text-xs font-medium leading-4 text-foreground">
               Nueva
             </span>
           )}
         </span>
         <Switch className="ml-auto shrink-0" checked={on} onCheckedChange={() => onToggle(id)} />
       </label>
+      {on && falla && (
+        <div className="mb-1 ml-9 mt-1 flex items-start gap-2 rounded-lg bg-muted px-3 py-2 text-xs text-foreground">
+          <CircleAlert className="mt-px h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <div className="min-w-0">
+            <p>{textoNota}</p>
+            {noCargo && onReintentar && (
+              <Button variant="outline" size="sm" className="mt-2 h-7 bg-card px-2.5 text-xs" onClick={() => onReintentar(id)}>
+                Reintentar
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {on && hayDescripcion && (
         <button
           type="button"
@@ -124,12 +150,12 @@ function Capa({ layer, on, nueva, opcion, nota, destacada, onToggle, onOpcion })
           aria-expanded={abierta}
           className="ml-9 mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
         >
-          {abierta ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          {abierta ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
           {abierta ? "Ocultar descripción" : "Ver descripción"}
         </button>
       )}
       {on && (
-        <div className="mb-2 ml-9 mt-0.5 flex flex-col gap-1.5">
+        <div className="mb-2 ml-9 mt-1 flex flex-col gap-2">
           {opciones && (
             <select
               value={opcion ?? opciones.defecto}
@@ -144,7 +170,7 @@ function Capa({ layer, on, nueva, opcion, nota, destacada, onToggle, onOpcion })
               ))}
             </select>
           )}
-          {abierta && textoNota && <div className="text-xs text-foreground">{textoNota}</div>}
+          {abierta && textoNota && !falla && <div className="text-xs text-foreground">{textoNota}</div>}
           {abierta &&
             leyenda.map((item) => (
               <div key={item.label} className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -152,7 +178,7 @@ function Capa({ layer, on, nueva, opcion, nota, destacada, onToggle, onOpcion })
                 {item.label}
               </div>
             ))}
-          {abierta && fuente && <div className="text-[0.66rem] leading-snug text-muted-foreground">{fuente}</div>}
+          {abierta && fuente && <div className="text-xs text-muted-foreground">{fuente}</div>}
         </div>
       )}
     </div>
@@ -176,9 +202,11 @@ export default function LayersPanel({
   nuevas = [],
   cambios = false,
   dondeGuarda = "navegador",
+  estados = {}, // estado de carga por capa (MapView onEstado; map/estadoCapas.js)
   onToggle,
   onOpcion,
   onRestablecer,
+  onReintentar, // (id) => vuelve a pedir una capa encendida que no cargó
 }) {
   const [listo, setListo] = useState(false);
   useEffect(() => {
@@ -187,18 +215,19 @@ export default function LayersPanel({
     return () => clearTimeout(t);
   }, [listo]);
   return (
-    <div data-tapa-mapa className="absolute right-[70px] top-4 z-[601] max-h-[calc(100%-2rem)] w-72 overflow-y-auto rounded-xl border border-border bg-popover/95 p-4 shadow-2xl backdrop-blur">
-      <h4 className="mb-2 text-[0.68rem] font-semibold uppercase tracking-widest text-muted-foreground">
-        Capas del mapa
-      </h4>
+    // a 72 px del borde derecho: 16 + 36 (columna de herramientas de Mapa.jsx) + 20 de aire
+    <div
+      id="panel-capas"
+      data-tapa-mapa
+      className="absolute right-[72px] top-4 z-[601] max-h-[calc(100%-2rem)] w-72 overflow-y-auto rounded-xl border border-border bg-popover p-4 shadow-panel"
+    >
+      <h2 className="mb-2 text-sm font-semibold">Capas del mapa</h2>
       {GRUPOS.map((grupo) => {
         const deGrupo = layers.filter((l) => l.grupo === grupo);
         if (!deGrupo.length) return null;
         return (
           <div key={grupo} className="mb-2">
-            <div className="mb-0.5 mt-2 text-[0.66rem] font-semibold uppercase tracking-wider text-muted-foreground/80">
-              {grupo}
-            </div>
+            <h3 className="mb-1 mt-3 text-xs font-medium text-muted-foreground">{grupo}</h3>
             {deGrupo.map((layer) => (
               <Capa
                 key={layer.id}
@@ -207,15 +236,17 @@ export default function LayersPanel({
                 nueva={nuevas.includes(layer.id)}
                 opcion={opciones[layer.id]}
                 nota={notas[layer.id]}
+                estado={estados[layer.id]}
                 destacada={destacar?.id === layer.id ? destacar.vez : 0}
                 onToggle={onToggle}
                 onOpcion={onOpcion}
+                onReintentar={onReintentar}
               />
             ))}
           </div>
         );
       })}
-      <div className="mt-3 flex items-center gap-2 border-t border-border pt-2 text-[0.68rem] leading-snug text-muted-foreground">
+      <div className="mt-3 flex items-center gap-2 border-t border-border pt-2 text-xs text-muted-foreground">
         <span role="status" className="min-w-0 flex-1">
           {listo
             ? "Listo: volviste a las capas de siempre."
@@ -234,10 +265,10 @@ export default function LayersPanel({
           </button>
         )}
       </div>
-      <p className="mt-2 text-[0.62rem] leading-snug text-muted-foreground">
-        Ríos: ANA. Lluvia, avisos y mapas: SENAMHI. Pronóstico y nowcasting: SENAMHI. {ATRIBUCION_SENAMHI} Lluvia por
-        satélite: NASA. El Niño: ENFEN, IGP y NOAA. Zonas de ríos: estimación SIFEC (Copernicus DEM), INDECI-PNUD 2005 y
-        ANA. Trazo de ríos: © OpenStreetMap.
+      <p className="mt-2 text-xs text-muted-foreground">
+        Ríos: ANA y red hidrométrica de SENAMHI. Lluvia, avisos y mapas: SENAMHI. Pronóstico y nowcasting: SENAMHI.{" "}
+        {ATRIBUCION_SENAMHI} Lluvia por satélite: NASA. El Niño: ENFEN, IGP y NOAA. Zonas de ríos: estimación SIFEC
+        (Copernicus DEM), INDECI-PNUD 2005 y ANA. Trazo de ríos: © OpenStreetMap.
       </p>
     </div>
   );

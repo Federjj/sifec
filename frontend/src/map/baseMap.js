@@ -15,6 +15,10 @@ const TILES =
 const ATRIBUCION =
   '© <a href="https://stadiamaps.com/">Stadia Maps</a> © <a href="https://openmaptiles.org/">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 const PANTALLA_CORTA = "(max-width: 1023px)"; // más angosto que lg: la hoja va abajo
+// Desde lg, con una página abierta al lado, el mapa puede quedar en ~350 px: ahí el texto completo de
+// la atribución se partía en dos líneas debajo del botón "Alertas". Por debajo de este ancho del mapa
+// va la línea corta, como en el celular (el mismo corte que pages/Mapa.jsx usa para los chips).
+const MAPA_ESTRECHO_PX = 720;
 
 // Al abrirse, un popup mueve el mapa para no quedar bajo los chips de arriba a la izquierda
 // (marca, ciudad, El Niño) ni bajo los botones de la derecha.
@@ -43,6 +47,8 @@ const Atribucion = L.Control.Attribution.extend({
     this._corta = window.matchMedia(PANTALLA_CORTA);
     this._alCambiar = () => this._update();
     this._corta.addEventListener("change", this._alCambiar);
+    // invalidateSize (el ResizeObserver de MapView) avisa con "resize" cuando cambia el ancho del mapa
+    map.on("resize", this._alCambiar);
     L.DomEvent.on(c, "click", (e) => {
       if (!e.target.closest?.(".atrib-mas")) return;
       L.DomEvent.stop(e);
@@ -53,13 +59,14 @@ const Atribucion = L.Control.Attribution.extend({
   },
   onRemove(map) {
     this._corta?.removeEventListener("change", this._alCambiar);
+    map.off("resize", this._alCambiar);
     L.Control.Attribution.prototype.onRemove.call(this, map);
   },
   _update() {
     if (!this._map) return;
     const textos = Object.keys(this._attributions).filter((k) => this._attributions[k]);
     const completo = [this.options.prefix, textos.join(", ")].filter(Boolean).join(' <span aria-hidden="true">|</span> ');
-    const corta = Boolean(this._corta?.matches);
+    const corta = Boolean(this._corta?.matches) || this._map.getSize().x < MAPA_ESTRECHO_PX;
     const plegada = corta && !this._abierta;
     this._container.classList.toggle("atrib-corta", plegada);
     if (!corta) {

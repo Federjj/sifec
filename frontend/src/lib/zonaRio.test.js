@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  agruparIncidentes, anioCorto, avisoEsDeEstacion, caudalDelRio, distanciaAZona, estacionDeAviso, estadoCauce, estadoZona, fraseCorta, metrosEntre, notaCuenca,
+  agruparIncidentes, anioCorto, avisoEsDeEstacion, caudalDelRio, diaHora, distanciaAZona, estacionDeAviso, estacionDeAvisoTexto, estadoCauce, estadoZona, fraseCorta, metrosEntre, notaCuenca,
   notaZonas, pasoAntes, simular,
 } from "./zonaRio.js";
-import { etiquetaEstacion, minusculaInicial, textoRio } from "./lenguaje.js";
+import { etiquetaEstacion, minusculaInicial, nombreRioAna, textoRio } from "./lenguaje.js";
+import { ENLACES_SENAMHI } from "../map/enlacesSenamhi.js";
 
 const RIO = { id: "mashcon", nombre: "Río Mashcón", estacion_ana: "Mashcón", rio_ana: "Mashcon" };
 // datos reales del 2026-10-02/03 (caudal_actual, aviso_vigente id 296, lluvia_senamhi_actual)
@@ -39,8 +40,8 @@ test("hoy (caso real): río tranquilo + aviso naranja de lluvia sobre la cuenca 
   assert.deepEqual(e.senales.map((s) => s.clave), ["aviso_lluvia"]);
   assert.match(e.senales[0].titulo, /Aviso naranja de SENAMHI por lluvias sobre la cuenca/);
   assert.equal(e.menciones.length, 0); // el amarillo no se menciona si ya hay uno naranja
-  assert.equal(e.senales[0].url, "https://www.senamhi.gob.pe/?p=aviso-24H");
-  assert.match(e.senales[0].texto, /^Vigente hasta el 3 de octubre( de 2026)?, 1:00\sp\.\sm\.$/); // un solo punto al final
+  assert.equal(e.senales[0].url, ENLACES_SENAMHI.aviso24h);
+  assert.match(e.senales[0].texto, /^Vigente hasta el 3 oct( 2026)? 13:00\.$/); // reloj de 24 h, un solo punto al final
   // el aviso es un pronóstico: no se dice que llueve fuerte
   assert.equal(fraseCorta(RIO, e).texto, "Río Mashcón: tranquilo, pero hay aviso de SENAMHI por lluvia fuerte sobre su cuenca.");
 });
@@ -50,10 +51,10 @@ test("notaCuenca: la línea 'Cuenca: ...' bajo la medición, con el aviso de hoy
   const rojoManana = { ...AVISO_NARANJA_MANANA, nivel: 4 };
   const e = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_lluvia: [AVISO_NARANJA_HOY, rojoManana] }), ahora: AHORA });
   const n = notaCuenca(e, AHORA);
-  assert.match(n.texto, /^Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy \(hasta el 3 de octubre( de 2026)?, 1:00\sp\.\sm\.\); el caudal puede subir\. Desde mañana, aviso rojo\.$/);
+  assert.match(n.texto, /^Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy \(hasta el 3 oct( 2026)? 13:00\); el caudal puede subir\. Desde mañana, aviso rojo\.$/);
   assert.equal(n.texto, `Cuenca: ${n.cuerpo}`);
   assert.equal(n.corto, "aviso naranja de SENAMHI por lluvias sobre su cuenca, el caudal puede subir");
-  assert.equal(n.url, "https://www.senamhi.gob.pe/?p=aviso-24H");
+  assert.equal(n.url, ENLACES_SENAMHI.aviso24h);
   assert.equal(n.sube, true);
   // mañana sigue el mismo color: no se anuncia como un cambio
   const sigue = notaCuenca(estadoZona({ caudal: CAUDAL, senal: senal({ avisos_lluvia: [AVISO_NARANJA_HOY, AVISO_NARANJA_MANANA] }), ahora: AHORA }), AHORA);
@@ -81,15 +82,15 @@ test("notaCuenca: lluvia medida (sin enlace), solo amarillo o solo mañana (no d
   const am = notaCuenca(estadoZona({ caudal: CAUDAL, senal: senal({ avisos_lluvia: [AVISO_AMARILLO_HOY] }), ahora: AHORA }), AHORA);
   assert.equal(am.texto, "Cuenca: aviso amarillo de SENAMHI por lluvias vigente hoy.");
   assert.equal(am.sube, false);
-  assert.equal(am.url, "https://www.senamhi.gob.pe/?p=aviso-24H");
+  assert.equal(am.url, ENLACES_SENAMHI.aviso24h);
   // solo el de mañana
   const man = notaCuenca(estadoZona({ caudal: CAUDAL, senal: senal({ avisos_lluvia: [AVISO_NARANJA_MANANA] }), ahora: AHORA }), AHORA);
   assert.equal(man.texto, "Cuenca: desde mañana, aviso naranja.");
   assert.equal(man.corto, "aviso naranja de SENAMHI por lluvias sobre su cuenca desde mañana");
-  assert.equal(man.url, "https://www.senamhi.gob.pe/?p=aviso-meteorologico");
+  assert.equal(man.url, ENLACES_SENAMHI.avisos);
   // uno que empieza en dos días: la fecha
   const dosDias = notaCuenca(estadoZona({ caudal: CAUDAL, senal: senal({ avisos_lluvia: [{ ...AVISO_NARANJA_MANANA, inicio: "2026-10-05T05:00:00+00:00", fin: "2026-10-06T04:59:59+00:00" }] }), ahora: AHORA }), AHORA);
-  assert.match(dosDias.texto, /^Cuenca: desde el 5 de octubre( de 2026)?, aviso naranja\.$/);
+  assert.equal(dosDias.texto, "Cuenca: desde el 5 oct, aviso naranja.");
   // nada en la cuenca, o solo el aviso hidrológico (que ya titula el popup): null
   assert.equal(notaCuenca(estadoZona({ caudal: CAUDAL, ahora: AHORA }), AHORA), null);
   const h = { ca: 1, numero: 1700, sentido: "crecida", nivel: 3, fin: "2026-10-03T21:00:00Z", url: "https://www.senamhi.gob.pe/?p=x" };
@@ -223,8 +224,8 @@ test("simular: aviso de lluvia falso en curso (aviso3) y desde mañana (manana4)
   assert.deepEqual(e.senales.map((s) => s.clave), ["aviso_lluvia"]);
   assert.deepEqual(e.menciones.map((m) => m.clave), ["aviso_manana"]);
   const n = notaCuenca(e, AHORA);
-  assert.match(n.texto, /^Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy \(hasta el 4 de octubre( de 2026)?, 1:00\sa\.\sm\.\); el caudal puede subir\. Desde mañana, aviso rojo\.$/);
-  assert.equal(n.url, "https://www.senamhi.gob.pe/?p=aviso-meteorologico");
+  assert.match(n.texto, /^Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy \(hasta el 4 oct( 2026)? 01:00\); el caudal puede subir\. Desde mañana, aviso rojo\.$/);
+  assert.equal(n.url, ENLACES_SENAMHI.avisos);
   // el aviso amarillo falso no sube la zona, solo se menciona
   const am = simular({ rio: RIO_SIM, caudal: CAUDAL, senal: null }, "mashcon:aviso2", AHORA);
   const ea = estadoZona({ caudal: am.caudal, senal: am.senal, ahora: AHORA });
@@ -276,14 +277,43 @@ test("pasó antes: con la zona tocada, primero los más cercanos y con su distan
 
 test("estadoCauce: el aviso hidrológico de SENAMHI pinta el río si es más alto que lo que mide ANA", () => {
   const t = textoRio(CAUDAL); // tranquilo, 0.13 m³/s
+  const crecida = (nivel) => ({ nivel, sentido: "crecida" });
   assert.deepEqual(estadoCauce(t, null), { estado: "normal", porAviso: false, color: null });
-  assert.deepEqual(estadoCauce(t, { nivel: 4 }), { estado: "emergencia", porAviso: true, color: "rojo" });
-  assert.deepEqual(estadoCauce(t, { nivel: 2 }), { estado: "atento", porAviso: true, color: "amarillo" });
+  assert.deepEqual(estadoCauce(t, crecida(4)), { estado: "emergencia", porAviso: true, color: "rojo" });
+  assert.deepEqual(estadoCauce(t, crecida(2)), { estado: "atento", porAviso: true, color: "amarillo" });
   // ANA ya en emergencia: manda ANA
-  assert.equal(estadoCauce(textoRio({ ...CAUDAL, valor: 19 }), { nivel: 3 }).porAviso, false);
+  assert.equal(estadoCauce(textoRio({ ...CAUDAL, valor: 19 }), crecida(3)).porAviso, false);
   // sin medición: el aviso igual se ve
-  assert.equal(estadoCauce(null, { nivel: 3 }).estado, "alerta");
+  assert.equal(estadoCauce(null, crecida(3)).estado, "alerta");
   assert.equal(estadoCauce(null, null).estado, "sd");
+  // uno que no dice si es crecida o descenso pinta como mucho "atento", con su color real
+  assert.deepEqual(estadoCauce(t, { nivel: 4, sentido: "indeterminado" }), { estado: "atento", porAviso: true, color: "rojo", indeterminado: true });
+  assert.deepEqual(estadoCauce(t, { nivel: 3 }), { estado: "atento", porAviso: true, color: "naranja", indeterminado: true });
+  // uno de descenso (vaciante) no pinta
+  assert.equal(estadoCauce(t, { nivel: 4, sentido: "descenso" }).porAviso, false);
+});
+
+test("aviso hidrológico indeterminado: queda en atentos y lo dice con su color; uno de descenso no cuenta", () => {
+  // Tumbes - El Tigre N.º 1686 (17-11-2026): "SITUACIÓN ACTUAL DEL NIVEL..." sin detalle, rojo
+  const rojo = { ca: 1, numero: 1686, nivel: 4, sentido: "indeterminado", fin: "2026-10-03T21:00:00Z", url: "https://www.senamhi.gob.pe/?p=y" };
+  const e = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [rojo] }), ahora: AHORA });
+  assert.equal(e.nivel, "atentos"); // antes: sin_senales (el aviso rojo desaparecía)
+  assert.equal(e.senales[0].clave, "hidro");
+  assert.equal(e.senales[0].titulo, "Aviso hidrológico rojo de SENAMHI para el río");
+  assert.match(e.senales[0].texto, /^SENAMHI emitió un aviso hidrológico rojo para el río; no indica si es crecida o descenso\. Aviso N\.º 1686/);
+  assert.equal(e.senales[0].indeterminado, true);
+  assert.equal(e.avisoHidro.numero, 1686);
+  assert.equal(fraseCorta({ nombre: "Río Tumbes" }, e).texto, "Río Tumbes: aviso hidrológico rojo de SENAMHI (no indica si es crecida o descenso).");
+  // con uno de crecida naranja manda el de crecida; el rojo indeterminado se menciona
+  const naranja = { ...rojo, numero: 1690, nivel: 3, sentido: "crecida" };
+  const ambos = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [rojo, naranja] }), ahora: AHORA });
+  assert.equal(ambos.nivel, "alerta");
+  assert.equal(ambos.avisoHidro.numero, 1690);
+  assert.ok(ambos.menciones.some((m) => m.clave === "hidro_indeterminado" && /aviso hidrológico rojo para el río \(N\.º 1686\)/.test(m.texto)));
+  // sin sentido (fila vieja): igual que indeterminado
+  assert.equal(estadoZona({ senal: senal({ avisos_hidro: [{ ...rojo, sentido: null }] }), ahora: AHORA }).nivel, "atentos");
+  // de descenso: nada
+  assert.equal(estadoZona({ senal: senal({ avisos_hidro: [{ ...rojo, sentido: "descenso" }] }), ahora: AHORA }).nivel, "sin_senales");
 });
 
 test("avisoEsDeEstacion: el aviso hidrológico es de la estación que nombra su título, no de todo el río", () => {
@@ -302,4 +332,115 @@ test("avisoEsDeEstacion: el aviso hidrológico es de la estación que nombra su 
   assert.equal(estacionDeAviso({ titulo: "AVISO HIDROLÓGICO" }), null);
   assert.equal(avisoEsDeEstacion({ titulo: "AVISO HIDROLÓGICO" }, "San Regis"), false);
   assert.equal(avisoEsDeEstacion(null, "San Regis"), false);
+});
+
+test("notaCuenca con conHidro (medidor de la tarjeta): el aviso hidrológico del río va primero; sin la opción, no (popups)", () => {
+  const h = { ca: 1, numero: 1700, sentido: "crecida", nivel: 2, fin: "2026-10-03T21:00:00Z", url: "https://observatorio.senamhi.gob.pe/x" };
+  const e = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [h], avisos_lluvia: [AVISO_NARANJA_HOY] }), ahora: AHORA });
+  const n = notaCuenca(e, AHORA, { conHidro: true });
+  assert.match(n.texto, /^Cuenca: aviso hidrológico amarillo de SENAMHI para el río y aviso naranja de SENAMHI por lluvias vigente hoy \(hasta el [^)]+\); el caudal puede subir\.$/);
+  assert.equal(n.url, h.url);
+  assert.equal(n.sube, true);
+  // uno que no dice si es crecida o descenso: se dice, sin "puede subir"
+  const ind = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [{ ...h, sentido: null, nivel: 3 }] }), ahora: AHORA });
+  assert.equal(notaCuenca(ind, AHORA, { conHidro: true }).texto, "Cuenca: aviso hidrológico naranja de SENAMHI para el río (no indica si es crecida o descenso).");
+  assert.equal(notaCuenca(ind, AHORA), null);
+});
+
+test("diaHora: fecha corta y reloj de 24 h en hora de Perú; el año solo si no es el de hoy", () => {
+  assert.equal(diaHora("2026-10-03T18:00:00Z", "2026-12-18"), "3 oct 13:00");
+  assert.equal(diaHora("2025-12-30T05:30:00Z", "2026-01-02"), "30 dic 2025 00:30");
+});
+
+test("textos de ANA sin doble punto con la unidad m s. n. m.; el nombre del río sin el punto final de ANA", () => {
+  const cota = { estacion: "Lagunas", rio: "Huallaga", valor: 112.4, unidad: "m.s.n.m", umbral_alerta: 111.95, umbral_emergencia: 113 };
+  const t = textoRio(cota);
+  assert.match(t.frase, /Lleva 112,4 m s\. n\. m\.( Está|$)/);
+  assert.doesNotMatch(t.frase, /\.\./);
+  assert.doesNotMatch(textoRio({ ...cota, umbral_alerta: null }).frase, /\.\./);
+  const z = estadoZona({ caudal: cota, ahora: AHORA });
+  assert.equal(z.senales[0].texto, "Lleva 112,4 m s. n. m.; su nivel de alerta es 111,95 m s. n. m.");
+  assert.equal(nombreRioAna("Río Bigote."), "Bigote");
+  assert.equal(nombreRioAna("Santiago"), "Santiago");
+});
+
+test("estacionDeAviso compara sin tildes; estacionDeAvisoTexto conserva las tildes y la eñe para mostrarla", () => {
+  const h = { titulo: "SITUACIÓN ACTUAL DEL NIVEL DEL RÍO PIURA - ESTACIÓN PUENTE ÑACARA" };
+  assert.equal(estacionDeAviso(h), "puente nacara");
+  assert.equal(estacionDeAvisoTexto(h), "PUENTE ÑACARA");
+  assert.equal(estacionDeAvisoTexto({ titulo: "AVISO SIN ESTACION" }), null);
+});
+
+// ---------------------------------------------------------------------------
+// una lectura vieja de ANA no es "sin señales" y un aviso hidrológico que todavía no
+// rige no enciende nada (se dice desde cuándo)
+// ---------------------------------------------------------------------------
+import { desdeDiaHora, estadoCauce as cauceDe, tituloZona } from "./zonaRio.js";
+
+test("lectura vieja de ANA: nunca 'sin señales'; t en null, se dice de cuándo es la última y lo que avisaba sigue", () => {
+  // AHORA es el 3 oct 01:00 de Lima; la lectura es del 1 oct 07:00 (42 h antes: más que la ventana de 30 h)
+  const vieja = { ...CAUDAL, fecha: "2026-10-01", hora: "07:00" };
+  const e = estadoZona({ caudal: vieja, ahora: AHORA });
+  assert.equal(e.nivel, "sin_senales");
+  assert.equal(e.t, null);
+  assert.equal(e.vieja, true);
+  assert.equal(e.sinMedicion, true);
+  assert.equal(e.menciones[0].clave, "sin_ana");
+  assert.match(e.menciones[0].texto, /^ANA no tiene una medición reciente de la estación de este río: la última es del 1 oct( 2026)?\.$/);
+  assert.equal(fraseCorta(RIO, e).texto, "Río Mashcón: sin medición reciente de ANA.");
+  assert.equal(tituloZona(e), "Sin medición reciente de ANA");
+  assert.equal(notaZonas([{ rio: RIO, estado: e }]), "Río Mashcón no tiene medición reciente de ANA: no se puede decir si tiene señales. Toca una zona para ver qué pasó antes.");
+  // la misma lectura reciente sí es "sin señales"
+  const fresca = estadoZona({ caudal: { ...CAUDAL, fecha: "2026-10-02", hora: "22:00" }, ahora: AHORA });
+  assert.equal(fresca.sinMedicion, false);
+  assert.equal(fresca.t.estado, "normal");
+  assert.equal(tituloZona(fresca), "Sin señales ahora");
+  // con ANA sin enviar datos la ventana es de 6 h: la de las 18:00 (7 h antes) ya no vale
+  const de18 = { ...CAUDAL, fecha: "2026-10-02", hora: "18:00" };
+  assert.equal(estadoZona({ caudal: de18, ahora: AHORA }).sinMedicion, false);
+  const atrasada = estadoZona({ caudal: de18, ahora: AHORA, ventanaH: 6 });
+  assert.equal(atrasada.sinMedicion, true);
+  assert.match(atrasada.menciones[0].texto, /la última es de ayer a las 18:00\.$/);
+  // una alerta vieja no se esconde: sigue, con la hora de esa medición
+  const alerta = estadoZona({ caudal: { ...vieja, valor: 15.4 }, ahora: AHORA });
+  assert.equal(alerta.nivel, "alerta");
+  assert.equal(alerta.senales[0].vieja, true);
+  assert.match(alerta.senales[0].texto, /^Su última medición de ANA \(1 oct( 2026)? 07:00\) marcaba 15,4 m³\/s; su nivel de alerta es 14 m³\/s\.$/);
+  assert.match(fraseCorta(RIO, alerta).texto, /^Río Mashcón: pasó su nivel de alerta en su última medición de ANA \(1 oct( 2026)? 07:00\)\.$/);
+  // sin caudal también es "sin medición" (no calma)
+  assert.equal(estadoZona({ ahora: AHORA }).sinMedicion, true);
+});
+
+test("aviso hidrológico que todavía no rige: no enciende la zona ni el río; se dice desde cuándo", () => {
+  // empieza el domingo 4 a las 07:00 de Lima; AHORA es el sábado 3 a la 01:00
+  const rojo = { ca: 9, numero: 1940, nivel: 4, sentido: "crecida", inicio: "2026-10-04T12:00:00Z", fin: "2026-10-05T12:00:00Z", url: "https://www.senamhi.gob.pe/y" };
+  const e = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [rojo] }), ahora: AHORA });
+  assert.equal(e.nivel, "sin_senales");
+  assert.equal(e.avisoHidro, null);
+  assert.equal(e.proximoHidro, rojo);
+  assert.equal(cauceDe(e.t, e.avisoHidro).estado, "normal"); // el trazo tampoco se pinta
+  const m = e.menciones.find((x) => x.clave === "hidro_proximo");
+  assert.equal(m.texto, "SENAMHI emitió un aviso hidrológico rojo para el río que rige desde el dom 4 07:00 (N.º 1940).");
+  assert.equal(m.cuando, "desde el dom 4 07:00");
+  assert.equal(fraseCorta(RIO, e).texto, "Río Mashcón: sin señales de crecida ahora; aviso hidrológico rojo de SENAMHI desde el dom 4 07:00.");
+  // la línea de la cuenca (medidor, popups y tooltips) lo dice, sin decir que el río puede subir
+  const n = notaCuenca(e, AHORA);
+  assert.equal(n.texto, "Cuenca: desde el dom 4 07:00, aviso hidrológico rojo de SENAMHI para el río.");
+  assert.equal(n.sube, false);
+  assert.equal(n.url, rojo.url);
+  // empezado, enciende como siempre
+  const ya = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [rojo] }), ahora: new Date("2026-10-04T13:00:00Z") });
+  assert.equal(ya.nivel, "emergencia");
+  assert.equal(ya.menciones.some((x) => x.clave === "hidro_proximo"), false);
+  // con uno naranja vigente, el rojo que viene se menciona; con uno rojo vigente, no se repite
+  const naranja = { ...rojo, ca: 8, numero: 1939, nivel: 3, inicio: "2026-10-02T12:00:00Z" };
+  const conNaranja = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [naranja, rojo] }), ahora: AHORA });
+  assert.equal(conNaranja.nivel, "alerta");
+  assert.equal(conNaranja.avisoHidro.numero, 1939);
+  assert.equal(conNaranja.proximoHidro.numero, 1940);
+  const conRojo = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [{ ...naranja, nivel: 4 }, rojo] }), ahora: AHORA });
+  assert.equal(conRojo.proximoHidro, null);
+  // hoy más tarde: "desde las 07:00"
+  assert.equal(desdeDiaHora("2026-10-03T12:00:00Z", AHORA), "desde las 07:00");
+  assert.equal(desdeDiaHora("2026-10-03T06:30:00Z", AHORA), "desde la 01:30");
 });

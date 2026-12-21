@@ -6,6 +6,8 @@ import {
   conDistancia,
   enlacesComoLlegar,
   esHospital,
+  fechaCorta,
+  fuentesCortas,
   masCercanos,
   mejorSalud,
   notaFuente,
@@ -83,11 +85,13 @@ test("salud: el hospital 24 h a menos de 15 km gana al puesto de salud de la esq
   assert.equal(esHospital({ categoria: "Instituto especializado III-2" }), true);
 });
 
-test("textoDistancia: metros redondeados a 10, km con un decimal hasta 10 km, enteros después", () => {
+test("textoDistancia: el formato de distancias de toda la web (lib/formato.js km), con 'a' delante", () => {
   assert.equal(textoDistancia(168), "a 170 m");
   assert.equal(textoDistancia(3), "a 10 m");
   assert.equal(textoDistancia(850), "a 850 m");
-  assert.equal(textoDistancia(999), "a 1000 m");
+  // 999 m redondeados de 10 en 10 serían "1000 m": se dice en km, como en "Tu zona ahora"
+  assert.equal(textoDistancia(999), "a 1,0 km");
+  assert.equal(textoDistancia(9_960), "a 10 km");
   assert.equal(textoDistancia(2300), "a 2,3 km");
   assert.equal(textoDistancia(1000), "a 1,0 km");
   assert.equal(textoDistancia(23_400), "a 23 km");
@@ -113,9 +117,41 @@ test("teléfonos, enlaces y textos de la fuente", () => {
   assert.equal(e.maps, "https://www.google.com/maps/dir/?api=1&destination=-7.183407,-78.487692");
   assert.equal(e.geo, "geo:-7.183407,-78.487692?q=-7.183407,-78.487692");
   assert.match(notaFuente({ tipo: "comisaria" }), /2019/);
-  assert.match(notaFuente({ tipo: "salud", actualizado: "2026-09-30" }), /RENIPRESS \(30-09-2026\)/);
+  // la fecha del padrón con el estilo de fechas de la web ("30 set"; con año si no es el de hoy)
+  assert.equal(notaFuente({ tipo: "salud", actualizado: "2026-09-30" }, "2026-12-18"), "Fuente: SUSALUD, RENIPRESS (30 set).");
+  assert.equal(notaFuente({ tipo: "salud", actualizado: "2026-09-30" }, "2027-01-04"), "Fuente: SUSALUD, RENIPRESS (30 set 2026).");
+  assert.equal(notaFuente({ tipo: "bomberos", actualizado: "2026-10-02" }, "2026-12-18"), "Fuente: CGBVP (2 oct); ubicación de CENEPRED/COEN.");
+  assert.equal(notaFuente({ tipo: "otro", fuente: "Municipalidad de Cajamarca" }, "2026-12-18"), "Fuente: Municipalidad de Cajamarca.");
+  assert.equal(notaFuente(null), "");
   assert.equal(tituloTipo(HOSPITAL), "Hospital");
   assert.equal(tituloTipo(CLINICA), "Clínica");
   assert.equal(tituloTipo(PUESTO), "Centro de salud");
   assert.equal(tituloTipo(BOMBEROS), "Bomberos");
+});
+
+test("fechaCorta: '30 set' en el año de hoy, con el año si es de otro; lo que no es fecha queda igual", () => {
+  assert.equal(fechaCorta("2026-09-30", "2026-12-18"), "30 set");
+  assert.equal(fechaCorta("2026-01-05T10:00:00Z", "2026-12-18"), "5 ene");
+  assert.equal(fechaCorta("2025-12-31", "2026-12-18"), "31 dic 2025");
+  assert.equal(fechaCorta("sin fecha", "2026-12-18"), "sin fecha");
+  assert.equal(fechaCorta(null, "2026-12-18"), "");
+});
+
+test("fuentesCortas: una vez por fuente, con la fecha más vieja de cada padrón y sin fecha para el de comisarías", () => {
+  const hoy = "2026-12-18";
+  const puntos = [
+    { tipo: "salud", actualizado: "2026-09-30" },
+    { tipo: "salud", actualizado: "2026-09-12" },
+    { tipo: "comisaria", actualizado: "2026-10-14" },
+    { tipo: "bomberos", actualizado: "2026-10-02" },
+  ];
+  assert.equal(
+    fuentesCortas(puntos, hoy),
+    "SUSALUD, RENIPRESS (12 set) · MININTER, padrón de comisarías de noviembre de 2019 vía CENEPRED · CGBVP (2 oct)"
+  );
+  // sin fecha en un punto: se usa la del otro de la misma fuente; sin ninguna, solo el nombre
+  assert.equal(fuentesCortas([{ tipo: "salud" }, { tipo: "salud", actualizado: "2026-09-30" }], hoy), "SUSALUD, RENIPRESS (30 set)");
+  assert.equal(fuentesCortas([{ tipo: "bomberos" }], hoy), "CGBVP");
+  assert.equal(fuentesCortas([], hoy), "");
+  assert.equal(fuentesCortas(null, hoy), "");
 });

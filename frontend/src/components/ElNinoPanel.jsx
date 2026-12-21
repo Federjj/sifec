@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronRight, History, ShieldAlert, Thermometer, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight, Clock, History, ShieldAlert, Thermometer, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EsqBloque, EsqTarjeta } from "@/components/Esqueleto";
+import { ErrorCarga } from "@/components/EstadoCarga";
+import { Rotulo } from "@/components/Rotulo";
 import { cn } from "@/lib/utils";
+import { useAnchoGrafico } from "@/hooks/useAnchoGrafico";
+import { cifra } from "@/lib/formato";
 import { getIcenSerie } from "@/lib/queries";
 import { EVENTOS_FEN, mesesCortos, valorFEN } from "@/lib/fen";
 import { MESES, MESES_CORTOS } from "@/lib/tiempo";
@@ -9,6 +14,12 @@ import { ENFEN_HEX } from "@/map/palette";
 
 // El Niño costero en gráficos: en qué paso está el Sistema de Alerta del ENFEN, cómo viene
 // el mar frente a la costa norte mes a mes (ICEN) y cómo llovió en otros El Niño.
+// Sobre los rellenos del ENFEN (verde, amarillo, naranja) y el gris de "sin dato" el texto va oscuro
+// (#1F2937): en blanco no llegaba a 4,5:1. La serie del ICEN: consultando -> esqueleto del gráfico;
+// no se pudo -> se dice, con Reintentar, y se grafica el último mes si se tiene.
+const SOBRE_RELLENO = "#1F2937";
+// alto del gráfico del ICEN: más bajo en el celular (el ancho es el real, useAnchoGrafico)
+const altoIcen = (ancho) => (ancho < 480 ? 220 : 240);
 
 const PASOS = [
   { id: "Sin alerta", explica: "No se espera El Niño ni La Niña" },
@@ -43,7 +54,7 @@ function claseIcen(categoria) {
 }
 
 const calida = (p) => /^c[áa]lid/i.test(p.categoria ?? "");
-const signo = (v) => (v >= 0 ? "+" : "") + v.toFixed(2);
+const signo = (v) => (v >= 0 ? "+" : "") + cifra(v, 2); // coma decimal, como lib/lenguaje.js textoMar
 const mesLargo = (mes) => `${MESES[Number(mes.slice(5, 7)) - 1]} ${mes.slice(0, 4)}`;
 
 function Pasos({ actual, quien }) {
@@ -57,18 +68,18 @@ function Pasos({ actual, quien }) {
           <li key={p.id} className="flex flex-1 items-center gap-1">
             <div
               className={cn(
-                "flex h-full flex-1 flex-col justify-center rounded-lg border px-2 py-1.5 text-center",
-                activo ? "font-semibold shadow-md" : "border-border text-muted-foreground"
+                "flex h-full flex-1 flex-col justify-center rounded-lg border px-2 py-2 text-center",
+                activo ? "font-semibold" : "border-border text-muted-foreground"
               )}
-              style={activo ? { background: color, borderColor: color, color: p.id === "Vigilancia" ? "#1F2937" : "#fff" } : undefined}
+              style={activo ? { background: color, borderColor: color, color: SOBRE_RELLENO } : undefined}
               aria-current={activo ? "step" : undefined}
             >
               <span className="text-xs sm:text-sm">{p.id}</span>
-              <span className={cn("text-[0.62rem] leading-tight", activo ? "opacity-90" : "")}>
+              <span className="text-xs font-normal leading-tight">
                 {p.id === "Sin alerta" ? p.explica : `${quien}: ${p.explica.toLowerCase()}`}
               </span>
             </div>
-            {k < PASOS.length - 1 && <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />}
+            {k < PASOS.length - 1 && <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
           </li>
         );
       })}
@@ -76,11 +87,11 @@ function Pasos({ actual, quien }) {
   );
 }
 
-// Barras del ICEN mes a mes; el estimado del ENFEN (ICEN temporal) va punteado al final.
-function GraficoIcen({ puntos }) {
-  const W = 640;
-  const H = 240;
-  const M = { izq: 30, der: 58, arr: 14, aba: 44 }; // abajo: mes, año y "estimado"
+// Barras del ICEN mes a mes; el estimado del ENFEN (ICEN temporal) va punteado al final. W es el
+// ancho real en píxeles (las letras miden 12 px, el texto mínimo de la app, en cualquier pantalla).
+function GraficoIcen({ puntos, W }) {
+  const H = altoIcen(W);
+  const M = { izq: 30, der: 52, arr: 16, aba: 48 }; // abajo: mes, año y "estimado" (renglones de 14)
   const vals = puntos.map((p) => p.valor);
   const yMin = Math.floor(Math.min(-1, ...vals));
   const yMax = Math.ceil(Math.max(2, ...vals));
@@ -92,9 +103,10 @@ function GraficoIcen({ puntos }) {
   const marcas = [];
   for (let v = yMin; v <= yMax; v++) marcas.push(v);
   const ultimoReal = puntos.length - 1 - puntos.filter((p) => p.estimado).length; // los estimados van al final
+  // la línea con el color de su categoría; el rótulo con un tono más oscuro (texto legible sobre blanco)
   const lineas = [
-    { v: 0.5, texto: "cálido", color: "#F58E27" },
-    ...(yMin < -0.7 ? [{ v: -0.7, texto: "frío", color: "#3B82F6" }] : []),
+    { v: 0.5, texto: "cálido", color: "#F58E27", tinta: "#C2410C" },
+    ...(yMin < -0.7 ? [{ v: -0.7, texto: "frío", color: "#3B82F6", tinta: "#1D4ED8" }] : []),
   ];
 
   return (
@@ -107,7 +119,7 @@ function GraficoIcen({ puntos }) {
       {marcas.map((v) => (
         <g key={v}>
           <line x1={M.izq} x2={W - M.der} y1={y(v)} y2={y(v)} stroke="currentColor" strokeOpacity={v === 0 ? 0.45 : 0.1} />
-          <text x={M.izq - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill="currentColor" fillOpacity="0.6">
+          <text x={M.izq - 6} y={y(v) + 4} textAnchor="end" fontSize="12" fill="currentColor" fillOpacity="0.6">
             {v > 0 ? `+${v}` : v}
           </text>
         </g>
@@ -115,7 +127,7 @@ function GraficoIcen({ puntos }) {
       {lineas.map((l) => (
         <g key={l.v}>
           <line x1={M.izq} x2={W - M.der} y1={y(l.v)} y2={y(l.v)} stroke={l.color} strokeDasharray="5 4" strokeWidth="1.5" />
-          <text x={W - M.der + 6} y={y(l.v) + 4} fontSize="11" fill={l.color} fontWeight="600">
+          <text x={W - M.der + 6} y={y(l.v) + 4} fontSize="12" fill={l.tinta} fontWeight="600">
             {l.texto}
           </text>
         </g>
@@ -157,18 +169,19 @@ function GraficoIcen({ puntos }) {
                 x={xValor}
                 y={p.valor >= 0 ? arriba - 4 : arriba + altoBarra + 12}
                 textAnchor={ancla}
-                fontSize="11"
-                fontWeight="700"
+                fontSize="12"
+                fontWeight="600"
                 fill="currentColor"
+                className="tabular-nums"
               >
                 {signo(p.valor)}
               </text>
             )}
             {etiqueta && (
-              <text x={x(k) + ancho / 2} y={H - M.aba + 16} textAnchor="middle" fontSize="11" fill="currentColor" fillOpacity="0.7">
+              <text x={x(k) + ancho / 2} y={H - M.aba + 16} textAnchor="middle" fontSize="12" fill="currentColor" fillOpacity="0.7">
                 {MESES_CORTOS[m - 1]}
                 {conAnio && (
-                  <tspan x={x(k) + ancho / 2} dy="12">
+                  <tspan x={x(k) + ancho / 2} dy="14">
                     {p.mes.slice(0, 4)}
                   </tspan>
                 )}
@@ -177,9 +190,9 @@ function GraficoIcen({ puntos }) {
             {p.estimado && (
               <text
                 x={x(k) + ancho / 2}
-                y={H - M.aba + (conAnio ? 40 : 28)}
+                y={H - M.aba + (conAnio ? 44 : 30)}
                 textAnchor="middle"
-                fontSize="10"
+                fontSize="12"
                 fill="currentColor"
                 fillOpacity="0.6"
               >
@@ -222,16 +235,37 @@ const EVENTOS = EVENTOS_FEN.map((e) => ({
 }));
 
 export default function ElNinoPanel({ enfen, mar, icen, icenTmp, onVerEvento, onCerrar }) {
+  // serie: null mientras se consulta; error: no se pudo (se grafica al menos el último mes, si se tiene)
   const [serie, setSerie] = useState(null);
+  const [errorSerie, setErrorSerie] = useState(false);
+  const vivo = useRef(true);
   useEffect(() => {
-    let vivo = true;
-    getIcenSerie(24)
-      .then((s) => vivo && setSerie(s))
-      .catch(() => vivo && setSerie([])); // sin serie: se grafica al menos el último mes
+    vivo.current = true;
     return () => {
-      vivo = false;
+      vivo.current = false;
     };
   }, []);
+  // devuelve la promesa: "Reintentar" dice "Reintentando…" mientras tanto
+  const pedirSerie = useCallback(
+    () =>
+      getIcenSerie(24).then(
+        (s) => {
+          if (!vivo.current) return;
+          setSerie(Array.isArray(s) ? s : []);
+          setErrorSerie(false);
+        },
+        (e) => {
+          console.error("serie del ICEN", e);
+          if (!vivo.current) return;
+          setErrorSerie(true);
+        }
+      ),
+    []
+  );
+  useEffect(() => {
+    pedirSerie();
+  }, [pedirSerie]);
+  const [refGrafico, anchoGrafico] = useAnchoGrafico({ inicial: 640, minimo: 280 });
 
   // Diálogo modal: Escape cierra, el foco entra al abrir (botón Cerrar), Tab no sale del
   // diálogo y al cerrar vuelve a donde estaba (el chip o el botón de la barra lateral).
@@ -261,9 +295,10 @@ export default function ElNinoPanel({ enfen, mar, icen, icenTmp, onVerEvento, on
     return () => window.removeEventListener("keydown", alTeclado);
   }, [onCerrar]);
 
+  const consultando = serie === null && !errorSerie;
   const reales = serie?.length
     ? serie
-    : icen
+    : icen && !consultando
       ? [{ mes: icen.periodo, valor: icen.valor, categoria: icen.categoria, origen: icen.origen }]
       : [];
   const ultimoMes = reales[reales.length - 1]?.mes;
@@ -276,20 +311,21 @@ export default function ElNinoPanel({ enfen, mar, icen, icenTmp, onVerEvento, on
   const resumen = serie?.length ? resumenSerie(reales) : null;
 
   return (
-    <div className="absolute inset-0 z-[1100] flex items-start justify-center overflow-y-auto bg-black/40 p-3 backdrop-blur-[2px] md:items-center md:p-6">
+    <div className="absolute inset-0 z-[1100] flex items-start justify-center overflow-y-auto bg-black/40 p-3 md:items-center md:p-6">
       <section
         ref={dialogo}
         role="dialog"
         aria-modal="true"
         aria-labelledby="elnino-titulo"
-        className="flex max-h-[min(85vh,44rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+        className="flex max-h-[min(85vh,44rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-panel"
       >
         <header className="flex shrink-0 items-start gap-3 border-b border-border px-4 py-3">
           <div
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-white"
-            style={{ background: ENFEN_HEX[enfen?.corto] ?? "#9CA3AF" }}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg"
+            style={{ background: ENFEN_HEX[enfen?.corto] ?? "#9CA3AF", color: SOBRE_RELLENO }}
+            aria-hidden="true"
           >
-            <ShieldAlert className="h-[18px] w-[18px]" />
+            <ShieldAlert className="h-4 w-4" />
           </div>
           <div className="min-w-0 leading-tight">
             <h2 id="elnino-titulo" className="text-base font-semibold md:text-lg">
@@ -304,33 +340,50 @@ export default function ElNinoPanel({ enfen, mar, icen, icenTmp, onVerEvento, on
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4">
           <div className="space-y-2">
-            <h3 className="text-[0.68rem] font-semibold uppercase tracking-widest text-muted-foreground">
-              Sistema de alerta del ENFEN
-            </h3>
+            <Rotulo icono={ShieldAlert}>Sistema de alerta del ENFEN</Rotulo>
             <Pasos actual={enfen?.corto} quien={enfen?.quien ?? "El Niño costero"} />
             {enfen && (
               <p className="text-sm leading-snug">
                 {enfen.explica} {enfen.accion}
               </p>
             )}
-            {enfen?.atrasado && <p className="text-xs text-nivel-alerta">Puede haber un comunicado más nuevo.</p>}
+            {enfen?.atrasado && (
+              <p className="flex items-start gap-1 text-xs font-medium text-foreground">
+                <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span>Este comunicado tiene más de dos semanas: puede haber uno más nuevo.</span>
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
-            <h3 className="flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-widest text-muted-foreground">
-              <Thermometer className="h-3.5 w-3.5" />
-              Temperatura del mar frente a la costa norte
-            </h3>
+            <Rotulo icono={Thermometer}>Temperatura del mar frente a la costa norte</Rotulo>
             {resumen && <p className="text-sm font-medium leading-snug">{resumen}</p>}
-            {puntos.length ? (
-              <GraficoIcen puntos={puntos} />
-            ) : (
-              <p className="text-sm text-muted-foreground">{serie ? "Sin datos del ICEN todavía." : "Cargando…"}</p>
+            {errorSerie && (
+              <ErrorCarga
+                compacto
+                onReintentar={pedirSerie}
+                texto={
+                  icen
+                    ? "No se pudo cargar la serie del ICEN; se muestra el último mes."
+                    : "No se pudo consultar la temperatura del mar (ICEN). Revisa tu conexión."
+                }
+              />
             )}
+            <div ref={refGrafico} className="w-full">
+              {consultando ? (
+                <EsqTarjeta etiqueta="Consultando la temperatura del mar…">
+                  <EsqBloque className="block w-full" alto={altoIcen(anchoGrafico)} redondeo={8} />
+                </EsqTarjeta>
+              ) : puntos.length ? (
+                <GraficoIcen puntos={puntos} W={anchoGrafico} />
+              ) : (
+                !errorSerie && <p className="text-sm text-muted-foreground">SIFEC aún no tiene datos del ICEN.</p>
+              )}
+            </div>
             <div className="flex flex-wrap gap-x-3 gap-y-1">
               {CLASES_ICEN.map((k) => (
-                <span key={k.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="h-2.5 w-2.5 rounded-sm" style={{ background: k.color }} />
+                <span key={k.id} className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="h-3 w-3 rounded-sm" style={{ background: k.color }} aria-hidden="true" />
                   {k.texto}
                 </span>
               ))}
@@ -348,27 +401,24 @@ export default function ElNinoPanel({ enfen, mar, icen, icenTmp, onVerEvento, on
           </div>
 
           <div className="space-y-2">
-            <h3 className="flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-widest text-muted-foreground">
-              <History className="h-3.5 w-3.5" />
-              Así llovió en otros El Niño
-            </h3>
+            <Rotulo icono={History}>Así llovió en otros El Niño</Rotulo>
             <p className="text-sm leading-snug">
               Mira en el mapa dónde llovió mucho más de lo normal en otros El Niño. Cada evento fue distinto: sirve
               para ver qué zonas se afectaron antes, no para predecir este.
             </p>
             <div className="flex flex-col gap-2">
               {EVENTOS.map((e) => (
-                <div key={e.periodo} className="flex flex-wrap items-center gap-1.5">
+                <div key={e.periodo} className="flex flex-wrap items-center gap-2">
                   <Button variant="secondary" size="sm" onClick={() => onVerEvento(valorFEN(e.periodo, e.trimestres[0]))}>
                     {e.texto}
-                    <span className="ml-1.5 font-normal text-muted-foreground">{mesesCortos(e.trimestres[0])}</span>
+                    <span className="ml-1 font-normal text-muted-foreground">{mesesCortos(e.trimestres[0])}</span>
                   </Button>
                   {e.trimestres.slice(1).map((t) => (
                     <button
                       key={t}
                       type="button"
                       onClick={() => onVerEvento(valorFEN(e.periodo, t))}
-                      className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                      className="rounded-full border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                       aria-label={`${e.texto}, ${mesesCortos(t)}`}
                     >
                       {mesesCortos(t)}

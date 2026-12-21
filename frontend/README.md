@@ -261,8 +261,11 @@ Lo que se lee en 5 segundos al abrir la app (14-10-2026; ajustes de celular del 
   **fuente y hora** ("Desde el centro de Cajamarca · ríos ANA 00:49 · lluvia SENAMHI 00:49", en
   naranja si está desactualizado), el botón por nivel y, en alerta o emergencia, los botones
   `tel:105` y `tel:116` con el pie oficial (SISMATE, INDECI y Defensa Civil).
-- `hooks/useZonaAhora.js`: junta `usePanorama` (`p`), `useRiosVigilados` (`rios`), el origen (GPS o
-  centro de la ciudad), `rio_zona_mapa` (`getZonasRio`) y `caudal_actual` (`getCaudales`, la misma
+- `hooks/useZonaAhora.js`: junta `usePanorama` (`p`), `useRiosVigilados` (`rios`), el origen que le
+  pasa App (`lib/zonaAhora.js origenZona`: el GPS solo mientras `porGps`; tras elegir una ciudad a
+  mano, su centro, aunque `userPos` conserve la última lectura para el punto azul del mapa; el mismo
+  `origen` va en el contexto a Comunidad y al detalle de un reporte, y desde él miden "A dónde
+  acudir" y "Lluvia cerca de ti"), `rio_zona_mapa` (`getZonasRio`) y `caudal_actual` (`getCaudales`, la misma
   caché que el mapa), el titular de la BD (`getTitular`, tabla `titular_zona`, caché 5 min) y, desde el
   24-10-2026, los **ríos del país con trazo** (`getCaucesRios` + `getSenalesCauces`, la misma caché que
   la capa `rio`; `lib/zonaAhora.js riosTrazados` los empareja con `caudal_actual` y los avisos

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { LocateFixed, MapPin } from "lucide-react";
+import { CircleAlert, LocateFixed, MapPin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import CitySelector from "@/components/CitySelector";
 import { marcarGpsVisto } from "@/lib/zonaAhora";
@@ -11,7 +11,7 @@ import { useAltoHoja } from "@/hooks/useAltoHoja";
 // simpac.gps = "visto"; sin localStorage vuelve a salir, aceptable); el botón "Mi ubicación" de la
 // derecha sigue siempre. Si el navegador ya tenía el permiso, App pide el GPS solo y esto no sale.
 //   ciudad     la ciudad elegida (para decir qué se muestra mientras tanto)
-//   city/pickCity   el selector de ciudad (CitySelector); el pickCity que pasa Mapa cancela la
+//   city/pickCity   el selector de ciudad (CitySelector); el pickCity de App cancela la
 //              búsqueda del GPS en curso, así "Elegir mi ciudad" sirve también mientras se busca
 //              (quien ya sabe que su GPS no responde no espera medio minuto) y la lectura que
 //              llegara después no mueve el mapa a otro lado
@@ -58,14 +58,14 @@ export default function OnboardingGps({ ciudad, city, pickCity, geolocate, statu
         role="dialog"
         aria-labelledby="gps-titulo"
         data-tapa-mapa="abajo"
-        className="hoja hoja-entra pointer-events-auto rounded-2xl border border-border bg-card/95 p-4 shadow-2xl backdrop-blur"
+        className="hoja hoja-entra pointer-events-auto rounded-2xl border border-border bg-card p-4 shadow-panel"
       >
         <div className="flex items-start gap-3">
           <div className="gps-disco grid h-12 w-12 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground" aria-hidden="true">
             <LocateFixed className="h-6 w-6" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id="gps-titulo" className="text-lg font-semibold leading-tight">
+            <h2 id="gps-titulo" className="text-base font-semibold leading-6">
               Mira cómo está tu zona
             </h2>
             <p className="mt-1 text-sm leading-snug text-muted-foreground">
@@ -75,16 +75,18 @@ export default function OnboardingGps({ ciudad, city, pickCity, geolocate, statu
           </div>
         </div>
 
+        {/* qué pasa con el GPS, en la escala neutra: el naranja es de los niveles de peligro */}
         {mensaje && (
           <p
             role="status"
             className={
               mensaje.tono === "fallo"
-                ? "mt-3 rounded-lg bg-nivel-alerta/10 px-3 py-2 text-sm font-medium text-nivel-alerta"
+                ? "mt-3 flex items-start gap-2 rounded-lg bg-muted px-3 py-2 text-sm text-foreground"
                 : "mt-3 rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground"
             }
           >
-            {mensaje.texto}
+            {mensaje.tono === "fallo" && <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+            <span className="min-w-0">{mensaje.texto}</span>
           </p>
         )}
 

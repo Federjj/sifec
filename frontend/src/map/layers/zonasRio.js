@@ -1,7 +1,8 @@
 import L from "leaflet";
 import { ShieldAlert } from "lucide-react";
 import {
-  getCaucesRios, getCaucesZonas, getCaudales, getFranjaRio, getIncidentesRio, getRiosVigilados, getSenalesCauces, getSenalesRio, getZonasRio,
+  getCaucesRios, getCaucesZonas, getCaudales, getFranjaRio, getIncidentesRio, getLatido, getRiosVigilados, getSenalesCauces, getSenalesRio,
+  getZonasRio,
 } from "@/lib/queries";
 import { FRASES_RIO_PAIS, textoRio } from "@/lib/lenguaje";
 import { TITULO_NIVEL, caudalDelRio, estadoZona, notaZonas } from "@/lib/zonaRio";
@@ -10,11 +11,14 @@ import {
   notaZonasPais, riosParaZonas, zonasDeCauce,
 } from "@/lib/cauces";
 import { NOTA_SIMULACION, conSimulacion, simularCauce } from "@/lib/simulacion";
+import { cifra } from "@/lib/formato";
+import { lecturaMasNueva } from "@/lib/salud";
 import { NIVEL_HEX, ZONA_HEX, ZONA_OSCURO } from "../palette";
 import { enlaceSeguro, escapeHtml, popupHtml } from "../markers";
 import { iconoLugar } from "../marcadores";
 import { opcionesPopup, popupZonaRio } from "../popups";
 import { rotuloLinea } from "../rotuloLinea";
+import { fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
 
 // Zonas que un río vigilado podría afectar si se desborda (primero el Mashcón; vista rio_zona_mapa):
 //   - la franja rayada: estimación de SIFEC con el relieve (terreno bajo junto al río; Copernicus);
@@ -29,6 +33,9 @@ import { rotuloLinea } from "../rotuloLinea";
 // alejado, si hay señales, un "aura" del color del nivel a lo largo del río (index.css:
 // [data-zoom-banda]). Con aviso hidrológico, o el río en alerta o emergencia, se marcan los centros
 // poblados que SENAMHI nombra en sus avisos del río.
+// Si SIFEC no pudo leer alguna fuente de esas señales (avisos hidrológicos o de lluvia de SENAMHI,
+// ANA; latido del worker, map/saludCapas.js), la nota no dice "ningún río tiene señales": dice que
+// no todo se pudo revisar y qué falló.
 //
 // Ríos del país con trazo de ANA (vista rio_cauce_mapa, lib/cauces.js; el Mashcón no se repite):
 //   - zonas estimadas (vista rio_cauce_zona_mapa, la genera el cargador de relieve: bajo_2m rayada y
@@ -50,7 +57,7 @@ const ACENTO = { atentos: 2, alerta: 3, emergencia: 4 };
 const ESPERA_VISTA_MS = 150; // tras moveend, antes de pedir las zonas de los ríos a la vista
 const MARGEN_VISTA = 0.2; // 20 % alrededor de la vista: un arrastre corto no vuelve a pedir
 const minuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 1 });
+const num = (v) => cifra(v, 1); // coma decimal, como en toda la web (lib/formato.js)
 
 // La señal que manda en un río del país y qué hacer: para el aura, la franja y las zonas.
 function senalYAccion(est) {
@@ -243,13 +250,13 @@ export default {
   refreshMs: 5 * 60_000, // señales de lluvia y avisos: cada 5 min
   // la forma dice de dónde sale la zona (muestras en gris) y el color, el nivel de hoy
   legend: [
-    { forma: "rayado", color: "#475569", label: "Rayada: zona que podría inundarse si el río se desborda (estimación SIFEC con el relieve; también en los ríos del país que la tienen, desde zoom 13)" },
-    { zona: true, color: "#475569", label: "Lisa: zona inundable según el estudio INDECI-PNUD 2005 (Mashcón); tenue: terreno algo más alto, estimación con el relieve" },
+    { forma: "rayado", color: "#6B6B6B", label: "Rayada: zona que podría inundarse si el río se desborda (estimación SIFEC con el relieve; también en los ríos del país que la tienen, desde zoom 13)" },
+    { zona: true, color: "#6B6B6B", label: "Lisa: zona inundable según el estudio INDECI-PNUD 2005 (Mashcón); tenue: terreno algo más alto, estimación con el relieve" },
     { zona: true, color: ZONA_HEX.emergencia, label: "Rojo: el río pasó su nivel de emergencia (ANA) o hay aviso hidrológico rojo (SENAMHI)" },
     { zona: true, color: ZONA_HEX.alerta, label: "Naranja: pasó su nivel de alerta (ANA) o hay aviso hidrológico naranja" },
     { zona: true, color: ZONA_HEX.atentos, label: "Ámbar, atentos: señales de crecida o de lluvia fuerte en su cuenca" },
     { zona: true, color: ZONA_HEX.sin_senales, label: "Azul: zona que podría inundarse si el río se desborda, hoy sin señales de crecida" },
-    { forma: "punto", color: "#0F172A", label: "Lugar que SENAMHI nombra como posible afectado (con aviso del río)" },
+    { forma: "punto", color: "#0A0A0A", label: "Lugar que SENAMHI nombra como posible afectado (con aviso del río)" },
     {
       forma: "linea",
       color: ZONA_HEX.alerta,
@@ -274,12 +281,15 @@ export default {
       // los ríos del país son opcionales: si fallan quedan los círculos de antes
       getCaucesRios().catch((e) => (console.error("capa zona: ríos del país", e), null)),
       getSenalesCauces().catch((e) => (console.error("capa zona: avisos de los ríos del país", e), null)),
-    ]).then(([caudales, rios, zonas, senales, incidentes, cauces, senalesCauces]) => ({
+      // latido del worker: qué fuentes de las señales no se pudieron leer (textos cortos)
+      getLatido().catch(() => null),
+    ]).then(([caudales, rios, zonas, senales, incidentes, cauces, senalesCauces, latido]) => ({
       caudales, rios, zonas, senales, incidentes,
       cauces: cauces ? aligerar(cauces) : null, // las geometrías quedan en lib/cauces.js GEOMETRIAS
       senalesCauces: senalesCauces ?? [],
+      fallas: fallasCapa(latido, "zona", { anaUltima: lecturaMasNueva(caudales) }),
     })),
-  render(group, { caudales, rios, zonas, senales, incidentes, cauces = null, senalesCauces = [] }, { map, avisar }) {
+  render(group, { caudales, rios, zonas, senales, incidentes, cauces = null, senalesCauces = [], fallas = [] }, { map, avisar }) {
     const vigilados = rios ?? [];
     const estados = [];
     let simulada = false;
@@ -353,7 +363,8 @@ export default {
     let conZonas = []; // nombres de los ríos con zonas estimadas dibujadas (seguirZonas)
     let notaBase = "";
     // la nota se completa después: la franja y las zonas llegan aparte
-    const avisarNota = () => avisar?.(`${notaBase} ${notaZonasPais({ conZonas, franjas, sinVista: map.getZoom() < ZONAS_DESDE })}`.trim());
+    const avisarNota = () =>
+      avisar?.(notaCapa(`${notaBase} ${notaZonasPais({ conZonas, franjas, sinVista: map.getZoom() < ZONAS_DESDE })}`.trim(), fallas));
     for (const rio0 of emparejados) {
       const id = rio0.fila.rio_ana;
       const sim = simularCauce({ rioAna: id, lecturas: rio0.lecturas, avisos_hidro: avisosDe(senalesCauces, id) });
@@ -361,7 +372,10 @@ export default {
       const rio = sim.activa ? { ...rio0, lecturas: sim.lecturas } : rio0;
       const est = estadoRio({ lecturas: sim.lecturas, avisos_hidro: sim.avisos_hidro });
       const g = GEOMETRIAS.get(id);
-      if (!g?.lejos.length || (!rio.lecturas.length && !est.zona.avisoHidro)) continue; // la capa `rio` tampoco lo resalta
+      // sin lectura ni aviso no hay nivel: ni aura ni zonas. Un río sin estación de medición (la capa
+      // `rio` lo dibuja en gris punteado) tampoco: su zona en azul se leería «hoy sin señales de
+      // crecida», y SIFEC no lo sabe
+      if (!g?.lejos.length || (!rio.lecturas.length && !est.zona.avisoHidro)) continue;
       nacionales.push(rio);
       estadosPais.set(id, est);
       if (!esFuerte(est)) continue;
@@ -411,13 +425,17 @@ export default {
       }).addTo(group);
     }
 
+    // ningún río vigilado con señales y una fuente de las señales sin leer: "sin revisar", no "sin señales"
+    const sinSenales = estados.every((e) => e.estado.nivel === "sin_senales");
     const nota = [
-      rios == null || zonas == null ? "Las zonas del río Mashcón aún no están cargadas." : notaZonas(estados),
+      rios == null || zonas == null
+        ? notaZonasConFallas("Las zonas del río Mashcón aún no están cargadas.", { fallas })
+        : notaZonasConFallas(notaZonas(estados), { sinSenales, fallas }),
       notaAuras(fuertes),
     ]
       .filter(Boolean)
       .join(" ");
     notaBase = simulada ? `${NOTA_SIMULACION} ${nota}` : nota;
-    return `${notaBase} ${notaZonasPais({ conZonas, franjas, sinVista: map.getZoom() < ZONAS_DESDE })}`.trim();
+    return notaCapa(`${notaBase} ${notaZonasPais({ conZonas, franjas, sinVista: map.getZoom() < ZONAS_DESDE })}`.trim(), fallas);
   },
 };

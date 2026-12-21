@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  getAlertasProximas,
   getAlertasVigentes,
   getCaudales,
   getComunicadoENFEN,
@@ -7,75 +8,135 @@ import {
   getLatido,
   getLluvia24h,
   getLluviaAhora,
+  getUltimaLecturaCaudal,
 } from "@/lib/queries";
-import { frasesEstado } from "@/lib/nivel";
+import { frasesEstado, previsionDe } from "@/lib/nivel";
+import { mismoDepto } from "@/lib/departamento";
 import { referenciaLluvia, resumenLluvia, textoEnfen, textoMar, textoPacifico } from "@/lib/lenguaje";
-import { fechaPeru, horasDesde } from "@/lib/tiempo";
+import { horasDesde } from "@/lib/tiempo";
+import {
+  anaAtrasada,
+  coberturaRios,
+  fallasDeSalud,
+  frescura,
+  lecturaMasNueva,
+  lectorFalla,
+  lectorSinConfirmar,
+  momentoLectura,
+  saludDeLatidos,
+} from "@/lib/salud";
+import { TOPE_BOTON_MS, aLoSumo } from "@/lib/redTope";
 
 const CADA_MS = 10 * 60_000; // la ingesta es horaria: 10 min sobra
 const MIN_ENTRE_CARGAS_MS = 60_000;
 const DESACTUALIZADO_H = 3; // la ingesta corre cada hora: 3 h sin correr es que algo se cayó
 const LLUVIA_DESACTUALIZADA_H = 1.5; // lluvia_nacional corre cada 30 min: tres vueltas sin correr
 
-// Qué no respondió en la última corrida de la ingesta y de lluvia_nacional (latido.resumen.fallas).
-function avisosDeFallas(fallas = [], fallasLluvia = []) {
-  const avisos = [];
-  if (fallas.includes(`ana:${fechaPeru()}`)) avisos.push("ANA no respondió en la última actualización: los ríos pueden estar atrasados.");
-  const series = fallas.find((f) => f.startsWith("senamhi:series:"));
-  if (series) {
-    const [malas, total] = series.split(":").pop().split("/").map(Number);
-    if (malas === total) avisos.push("SENAMHI no respondió en la última actualización: la lluvia de las últimas 24 h puede estar atrasada.");
-  }
-  if (fallasLluvia.includes("umbrales")) {
-    avisos.push("SENAMHI no respondió en la última consulta de lluvia por estación: la lluvia de la última hora puede estar atrasada.");
-  }
-  return avisos;
-}
-
-// Panorama para la zona del usuario (`depto`) y el país: alertas, El Niño en palabras y
-// lluvia (la de la última hora con su referencia, y la de las últimas 24 h). Se recarga cada
-// 10 min y al volver a la pestaña. Mientras no hay datos (o si falla la consulta) no se
-// afirma nada: el estado queda "Sin datos".
+// Panorama para la zona del usuario (`depto`) y el país: alertas, El Niño en palabras, lluvia (la de
+// la última hora con su referencia, y la de las últimas 24 h), ríos de ANA y la salud de las fuentes.
+// Se recarga cada 10 min, al volver a la pestaña y al volver la conexión. Cada consulta se aplica
+// apenas llega (una colgada no frena a las demás) y una que falla conserva lo que ya había. Mientras
+// no hay datos (o si falla la consulta) no se afirma nada: el estado queda "Sin datos".
+//
+// Además de lo de siempre (frasesEstado de lib/nivel.js, alertas, enfen, icen, icenTmp, mar,
+// pacifico, lluvia, avisos, actualizado, sinConexion, desactualizado, lluviaActualizada,
+// lluviaDesactualizada), devuelve:
+//   refresh        vuelve a pedir todo; la promesa termina cuando terminan todas las consultas o, a lo
+//                  sumo, a los 20 s (lib/redTope.js TOPE_BOTON_MS): un botón "Reintentar" no queda
+//                  ocupado aunque una consulta siga en camino (su resultado se aplica al llegar)
+//   listos         { [consulta]: true } las que ya terminaron al menos una vez, bien o mal (indices,
+//                  alertas, enfen, latido, caudales, lluvia, lluviaAhora, proximas): "en camino" es
+//                  !listos[k]
+// Las alertas siguen el contrato de niveles del titular y del push (lib/nivel.js nivelEfectivo: un aviso
+// que llega a una parte del departamento cuenta como aviso). De frasesEstado, además de los niveles y
+// las frases:
+//   avisosAqui     los avisos de SENAMHI por lluvias de la zona, UNO por aviso: { referencia, nivel (el
+//                  color oficial más alto), nivelEfectivo (el que cuenta), color, parcial, detalle,
+//                  cobertura, enCapital, etiqueta ("Aviso rojo en parte"), texto (la frase del titular) }
+//   hidroAqui      los avisos hidrológicos de SENAMHI de la zona, uno por aviso: { referencia, nivel,
+//                  nivelEfectivo, color, parcial, rio, sinSentido, km, ciudad, detalle, etiqueta, texto }
+//   riosAqui       los ríos de ANA de la zona en alerta o emergencia: { referencia, nivel (el de ANA),
+//                  nivelEfectivo, parcial, detalle, valor, umbral, zona, lat, lon, enCapital } y, si su
+//                  estación queda lejos de la ciudad de referencia, estacion, rio, km y ciudad
+//   proximas       las filas de los avisos por lluvias que empiezan en los próximos 3 días (lib/queries.js
+//                  getAlertasProximas: tipo, referencia, zona, nivel, detalle, desde, hasta, cobertura,
+//                  en_capital), de todo el país; null mientras carga, si falló sin nada antes (ver
+//                  errores.proximas) o si la base aún no tiene el modelo por zona; [] si no hay ninguno
+//   prevision      lo que SENAMHI prevé para la zona en los días que vienen y sube su nivel (la frase
+//                  del titular y del push: lib/nivel.js previsionDe, con nivelLocal): { clave, referencia,
+//                  dia, diaTexto, nivel, nivelOficial, color, colorMax, parcial, texto, detalle } o null
+//   anaAtrasada    ANA no está enviando datos (lib/salud.js anaAtrasada; false sin los caudales)
+//   avisosSinConfirmar  no se puede confirmar que SIFEC leyó los avisos de SENAMHI (su latido falló,
+//                  falta o aún no llega: lib/salud.js lectorSinConfirmar): no se dice "no hay avisos"
+//   salud          { [servicio]: { ts, ok, fallas, desde, viejo } } de cada fila de latido
+//   frescura       { ana: { ultima, edadH }, anaDepto: { ultima, edadH } }: la lectura de ANA más
+//                  nueva (fecha + hora del dato, no el latido) del país y de la zona
+//   riosConocidos  estaciones de ANA con nivel de alerta en la zona, con o sin lectura (sin ninguna en
+//                  caudal_actual pero con historial en lectura_caudal: 1, como mínimo conocido)
+//   riosMedidos    las que tienen una lectura de las últimas 6 h
+//   riosConDato    las que tienen una lectura que el semáforo usa (30 h; 6 h con ANA atrasada)
+//   fallasFuentes  [{ servicio, codigo, fuente, texto, ts, desde }]: qué no se pudo leer (lib/salud.js);
+//                  `avisos` son sus textos menos los del pronóstico (los dice la franja)
+//   errores        { [consulta]: true | false } de la última vez que se pidió cada una
+//   ultimoOk       ISO de la última vez que llegaron las alertas
+//   fallando       alguna consulta falló en su último intento
 export function usePanorama(depto) {
   const [datos, setDatos] = useState({
-    indices: [], alertas: null, enfen: null, latido: null, caudales: [], lluvia: { depto: null, filas: [] }, lluviaAhora: null,
+    indices: [], alertas: null, enfen: null, latido: null, caudales: null, lluvia: { depto: null, filas: [] }, lluviaAhora: null,
+    proximas: null,
   });
   const [errores, setErrores] = useState({});
+  const [listos, setListos] = useState({});
+  const [ultimoOk, setUltimoOk] = useState(null);
+  // respaldo de caudal_actual (solo ayer y hoy): la última lectura del historial, del país y de la zona
+  const [respaldoPais, setRespaldoPais] = useState(undefined);
+  const [respaldoDepto, setRespaldoDepto] = useState({ depto: null, iso: undefined, error: false });
   const ultima = useRef(0);
+  const turno = useRef(0);
   const deptoActual = useRef(depto);
   deptoActual.current = depto;
 
-  const cargar = useCallback(async () => {
+  const marcar = useCallback((k, fallo) => setErrores((e) => (Boolean(e[k]) === fallo ? e : { ...e, [k]: fallo })), []);
+  const terminada = useCallback((k) => setListos((l) => (l[k] ? l : { ...l, [k]: true })), []);
+
+  const cargar = useCallback(() => {
     ultima.current = Date.now();
+    const t = ++turno.current;
     const pedidos = {
-      indices: getIndices(),
-      alertas: getAlertasVigentes(),
-      enfen: getComunicadoENFEN(),
-      latido: getLatido(),
-      caudales: getCaudales(),
-      lluvia: depto ? getLluvia24h(depto).then((filas) => ({ depto, filas })) : Promise.resolve({ depto, filas: [] }),
-      lluviaAhora: getLluviaAhora(), // la misma caché de 5 min que la capa del mapa
+      indices: getIndices,
+      alertas: getAlertasVigentes,
+      enfen: getComunicadoENFEN,
+      latido: getLatido,
+      caudales: getCaudales,
+      lluvia: () => (depto ? getLluvia24h(depto).then((filas) => ({ depto, filas })) : { depto, filas: [] }),
+      lluviaAhora: getLluviaAhora, // la misma caché de 5 min que la capa del mapa
+      proximas: getAlertasProximas, // los avisos que empiezan en los próximos 3 días (5 min de caché)
     };
-    const claves = Object.keys(pedidos);
-    const res = await Promise.allSettled(Object.values(pedidos));
-    const nuevosErrores = {};
-    setDatos((prev) => {
-      const nuevo = { ...prev };
-      res.forEach((r, i) => {
-        const k = claves[i];
-        if (r.status === "rejected") {
-          console.error(k, r.reason);
-          nuevosErrores[k] = true;
-          return;
-        }
-        // una respuesta de un departamento anterior (cambio de ciudad en vuelo) se descarta
-        if (k === "lluvia" && r.value.depto !== deptoActual.current) return;
-        nuevo[k] = r.value;
-      });
-      return nuevo;
-    });
-    setErrores(nuevosErrores);
-  }, [depto]);
+    return Promise.allSettled(
+      Object.entries(pedidos).map(([k, pedir]) =>
+        Promise.resolve()
+          .then(pedir)
+          .then(
+            (v) => {
+              // una respuesta de una vuelta anterior o de otro departamento se descarta
+              if (t !== turno.current || (k === "lluvia" && v.depto !== deptoActual.current)) return;
+              setDatos((d) => ({ ...d, [k]: v }));
+              marcar(k, false);
+              terminada(k);
+              if (k === "alertas") setUltimoOk(new Date().toISOString());
+            },
+            (e) => {
+              if (t !== turno.current) return;
+              console.error(k, e);
+              marcar(k, true);
+              terminada(k);
+            }
+          )
+      )
+    );
+  }, [depto, marcar, terminada]);
+  // para los botones: espera a las consultas, pero no más de TOPE_BOTON_MS
+  const refresh = useCallback(() => aLoSumo(cargar(), TOPE_BOTON_MS), [cargar]);
 
   useEffect(() => {
     cargar();
@@ -84,57 +145,154 @@ export function usePanorama(depto) {
       if (document.visibilityState === "visible" && Date.now() - ultima.current > MIN_ENTRE_CARGAS_MS) cargar();
     };
     document.addEventListener("visibilitychange", alVolver);
+    window.addEventListener("online", cargar); // volvió la red: no esperar a la próxima vuelta
     return () => {
       clearInterval(id);
       document.removeEventListener("visibilitychange", alVolver);
+      window.removeEventListener("online", cargar);
     };
   }, [cargar]);
 
-  const { indices, alertas, enfen, latido, caudales } = datos;
-  // la lluvia solo cuenta si es del departamento que se está mirando
-  const lluvia = datos.lluvia.depto === depto ? datos.lluvia.filas : [];
-  const indice = (f) => indices.find((r) => r.fuente === f) ?? null;
-  const ingesta = latido?.find((l) => l.servicio === "ingesta") ?? null;
-  const actualizado = ingesta?.ts ?? null;
-  const nacional = latido?.find((l) => l.servicio === "lluvia_nacional") ?? null;
-  // solo el worker nuevo escribe 'alertas', y con número solo si en su última corrida evaluó
-  // las estaciones: recién entonces cada lectura de lluvia_senamhi_actual pasó por la regla y
-  // se puede decir "ninguna pasa". Con null (migración pendiente, capa caída, ninguna
-  // evaluable) no se afirma: puede que esas lecturas nunca hayan pasado por la regla.
-  const lluviaRevisada =
-    nacional?.resumen?.alertas != null && Array.isArray(datos.lluviaAhora) && !errores.lluviaAhora;
+  const { caudales } = datos;
+  // caudal_actual solo guarda ayer y hoy: sin ninguna lectura (del país o con nivel de alerta en la
+  // zona) se busca la última en el historial, para decir desde cuándo no hay datos
+  const sinLecturaPais = Array.isArray(caudales) && !lecturaMasNueva(caudales);
+  const sinLecturaDepto =
+    Array.isArray(caudales) && Boolean(depto) && !caudales.some((c) => c.umbral_alerta != null && c.valor != null && mismoDepto(c.departamento, depto));
 
-  // Qué vigila SIFEC en la zona: ríos con nivel de alerta de ANA y estaciones de SENAMHI
-  // con lluvia de la última hora y referencia (las que la regla puede revisar). `lluviaFuera`:
-  // las mismas estaciones en el resto del país (en todo el país sin departamento).
-  const cobertura = {
-    rios: caudales.filter((c) => c.departamento === depto && c.umbral_alerta != null && c.valor != null).length,
-    lluvia: lluviaRevisada
-      ? datos.lluviaAhora.filter((e) => e.departamento === depto && referenciaLluvia(e).evaluable).length
-      : 0,
-    lluviaFuera: lluviaRevisada
-      ? datos.lluviaAhora.filter((e) => (!depto || e.departamento !== depto) && referenciaLluvia(e).evaluable).length
-      : 0,
-    lluviaRevisada,
-  };
+  useEffect(() => {
+    if (!sinLecturaPais) {
+      marcar("ultimaLectura", false); // ya no hace falta: su falla tampoco cuenta
+      return undefined;
+    }
+    let vivo = true;
+    getUltimaLecturaCaudal().then(
+      (f) => {
+        if (!vivo) return;
+        setRespaldoPais(f ? momentoLectura(f) : null);
+        marcar("ultimaLectura", false);
+      },
+      (e) => {
+        console.error("última lectura de ANA", e);
+        if (vivo) marcar("ultimaLectura", true);
+      }
+    );
+    return () => {
+      vivo = false;
+    };
+  }, [sinLecturaPais, caudales, marcar]);
 
-  return {
-    ...frasesEstado(alertas, depto, cobertura, Boolean(errores.alertas)),
-    alertas,
-    enfen: textoEnfen(enfen),
-    // valores crudos para el gráfico de El Niño
-    icen: indice("ICEN"),
-    icenTmp: indice("ICEN_TMP"),
-    mar: textoMar(indice("ICEN"), indice("ICEN_TMP")),
-    pacifico: textoPacifico(indice("RONI")),
-    lluvia: resumenLluvia(lluvia, depto),
-    avisos: avisosDeFallas(ingesta?.resumen?.fallas, nacional?.resumen?.fallas),
-    actualizado,
-    sinConexion: Boolean(errores.latido && errores.alertas),
-    desactualizado: actualizado != null && horasDesde(actualizado) >= DESACTUALIZADO_H,
-    // la lluvia de la última hora tiene su propia tarea (y su propio reloj)
-    lluviaActualizada: nacional?.ts ?? null,
-    lluviaDesactualizada: nacional?.ts != null && (Date.now() - Date.parse(nacional.ts)) / 3_600_000 >= LLUVIA_DESACTUALIZADA_H,
-    refresh: cargar,
-  };
+  useEffect(() => {
+    if (!sinLecturaDepto) {
+      marcar("ultimaLecturaZona", false);
+      return undefined;
+    }
+    let vivo = true;
+    getUltimaLecturaCaudal(depto).then(
+      (f) => {
+        if (!vivo) return;
+        setRespaldoDepto({ depto, iso: f ? momentoLectura(f) : null, error: false });
+        marcar("ultimaLecturaZona", false);
+      },
+      (e) => {
+        console.error("última lectura de ANA de la zona", e);
+        if (!vivo) return;
+        setRespaldoDepto((r) => (r.depto === depto && r.iso !== undefined ? r : { depto, iso: null, error: true }));
+        marcar("ultimaLecturaZona", true);
+      }
+    );
+    return () => {
+      vivo = false;
+    };
+  }, [sinLecturaDepto, depto, caudales, marcar]);
+
+  return useMemo(() => {
+    const ahora = Date.now();
+    const { indices, alertas, enfen, latido } = datos;
+    // la lluvia solo cuenta si es del departamento que se está mirando
+    const lluvia = datos.lluvia.depto === depto ? datos.lluvia.filas : [];
+    const indice = (f) => indices.find((r) => r.fuente === f) ?? null;
+    const ingesta = latido?.find((l) => l.servicio === "ingesta") ?? null;
+    const actualizado = ingesta?.ts ?? null;
+    const nacional = latido?.find((l) => l.servicio === "lluvia_nacional") ?? null;
+    // solo el worker nuevo escribe 'alertas', y con número solo si en su última corrida evaluó
+    // las estaciones: recién entonces cada lectura de lluvia_senamhi_actual pasó por la regla y
+    // se puede decir "ninguna pasa". Con null (migración pendiente, capa caída, ninguna
+    // evaluable) no se afirma: puede que esas lecturas nunca hayan pasado por la regla.
+    const lluviaRevisada = nacional?.resumen?.alertas != null && Array.isArray(datos.lluviaAhora) && !errores.lluviaAhora;
+    const lluviaCargando = (datos.lluviaAhora == null && !errores.lluviaAhora) || (latido == null && !errores.latido);
+
+    // Salud de las fuentes y frescura de ANA: la hora del dato, no la del latido
+    const salud = saludDeLatidos(latido ?? [], ahora);
+    const ultimaPais = lecturaMasNueva(caudales ?? []) ?? (sinLecturaPais ? respaldoPais ?? null : null);
+    // sin los caudales todavía no se sabe de cuándo es el dato: no se afirma que ANA esté atrasada
+    const atrasada = Array.isArray(caudales) && anaAtrasada(salud, ultimaPais, ahora);
+    const rios = coberturaRios(caudales ?? [], depto, { ahora, atrasada });
+    const respaldoListo = respaldoDepto.depto === depto && respaldoDepto.iso !== undefined;
+    const ultimaDepto = rios.ultima ?? (sinLecturaDepto && respaldoListo ? respaldoDepto.iso : null);
+    const riosConocidos = rios.conocidos || (ultimaDepto ? 1 : 0);
+    const fallasFuentes = fallasDeSalud(salud, { anaUltima: ultimaPais, atrasada });
+
+    // Qué vigila SIFEC en la zona: ríos con nivel de alerta de ANA y estaciones de SENAMHI
+    // con lluvia de la última hora y referencia (las que la regla puede revisar). `lluviaFuera`:
+    // las mismas estaciones en el resto del país (en todo el país sin departamento).
+    const cobertura = {
+      rios: rios.conDato,
+      riosConocidos,
+      riosConDato: rios.conDato,
+      // sin caudales todavía, o sin saber aún si la zona tiene historial
+      riosCargando: (caudales == null && !errores.caudales) || (sinLecturaDepto && !respaldoListo),
+      errorRios: (caudales == null && Boolean(errores.caudales)) || (sinLecturaDepto && respaldoListo && respaldoDepto.error),
+      anaUltima: ultimaDepto,
+      anaAtrasada: atrasada,
+      avisosCaidos: lectorFalla(salud, "avisos"),
+      // sin latido de los avisos (aún no llega o no se pudo consultar) tampoco se afirma "no hay avisos"
+      avisosSinConfirmar: lectorSinConfirmar(salud, "avisos"),
+      lluvia: lluviaRevisada
+        ? datos.lluviaAhora.filter((e) => mismoDepto(e.departamento, depto) && referenciaLluvia(e).evaluable).length
+        : 0,
+      lluviaFuera: lluviaRevisada
+        ? datos.lluviaAhora.filter((e) => (!depto || !mismoDepto(e.departamento, depto)) && referenciaLluvia(e).evaluable).length
+        : 0,
+      lluviaRevisada,
+      lluviaCargando,
+    };
+
+    const estado = frasesEstado(alertas, depto, cobertura, Boolean(errores.alertas), { ahora });
+    return {
+      ...estado,
+      alertas,
+      proximas: datos.proximas,
+      prevision: previsionDe(datos.proximas, depto, estado.nivelLocal, ahora),
+      enfen: textoEnfen(enfen),
+      // valores crudos para el gráfico de El Niño
+      icen: indice("ICEN"),
+      icenTmp: indice("ICEN_TMP"),
+      mar: textoMar(indice("ICEN"), indice("ICEN_TMP")),
+      pacifico: textoPacifico(indice("RONI")),
+      lluvia: resumenLluvia(lluvia, depto),
+      // qué no se pudo leer, en palabras (el pronóstico lo dice su franja)
+      avisos: fallasFuentes.filter((f) => f.servicio !== "pronostico").map((f) => f.texto),
+      fallasFuentes,
+      // latido de la ingesta: cuándo corrió por última vez (no de cuándo es el dato: ver frescura)
+      actualizado,
+      sinConexion: Boolean(errores.latido && errores.alertas),
+      desactualizado: actualizado != null && horasDesde(actualizado) >= DESACTUALIZADO_H,
+      // la lluvia de la última hora tiene su propia tarea (y su propio reloj)
+      lluviaActualizada: nacional?.ts ?? null,
+      lluviaDesactualizada: nacional?.ts != null && (ahora - Date.parse(nacional.ts)) / 3_600_000 >= LLUVIA_DESACTUALIZADA_H,
+      salud,
+      anaAtrasada: atrasada,
+      avisosSinConfirmar: cobertura.avisosSinConfirmar,
+      frescura: { ana: frescura(ultimaPais, ahora), anaDepto: frescura(ultimaDepto, ahora) },
+      riosConocidos,
+      riosMedidos: rios.medidos,
+      riosConDato: rios.conDato,
+      errores,
+      listos,
+      ultimoOk,
+      fallando: Object.values(errores).some(Boolean),
+      refresh,
+    };
+  }, [datos, errores, listos, ultimoOk, depto, caudales, sinLecturaPais, sinLecturaDepto, respaldoPais, respaldoDepto, refresh]);
 }

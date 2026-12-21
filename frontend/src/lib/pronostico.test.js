@@ -6,13 +6,16 @@ import {
   atrasado,
   centroCiudad,
   emitidoTexto,
+  enlacePronostico,
   etiquetaDia,
   fechaDeOpcion,
   franja,
   localidadCercana,
+  notaAtraso,
   notaPronostico,
   pronosticoLocal,
   temps,
+  urlLocalidad,
 } from "./pronostico.js";
 
 // Fila de ejemplo de pronostico_vigente (contrato §3.4 de la especificación).
@@ -135,4 +138,66 @@ test("nota de la capa: categorías sin los ceros y aviso de atraso", () => {
   assert.equal(notaPronostico(filas, "2026-09-24", "2026-09-23"), "SENAMHI no tiene pronóstico por localidad para ese día.");
   const viejas = filas.map((f) => ({ ...f, emision: "2026-09-18" }));
   assert.match(notaPronostico(viejas, "2026-09-23", "2026-09-23"), /Emitido el vie 18 set: SENAMHI no lo actualiza los fines de semana ni feriados\.$/);
+});
+
+test("localidad de otro lugar: con GPS se nombra aunque esté a menos de 10 km", () => {
+  const filas = [CAJAMARCA];
+  // a ~5 km: "ok" (el pronóstico sirve) pero no es tu localidad
+  const c = localidadCercana(filas, -7.1225, -78.4931);
+  assert.equal(c.estado, "ok");
+  assert.equal(c.otraLocalidad, true);
+  // a ~1 km: es la tuya
+  assert.equal(localidadCercana(filas, -7.1585, -78.4931).otraLocalidad, false);
+  const gps = pronosticoLocal({ filas, porGps: true, userPos: [-7.1225, -78.4931], hoy: "2026-09-23" });
+  assert.equal(gps.estado, "ok");
+  assert.equal(gps.otraLocalidad, true);
+  assert.equal(gps.localidad.otraLocalidad, undefined); // va aparte, no dentro de la localidad
+  // eligiendo la ciudad, la localidad es la de la ciudad
+  assert.equal(pronosticoLocal({ filas, ciudad: { name: "Cajamarca", localidad: "06-0011" }, hoy: "2026-09-23" }).otraLocalidad, false);
+});
+
+test("enlace del pronóstico: la página del observatorio en lugar de la vieja de www.senamhi.gob.pe", () => {
+  const OBS = "https://observatorio.senamhi.gob.pe/investigadores/tiempo/pronosticos";
+  // la vista pronostico_vigente todavía arma la URL vieja (redirige a la portada del observatorio)
+  assert.equal(enlacePronostico(CAJAMARCA.url), OBS);
+  assert.equal(enlacePronostico(null), OBS);
+  assert.equal(urlLocalidad("06-0011"), OBS);
+  // una URL que ya no es del sitio viejo se respeta
+  assert.equal(enlacePronostico("https://observatorio.senamhi.gob.pe/x"), "https://observatorio.senamhi.gob.pe/x");
+  // la franja de tu localidad lleva el enlace nuevo
+  const p = pronosticoLocal({ filas: [CAJAMARCA], ciudad: { name: "Cajamarca", localidad: "06-0011" }, hoy: "2026-09-23" });
+  assert.equal(p.localidad.url, OBS);
+  const sinFila = pronosticoLocal({ filas: [CAJAMARCA], ciudad: { name: "Jaén", localidad: "06-0099" }, hoy: "2026-09-23" });
+  assert.equal(sinFila.localidad.url, OBS);
+});
+
+test("nota de atraso: no culpa a SENAMHI si el que falla es el lector de SIFEC", () => {
+  const hoy = "2026-12-18";
+  // el lector anda y SENAMHI no publica hace 4 días: el texto de siempre
+  assert.equal(notaAtraso("2026-12-14", { hoy }), "SENAMHI no publica un pronóstico más nuevo desde el lun 14 dic (no lo actualiza los fines de semana ni feriados).");
+  assert.equal(notaAtraso("2026-12-16", { hoy }), null);
+  // el lector falló: lo dice SIFEC, con el día de lo que se muestra
+  assert.equal(notaAtraso("2026-12-16", { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del mié 16 dic.");
+  assert.equal(notaAtraso("2026-12-14", { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del lun 14 dic.");
+  // con el de anoche no hay nada que decir
+  assert.equal(notaAtraso("2026-12-17", { hoy, lectorFalla: true }), null);
+  assert.equal(notaAtraso(null, { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.");
+  assert.equal(notaAtraso(null, { hoy }), null);
+  // de otro año, con el año
+  assert.equal(notaAtraso("2026-12-30", { hoy: "2027-01-04" }), "SENAMHI no publica un pronóstico más nuevo desde el mié 30 dic 2026 (no lo actualiza los fines de semana ni feriados).");
+  // en la franja
+  const filas = [fila({ fecha: hoy, emision: "2026-12-16" })];
+  const p = pronosticoLocal({ filas, ciudad: { name: "Cajamarca", localidad: "06-0011" }, hoy, lectorFalla: true });
+  assert.equal(p.estado, "ok");
+  assert.equal(p.notaAtraso, "SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del mié 16 dic.");
+  assert.equal(pronosticoLocal({ filas, ciudad: { name: "Cajamarca", localidad: "06-0011" }, hoy }).notaAtraso, null);
+  const sin = pronosticoLocal({ filas, ciudad: { name: "Lima", localidad: "15-0001" }, hoy, lectorFalla: true });
+  assert.equal(sin.estado, "sin_datos");
+  assert.equal(sin.notaAtraso, "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.");
+  assert.equal(pronosticoLocal({ filas: undefined }).notaAtraso, null);
+  // en la capa
+  const viejas = [fila({ fecha: hoy, emision: "2026-12-14" })];
+  assert.equal(notaPronostico(viejas, hoy, hoy, { lectorFalla: true }), "Hoy, vie 18: lluvia en 1 localidad. SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del lun 14 dic.");
+  assert.equal(notaPronostico(viejas, hoy, hoy), "Hoy, vie 18: lluvia en 1 localidad. Emitido el lun 14 dic: SENAMHI no lo actualiza los fines de semana ni feriados.");
+  assert.equal(notaPronostico(viejas, "2026-12-20", hoy, { lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI: no hay pronóstico por localidad para ese día.");
 });

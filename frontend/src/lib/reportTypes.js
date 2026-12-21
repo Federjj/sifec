@@ -2,10 +2,10 @@
 // frontend: los ids y subtipos deben coincidir con el CHECK de report.tipo y
 // report.subtipo en la BD (supabase/migrations/20260922191903_comunidad_uuid_y_permisos.sql).
 export const REPORT_TYPES = [
-  { id: "inundacion", label: "Inundación", color: "#3B3BEB", labelpers: "Inunda- ción" },
-  { id: "huayco", label: "Huayco / deslizamiento", color: "#EB3B3B", labelpers: "Huayco / desliza- miento" },
-  { id: "lluvia_intensa", label: "Lluvia intensa", color: "#3BEBEB", labelpers: "Lluvia intensa" },
-  { id: "via_bloqueada", label: "Vía bloqueada", color: "#111111", labelpers: "Vía bloque- ada" },
+  { id: "inundacion", label: "Inundación", color: "#3B3BEB" },
+  { id: "huayco", label: "Huayco / deslizamiento", color: "#EB3B3B" },
+  { id: "lluvia_intensa", label: "Lluvia intensa", color: "#3BEBEB" },
+  { id: "via_bloqueada", label: "Vía bloqueada", color: "#111111" },
   {
     id: "atasco",
     label: "Atasco",
@@ -14,12 +14,31 @@ export const REPORT_TYPES = [
       { id: "leve", label: "Leve" },
       { id: "moderado", label: "Moderado" },
       { id: "detenido", label: "Detenido" },
-    ]
-    , labelpers: "Atasco"
+    ],
   },
-  { id: "bache", label: "Bache", color: "#F58E27", labelpers: "Bache" },
-  { id: "accidente", label: "Accidente", color: "#DB0404", labelpers: "Accidente" },
-  { id: "otro", label: "Otro", color: "#6B7280", labelpers: "Otro" }
+  { id: "bache", label: "Bache", color: "#F58E27" },
+  { id: "accidente", label: "Accidente", color: "#DB0404" },
+  { id: "otro", label: "Otro", color: "#6B7280" },
 ];
 
 export const REPORT_TYPE = Object.fromEntries(REPORT_TYPES.map((t) => [t.id, t]));
+
+// Color del ícono sobre el círculo de color del tipo: blanco, salvo en los colores claros (cian,
+// amarillo, naranja), donde el blanco no llega a 3:1 y va el gris oscuro de los textos sobre relleno
+// (#1F2937). Se elige el de más contraste (WCAG).
+const OSCURO = "#1F2937";
+function luminancia(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? ""));
+  if (!m) return null;
+  const canal = (i) => {
+    const v = parseInt(m[1].slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * canal(0) + 0.7152 * canal(2) + 0.0722 * canal(4);
+}
+export function tintaSobre(hex) {
+  const l = luminancia(hex);
+  if (l == null) return "#FFFFFF";
+  const contraste = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  return contraste(l, 1) >= contraste(l, luminancia(OSCURO)) ? "#FFFFFF" : OSCURO;
+}

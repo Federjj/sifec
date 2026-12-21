@@ -4,13 +4,15 @@ import { AVISO_ARO, AVISO_HALO, ZONA_HEX } from "./palette";
 import { textoAviso } from "@/lib/avisoTexto";
 import { CERCA_M, TITULO_NIVEL, fraseCorta, pasoAntes } from "@/lib/zonaRio";
 import { lecturaRio } from "@/lib/lenguaje";
-import { aspecto, diaConFecha, franja, temps } from "@/lib/pronostico";
+import { aspecto, diaConFecha, enlacePronostico, franja, temps } from "@/lib/pronostico";
 import { DIAS_CORTOS, diaMesCorto, fechaPeru } from "@/lib/tiempo";
+import { cifra, km } from "@/lib/formato";
 
 // HTML de los popups nuevos (avisos con insignia, pronóstico por localidad, nowcasting y zonas y
 // desbordes de los ríos vigilados). Los textos salen de lib/avisoTexto.js, lib/pronostico.js y
 // lib/zonaRio.js; aquí solo se arman, siempre escapados.
-// Los glifos (map/iconos.js) son constantes y van sin escapar.
+// Los glifos (map/iconos.js) son constantes y van sin escapar. Los números y las distancias, con
+// lib/formato.js (coma decimal, como en toda la web).
 
 // Lo que tapa el mapa en el celular (más angosto que lg): abajo, la hoja (data-tapa-mapa="abajo") y
 // los controles de Leaflet que suben sobre ella (la atribución; index.css .leaflet-bottom); arriba,
@@ -88,7 +90,7 @@ function montos(m) {
     .map((f) => `<span class="l">${esc(f.lugar)}</span><span class="v">${esc(f.texto)}</span>${barra(f.barra)}`)
     .join("");
   const escala = m.escala
-    ? `<span></span><span></span><div class="esc"><span>0</span><span>${m.escala / 2}</span><span>${m.escala}</span></div>`
+    ? `<span></span><span></span><div class="esc"><span>0</span><span>${cifra(m.escala / 2, 1)}</span><span>${cifra(m.escala, 1)}</span></div>`
     : "";
   return `<div class="sub">${esc(m.titulo)}</div><div class="mm">${filasMm}${escala}</div><p class="mm-nota">${esc(m.nota)}</p>`;
 }
@@ -156,8 +158,8 @@ const mayuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export function popupLocalidad(fila, propias, { hoy = fechaPeru() } = {}) {
   const a = aspecto(fila);
   const t = [
-    fila.tmax != null ? `Máxima ${fila.tmax} °C` : null,
-    fila.tmin != null ? `Mínima ${fila.tmin} °C` : null,
+    fila.tmax != null ? `Máxima ${cifra(fila.tmax, 1)} °C` : null,
+    fila.tmin != null ? `Mínima ${cifra(fila.tmin, 1)} °C` : null,
   ].filter(Boolean);
   const notas = [];
   if (fila.posible && fila.por !== "icono") notas.push("SENAMHI escribe «tendencia a»: es posible, no seguro.");
@@ -187,7 +189,7 @@ export function popupLocalidad(fila, propias, { hoy = fechaPeru() } = {}) {
     notas.map((n) => `<p class="aclara">${esc(n)}</p>`).join("") +
     `<div class="mini3">${dias}</div>` +
     `<p class="aclara">Vale para esta localidad; a pocos kilómetros puede ser distinto.</p>` +
-    enlace(fila.url, "Ver el pronóstico en SENAMHI") +
+    enlace(enlacePronostico(fila.url), "Ver el pronóstico en SENAMHI") +
     firma("Ícono y resumen de SIFEC, basados en el texto de SENAMHI.") +
     `</div>`
   );
@@ -213,7 +215,7 @@ export function popupNowcast({ titulo, cuando, emitido, color, url }) {
 // layers/desbordes.js). Los textos del nivel salen de lib/zonaRio.js.
 // ---------------------------------------------------------------------------
 
-const num = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 2 });
+const num = (v) => cifra(v, 2);
 const minuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 const INSIGNIA_ZONA = {
   estimada: '<span class="insig">Estimado</span>',
@@ -227,10 +229,11 @@ const verAviso = (url) =>
   enlaceSeguro(url) ? ` <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Ver el aviso</a>` : "";
 
 // Por qué la zona tiene su nivel (sin señales: cómo estaba el río en la última medición de ANA,
-// que es horaria y puede tener horas de atraso: se dice de cuándo es).
+// que es horaria y puede tener horas de atraso: se dice de cuándo es). Cada señal: su título en una
+// línea, sin punto, y debajo el texto.
 function porQue(estado, caudal) {
   if (estado.senales.length) {
-    const items = estado.senales.map((s) => `<li><b>${esc(s.titulo)}.</b> ${esc(s.texto)}${verAviso(s.url)}</li>`).join("");
+    const items = estado.senales.map((s) => `<li><b>${esc(s.titulo)}</b><br>${esc(s.texto)}${verAviso(s.url)}</li>`).join("");
     return `<div class="sub">Por qué</div><ul>${items}</ul>`;
   }
   const t = estado.t;
@@ -243,9 +246,8 @@ function porQue(estado, caudal) {
     : `<p>En la última medición de ANA el río llevaba ${esc(medida)}, sin señales de crecida, y no hay avisos de lluvia fuerte en su cuenca.</p>`;
 }
 
-// "a 850 m" o "a 4,8 km"
-const aDistancia = (m) =>
-  m < 1000 ? `a ${Math.round(m / 50) * 50 || 50} m` : `a ${(m / 1000).toLocaleString("es-PE", { maximumFractionDigits: 1 })} km`;
+// "a 850 m" o "a 4,8 km" (lib/formato.js km: el mismo redondeo que "Tu zona ahora")
+const aDistancia = (m) => `a ${km(m)}`;
 
 // "Pasó antes en el río": con la zona tocada, primero los desbordes y daños más cercanos a ella
 // ("Cerca de aquí", a menos de 1 km; si no, "En otros tramos del río", con la distancia), para que

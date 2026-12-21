@@ -1,9 +1,12 @@
 import L from "leaflet";
+import { tintaSobre } from "../lib/reportTypes.js";
 
-// Íconos (SVG blanco sobre el color del marcador). Son constantes internas, nunca
-// datos: todo lo que venga de una fuente o de un usuario pasa por escapeHtml().
+// Íconos de los marcadores. Son constantes internas, nunca datos: todo lo que venga de una fuente o
+// de un usuario pasa por escapeHtml(). El trazo es currentColor: markerIcon pone el color que más
+// contrasta con el relleno (blanco, o #1F2937 sobre el celeste de las estaciones de SENAMHI, el cian,
+// el amarillo y el naranja, donde el blanco no llegaba a 3:1).
 const svg = (d, extra = "") =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${extra}>${d}</svg>`;
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${extra}>${d}</svg>`;
 
 export const SVG = {
   station: svg('<circle cx="12" cy="10" r="3"/><path d="M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11z"/>'),
@@ -26,12 +29,14 @@ export function escapeHtml(valor) {
   return String(valor ?? "").replace(/[&<>"']/g, (c) => ESCAPES[c]);
 }
 
-// Marcador redondo con ícono (estaciones) o gota tipo Waze (reportes).
+// Marcador redondo con ícono (estaciones) o gota tipo Waze (reportes), con el ícono en el color que
+// más contrasta con `color` (lib/reportTypes.js tintaSobre).
 export function markerIcon(color, icono, { forma = "circulo" } = {}) {
+  const tinta = tintaSobre(color);
   if (forma === "gota") {
     return L.divIcon({
       className: "",
-      html: `<div class="mkpin" style="background:${color}">${icono}</div>`,
+      html: `<div class="mkpin" style="background:${color};color:${tinta}">${icono}</div>`,
       iconSize: [30, 30],
       iconAnchor: [15, 36], // la punta de la gota (el cuadro rotado 45 grados)
       popupAnchor: [0, -32],
@@ -39,7 +44,7 @@ export function markerIcon(color, icono, { forma = "circulo" } = {}) {
   }
   return L.divIcon({
     className: "",
-    html: `<div class="mk" style="width:34px;height:34px;background:${color}">${icono}</div>`,
+    html: `<div class="mk" style="width:34px;height:34px;background:${color};color:${tinta}">${icono}</div>`,
     iconSize: [34, 34],
     iconAnchor: [17, 17],
   });

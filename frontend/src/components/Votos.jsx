@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ThumbsDown, ThumbsUp } from "lucide-react";
+import { CircleAlert, ThumbsDown, ThumbsUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSesion } from "@/hooks/useSesion";
 import { getReporte, votar } from "@/lib/queries";
@@ -47,15 +47,13 @@ export default function Votos({ reporte, miVoto = null, onCambio, className }) {
         aria-pressed={activo}
         aria-label={`${etiqueta}: ${n}`}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm font-semibold transition-colors disabled:opacity-60",
-          activo
-            ? valor === 1
-              ? "border-green-700 bg-green-700 text-white"
-              : "border-nivel-emergencia bg-nivel-emergencia text-white"
-            : "border-border bg-card hover:bg-accent"
+          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm font-semibold tabular-nums transition-colors disabled:opacity-60",
+          // el voto elegido en gris oscuro para los dos: el ícono dice cuál es. Verde y rojo quedan para
+          // los niveles de peligro (un "en contra" no es una emergencia)
+          activo ? "border-foreground bg-foreground text-background" : "border-border bg-card hover:bg-accent"
         )}
       >
-        <Icon className="h-4 w-4" />
+        <Icon className="h-4 w-4" aria-hidden="true" />
         {n}
       </button>
     );
@@ -73,8 +71,10 @@ export default function Votos({ reporte, miVoto = null, onCambio, className }) {
           para votar.
         </span>
       ) : aviso ? (
-        <span role="alert" className="text-xs text-nivel-emergencia">
-          {aviso}
+        // un voto que no se pudo guardar no es un nivel de peligro: gris, con su ícono (como ErrorCarga)
+        <span role="alert" className="inline-flex min-w-0 items-start gap-1.5 text-xs text-foreground">
+          <CircleAlert className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0">{aviso}</span>
         </span>
       ) : null}
     </div>

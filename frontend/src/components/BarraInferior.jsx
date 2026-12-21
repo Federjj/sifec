@@ -13,7 +13,9 @@ const PESTANAS = [
 
 // Barra de navegación de 5 pestañas para pantallas más angostas que md (donde no hay barra
 // lateral): 56 px de alto, debajo del mapa (no lo tapa ni tapa el panel de estado), con el
-// contador de alertas y, con sesión, el nombre de la persona en la pestaña Cuenta.
+// contador de alertas y, con sesión, el nombre de la persona en la pestaña Cuenta. Etiquetas de
+// 12 px; el contador en la escala neutra (el rojo y el naranja son de los niveles), con un aro del
+// color del fondo para separarlo de la pastilla de la pestaña activa.
 export default function BarraInferior({ alertCount = 0 }) {
   const { conSesion, nombre } = useSesion();
   return (
@@ -28,7 +30,7 @@ export default function BarraInferior({ alertCount = 0 }) {
           end={end}
           className={({ isActive }) =>
             cn(
-              "relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[0.64rem] font-medium leading-none",
+              "relative flex flex-1 flex-col items-center justify-center gap-1 text-xs font-medium leading-none",
               isActive ? "text-foreground" : "text-muted-foreground"
             )
           }
@@ -40,7 +42,7 @@ export default function BarraInferior({ alertCount = 0 }) {
               </span>
               <span className="max-w-[4.5rem] truncate">{to === "/cuenta" && conSesion && nombre ? nombre : label}</span>
               {badge && alertCount > 0 && (
-                <span className="absolute left-1/2 top-1 ml-2 min-w-[1.1rem] rounded-full bg-destructive px-1 text-center text-[0.6rem] font-bold leading-4 text-destructive-foreground">
+                <span className="absolute left-1/2 top-0.5 ml-2 h-5 min-w-5 rounded-full bg-foreground px-1.5 text-center text-xs font-medium leading-5 tabular-nums text-background ring-2 ring-background">
                   {alertCount}
                 </span>
               )}

@@ -11,7 +11,7 @@ const A376 = {
     "El SENAMHI informa que, del miércoles 23 al jueves 24 de setiembre, se presentará precipitaciones (lluvia), de ligera a moderada intensidad, en la sierra norte. Estas precipitaciones estarán acompañadas de descargas eléctricas y ráfagas de viento con velocidades cercanas a los 40 km/h. En la costa norte, se esperan lluvias de ligera a moderada intensidad.",
   inicio: "2026-09-23T05:00:00+00:00", fin: "2026-09-24T04:59:59+00:00", en_curso: true,
   departamentos: ["Cajamarca", "La Libertad", "Piura", "Tumbes"],
-  url: "https://www.senamhi.gob.pe/?p=aviso-meteorologico-detalle&a=2026&b=376&c=077&d=SENA",
+  url: "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/avisos-meteorologicos/376",
   texto_dia:
     "El miércoles 23 de setiembre se esperan acumulados de lluvia hasta los 12 mm/día en Tumbes, cercanos a los 6 mm/día en la costa de Piura y valores entre los 7 mm/día y 15 mm/día en la sierra norte.",
   icono: "gota",
@@ -37,7 +37,7 @@ const A24 = {
   id: 66, tipo: "lluvia24h", anio: 2026, numero: null, mapa: 1, nivel: 2,
   titulo: "AVISO DE CORTO PLAZO ANTE LLUVIAS INTENSAS", tema: "lluvia",
   descripcion: "Lluvia de intensidad moderada.", inicio: "2026-09-22T18:00:00+00:00", fin: "2026-09-23T18:00:00+00:00",
-  departamentos: ["Cajamarca"], url: "https://www.senamhi.gob.pe/?p=aviso-24H",
+  departamentos: ["Cajamarca"], url: "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/aviso-lluvias-intensas-24h",
   texto_dia: null, icono: "gota", lectura: { v: 1, fenomeno: "lluvia" }, anclas: [],
 };
 
@@ -120,6 +120,9 @@ test("montos con barra (escala redonda)", () => {
   assert.equal(cm.filas[0].texto, "cerca de 5 cm");
   assert.equal(cm.filas[0].barra, null);
   assert.equal(montosAviso(null), null);
+  // con coma decimal, como el resto de la web (lib/formato.js)
+  const dec = montosAviso([{ lugar: "Costa norte", desde: 2.5, hasta: 12.5, forma: "rango", unidad: "mm" }]);
+  assert.equal(dec.filas[0].texto, "2,5 a 12,5 mm");
 });
 
 test("montos null con texto del día: la cita literal", () => {
@@ -152,4 +155,15 @@ test("insignias de calor, frío y viento; nevada y llovizna", () => {
   const llovizna = { ...A376, lectura: { ...A376.lectura, fenomeno: "llovizna", descargas: "no" } };
   assert.match(tooltipAviso(llovizna, { hoy: "2026-09-21" }), /puede lloviznar en algún momento en esta zona el miércoles 23\./);
   assert.equal(textoAviso(llovizna, { hoy: HOY }).filas.some((f) => f.etiqueta === "Rayos"), false);
+});
+
+test("fechas del popup: relativas al día de `hoy` y con el año solo si cambia", () => {
+  // el 24 h de esta prueba va del 22 set 13:00 al 23 set 13:00
+  assert.equal(textoAviso(A24, { hoy: HOY }).subtitulo, "Desde las 13:00 del mar 22 set hasta las 13:00 del mié 23 set");
+  // visto desde enero del año siguiente, lleva el año
+  assert.equal(textoAviso(A24, { hoy: "2027-01-05" }).subtitulo, "Desde las 13:00 del mar 22 set 2026 hasta las 13:00 del mié 23 set 2026");
+  // calor, frío y viento: "Rige desde hoy 00:00 hasta mañana 23:59" según el día de referencia
+  const calor = { ...A376, tema: "calor", titulo: "INCREMENTO DE TEMPERATURA", inicio: "2026-09-23T05:00:00+00:00", fin: "2026-09-25T04:59:00+00:00" };
+  assert.equal(textoAviso(calor, { hoy: HOY }).resumen, "Rige desde hoy 00:00 hasta mañana 23:59.");
+  assert.equal(textoAviso(calor, { hoy: "2026-09-22" }).resumen, "Rige desde mañana 00:00 hasta 24 set 23:59.");
 });

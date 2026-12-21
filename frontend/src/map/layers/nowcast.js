@@ -6,6 +6,7 @@ import { haversineKm } from "@/lib/geo";
 import { opcionesPopup, popupNowcast } from "../popups";
 import { NOWCAST_HEX } from "../palette";
 import { FUENTE_SENAMHI } from "../senamhi";
+import { ENLACES_SENAMHI } from "../enlacesSenamhi";
 
 // Nowcasting de lluvia de SENAMHI (vistas nowcast_estado y nowcast_vigente, tarea 'nowcast' del
 // worker): manchas de ~2 km donde SENAMHI estima lluvia moderada, fuerte o extrema en la próxima
@@ -13,7 +14,8 @@ import { FUENTE_SENAMHI } from "../senamhi";
 // violeta con borde punteado para no confundirlo con los avisos, y sin rayos (el algoritmo no los
 // mide). Si SENAMHI deja de publicar, las vistas dejan de entregar manchas a los 30 min (el umbral
 // vive en la base: aquí se usan `vigente` y `vence_en`) y la capa lo dice.
-export const URL_VISOR = "https://www.senamhi.gob.pe/mapas/mapa-nowcasting/nowcasting-pronostico-1h.php";
+// la página del nowcasting en el observatorio de SENAMHI (el visor del sitio anterior se mudó en diciembre de 2026)
+export const URL_VISOR = ENLACES_SENAMHI.nowcasting;
 
 const NIVELES = {
   1: { nombre: "moderada", label: "Lluvia moderada" },

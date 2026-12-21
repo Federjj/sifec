@@ -1,42 +1,93 @@
 import { Link } from "react-router-dom";
-import { CircleAlert, Inbox, Loader2, LogIn } from "lucide-react";
+import { Check, CircleAlert, Inbox, Loader2, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { POR_QUE_CUENTA } from "@/lib/comunidad";
+import { sinPuntoFinal } from "@/lib/estadoCarga";
+import { useAccionOcupada } from "@/hooks/useAccionOcupada";
 
-// Estados comunes de las páginas: cargando, vacío, error (con reintento) y "entra para...".
+// Estados comunes de las páginas: cargando, vacío, error (con reintento), "entra para..." y el
+// mensaje de un formulario. Para una tarjeta o una lista que carga, mejor los esqueletos de
+// components/Esqueleto.jsx: reservan el alto final y la página no salta. Cargando queda para lo que
+// no tiene una forma conocida.
+// Sin colores del semáforo: rojo, naranja, amarillo y verde quieren decir nivel de peligro, y un
+// error de carga no lo es. Los títulos van sin punto final.
 
-export function Cargando({ texto = "Cargando…", className }) {
+export function Cargando({ texto = "Cargando…", className, ...props }) {
   return (
-    <p role="status" className={cn("flex items-center gap-2 py-6 text-sm text-muted-foreground", className)}>
-      <Loader2 className="h-4 w-4 animate-spin" />
+    <p role="status" className={cn("flex items-center gap-2 py-6 text-sm text-muted-foreground", className)} {...props}>
+      <Loader2 className="h-4 w-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       {texto}
     </p>
   );
 }
 
-export function Vacio({ titulo, texto, children, className }) {
+// "Se consultó y no hay": título corto, explicación y, si hace falta, una acción (children).
+export function Vacio({ titulo, texto, icono: Icono = Inbox, children, className }) {
   return (
     <div className={cn("rounded-xl border border-dashed border-border px-4 py-6 text-center", className)}>
-      <Inbox className="mx-auto mb-2 h-6 w-6 text-muted-foreground" />
-      <p className="text-sm font-semibold">{titulo}</p>
+      <Icono className="mx-auto mb-2 h-6 w-6 text-muted-foreground" aria-hidden="true" />
+      <p className="text-sm font-semibold">{sinPuntoFinal(titulo)}</p>
       {texto && <p className="mt-1 text-sm text-muted-foreground">{texto}</p>}
       {children}
     </div>
   );
 }
 
-export function ErrorCarga({ texto = "No se pudo cargar. Revisa tu conexión.", onReintentar, className }) {
+// Una consulta que falló, con el botón para volver a intentarlo.
+//   texto         qué falló, en palabras ("No se pudo consultar las alertas. Revisa tu conexión.")
+//   onReintentar  la acción; si devuelve una promesa (p. ej. p.refresh), el botón dice
+//                 "Reintentando…" hasta que termine y los toques de mientras no lanzan otra consulta
+//   ocupado       lo mismo, controlado desde afuera (true mientras se reintenta)
+//   compacto      versión baja, para dentro de una tarjeta de la hoja: role="status" (se anuncia sin
+//                 interrumpir; una falla parcial dentro de la hoja no corta lo que se está leyendo);
+//                 la de página entera sigue en role="alert"
+//   accion        el texto del botón ("Recargar" cuando lo que falta es el código de la página)
+export function ErrorCarga({
+  texto = "No se pudo cargar. Revisa tu conexión.",
+  onReintentar,
+  ocupado = false,
+  compacto = false,
+  accion = "Reintentar",
+  className,
+}) {
+  const [enCurso, reintentar] = useAccionOcupada(onReintentar);
+  const trabajando = Boolean(ocupado || enCurso);
   return (
-    <div role="alert" className={cn("flex flex-wrap items-center gap-3 rounded-xl border border-nivel-alerta/50 bg-nivel-alerta/10 px-4 py-3 text-sm", className)}>
-      <CircleAlert className="h-4 w-4 shrink-0 text-nivel-alerta" />
+    <div
+      role={compacto ? "status" : "alert"}
+      className={cn(
+        "flex flex-wrap items-center rounded-xl border border-border bg-card text-sm text-foreground",
+        compacto ? "gap-2 px-3 py-2" : "gap-3 px-4 py-3",
+        className
+      )}
+    >
+      <CircleAlert className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">{texto}</span>
       {onReintentar && (
-        <Button variant="outline" size="sm" onClick={onReintentar}>
-          Reintentar
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => !trabajando && reintentar()}
+          aria-disabled={trabajando || undefined}
+          aria-busy={trabajando || undefined}
+          className={cn("aria-disabled:cursor-wait aria-disabled:opacity-60", compacto && "h-7 px-3")}
+        >
+          <EtiquetaFija activa={trabajando} normal={accion} ocupada={accion === "Reintentar" ? "Reintentando…" : `${accion}…`} />
         </Button>
       )}
     </div>
+  );
+}
+
+// Las dos etiquetas del botón en la misma celda: el botón mide lo que la más larga y no cambia de
+// ancho al pasar a "Reintentando…". La que no se ve tampoco se lee (visibility: hidden).
+export function EtiquetaFija({ activa, normal, ocupada }) {
+  return (
+    <span className="grid">
+      <span className={cn("col-start-1 row-start-1", activa && "invisible")}>{normal}</span>
+      <span className={cn("col-start-1 row-start-1", !activa && "invisible")}>{ocupada}</span>
+    </span>
   );
 }
 
@@ -45,7 +96,7 @@ export function ErrorCarga({ texto = "No se pudo cargar. Revisa tu conexión.", 
 export function EntraPara({ que, className, compacto = false }) {
   return (
     <div className={cn("rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm", className)}>
-      <p className="font-semibold">Entra para {que}.</p>
+      <p className="font-semibold">Entra para {que}</p>
       {!compacto && <p className="mt-0.5 text-muted-foreground">{POR_QUE_CUENTA}</p>}
       <Button asChild size="sm" className="mt-2">
         <Link to="/cuenta">
@@ -57,19 +108,19 @@ export function EntraPara({ que, className, compacto = false }) {
   );
 }
 
-// Mensaje corto de resultado bajo un formulario (ok o error).
+// Mensaje corto de resultado bajo un formulario (ok o error), con su ícono: nunca solo el color.
+// El error va en la tinta roja de los formularios; el ok, en gris con un visto.
 export function Mensaje({ tipo = "error", children, className }) {
   if (!children) return null;
+  const error = tipo === "error";
+  const Icono = error ? CircleAlert : Check;
   return (
     <p
-      role={tipo === "error" ? "alert" : "status"}
-      className={cn(
-        "rounded-lg px-3 py-2 text-sm",
-        tipo === "error" ? "bg-nivel-emergencia/10 text-nivel-emergencia" : "bg-nivel-normal/15 text-green-800",
-        className
-      )}
+      role={error ? "alert" : "status"}
+      className={cn("flex items-start gap-2 rounded-lg bg-muted px-3 py-2 text-sm", error ? "text-tinta-emergencia" : "text-foreground", className)}
     >
-      {children}
+      <Icono className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0">{children}</span>
     </p>
   );
 }

@@ -1,11 +1,15 @@
 import { supabase } from "./supabaseClient";
 import { partirFEN } from "@/lib/fen";
-import { cache, cached, faltaColumna, filas, siExiste, todas } from "./consultaCache";
+import { cache, cached, faltaColumna, filas, siExiste, todas, vigente } from "./consultaCache";
+import { ESPERA_VERIFICAR_MS, MARGEN_RELOJ_MS, buscarEnviado, esErrorDeRed, espera, puntoDeEwkt } from "./red";
+import { buscarNuevo } from "./envio";
 
 // Todas las lecturas usan la publishable key (lectura pública por RLS).
 // Las que piden varias partes de la app a la vez (el panel y dos capas del mapa
 // leen los caudales) pasan por cached(): una sola request cada TTL. cached, filas, todas y
-// siExiste viven en lib/consultaCache.js (módulo puro, con pruebas sin red).
+// siExiste viven en lib/consultaCache.js (módulo puro, con pruebas sin red). Cada consulta tiene
+// topes de tiempo con el cuerpo incluido (lib/redTope.js, puestos en lib/supabaseClient.js): una
+// conexión colgada termina en error, no en espera eterna.
 
 export function getEstaciones() {
   return cached("estaciones", () =>
@@ -241,9 +245,28 @@ export function getLluviaAhora() {
   );
 }
 
-// Cuándo corrió de verdad la ingesta (para avisar "sin actualizar" si se detiene).
+// Latido de cada tarea del worker (servicio, ts de su última vuelta y resumen con sus fallas): de
+// aquí sale la salud de cada fuente (lib/salud.js). La comparten el panel, el pronóstico y la capa
+// de lluvia.
 export function getLatido() {
   return cached("latido", () => filas(supabase.from("latido").select("servicio,ts,resumen")));
+}
+
+// Lectura de ANA más nueva del historial (lectura_caudal), del país o de un departamento (en ese
+// caso solo estaciones con nivel de alerta): { estacion, rio, departamento, fecha, hora } o null.
+// Para decir desde cuándo no hay datos cuando caudal_actual (solo ayer y hoy) ya no tiene ninguno,
+// como en el apagón de ANA del 2 al 17 de diciembre. Solo se pide en ese caso; 10 min de caché.
+export function getUltimaLecturaCaudal(depto = null) {
+  return cached(
+    `ultima_caudal:${depto ?? ""}`,
+    async () => {
+      let q = supabase.from("lectura_caudal").select("estacion,rio,departamento,fecha,hora").not("valor", "is", null);
+      if (depto) q = q.eq("departamento", depto).not("umbral_alerta", "is", null);
+      const [f] = await filas(q.order("fecha", { ascending: false }).order("hora", { ascending: false }).limit(1));
+      return f ?? null;
+    },
+    10 * 60_000
+  );
 }
 
 // Lluvia horaria de las últimas 24 h de las estaciones de un departamento.
@@ -261,17 +284,59 @@ export function getLluvia24h(depto) {
   );
 }
 
-// Alertas vigentes, con su departamento en `zona` (ríos: ingesta; avisos: tarea avisos;
-// lluvia: tarea lluvia_nacional). La vista alerta_actual ya deja fuera la lluvia medida
-// hace más de 3 h; en la de lluvia, `valor` y `umbral` son los de la ventana `ventana_h`.
+// Alertas vigentes, con su departamento en `zona` (ríos: ingesta; avisos por lluvias: tarea avisos;
+// avisos hidrológicos: tarea rios; lluvia: tarea lluvia_nacional). La vista alerta_actual ya deja fuera
+// la lluvia medida hace más de 3 h y lo que todavía no empieza; en la de lluvia, `valor` y `umbral` son
+// los de la ventana `ventana_h`. lat, lon, desde, hasta, cobertura y en_capital son del modelo por zona
+// (lib/nivel.js llegaEntero: un aviso que llega a una parte del departamento cuenta como aviso): si la
+// vista aún no los tiene, se piden las columnas de antes (una sola vez por sesión) y cada fila cuenta
+// con su nivel entero, como antes.
+const ALERTA_V1 = "tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,ts";
+const ALERTA_ZONA = "lat,lon,desde,hasta,cobertura,en_capital";
+let alertasSinZona = false;
 export function getAlertasVigentes() {
-  return cached("alertas", () =>
-    filas(
-      supabase
-        .from("alerta_actual")
-        .select("tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,ts")
-        .order("ts", { ascending: false })
-    )
+  return cached("alertas", async () => {
+    const pedir = (cols) => filas(supabase.from("alerta_actual").select(cols).order("ts", { ascending: false }));
+    if (alertasSinZona) return pedir(ALERTA_V1);
+    try {
+      return await pedir(`${ALERTA_V1},${ALERTA_ZONA}`);
+    } catch (e) {
+      if (!faltaColumna(e)) throw e;
+      alertasSinZona = true;
+      return pedir(ALERTA_V1);
+    }
+  });
+}
+
+// Avisos de SENAMHI por lluvias que empiezan en los próximos 3 días (tabla alerta: vigentes, con `desde`
+// en el futuro), una fila por aviso, día, departamento y nivel de sus áreas: lo mismo que lee el titular
+// para su previsión (backend/ingesta/titular.py SQL_PROXIMAS), así la web dice lo que dicen el titular y
+// el push (lib/nivel.js previsionDe). Un aviso hidrológico que viene no se anuncia, como en el titular.
+// null si la tabla aún no tiene las columnas del modelo por zona (no se sabe qué empieza ni cuándo).
+const DIAS_PROXIMAS = 3;
+export function getAlertasProximas() {
+  return cached(
+    "alertas_proximas",
+    async () => {
+      const ahora = Date.now();
+      try {
+        return await todas(() =>
+          supabase
+            .from("alerta")
+            .select("tipo,referencia,zona,nivel,detalle,desde,hasta,cobertura,en_capital")
+            .eq("vigente", true)
+            .eq("tipo", "aviso")
+            .gt("desde", new Date(ahora).toISOString())
+            .lte("desde", new Date(ahora + DIAS_PROXIMAS * 86_400_000).toISOString())
+            .order("desde")
+            .order("id")
+        );
+      } catch (e) {
+        if (faltaColumna(e)) return null;
+        throw e;
+      }
+    },
+    5 * 60_000
   );
 }
 
@@ -332,17 +397,30 @@ export async function getMapaFEN(valor) {
 // ---------------------------------------------------------------------------
 
 // Alertas pasadas (tabla alerta, lectura pública): entre dos fechas de Perú (incluidas) y, si se
-// pide, de una zona. Sin lat/lon: la página no los necesita. Hasta 500, las más nuevas primero.
-export function getAlertasPasadas({ desde, hasta, zona = null } = {}) {
-  let q = supabase
-    .from("alerta")
-    .select("id,tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,vigente,ts")
-    .gte("ts", `${desde}T00:00:00-05:00`)
-    .lte("ts", `${hasta}T23:59:59-05:00`)
-    .order("ts", { ascending: false })
-    .limit(500);
-  if (zona) q = q.eq("zona", zona);
-  return filas(q);
+// pide, de una zona. Hasta 500, las más nuevas primero. Con las columnas del modelo por zona (como
+// getAlertasVigentes: la página junta las filas de un aviso en una tarjeta y dice si llega a una parte;
+// lat y lon, para decir a cuántos km de la ciudad queda un río); sin ellas, las de antes.
+const ALERTA_PASADA = "id,tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,vigente,ts";
+export async function getAlertasPasadas({ desde, hasta, zona = null } = {}) {
+  const pedir = (cols) => {
+    let q = supabase
+      .from("alerta")
+      .select(cols)
+      .gte("ts", `${desde}T00:00:00-05:00`)
+      .lte("ts", `${hasta}T23:59:59-05:00`)
+      .order("ts", { ascending: false })
+      .limit(500);
+    if (zona) q = q.eq("zona", zona);
+    return filas(q);
+  };
+  if (alertasSinZona) return pedir(ALERTA_PASADA);
+  try {
+    return await pedir(`${ALERTA_PASADA},${ALERTA_ZONA}`);
+  } catch (e) {
+    if (!faltaColumna(e)) throw e;
+    alertasSinZona = true;
+    return pedir(ALERTA_PASADA);
+  }
 }
 
 // Reportes vigentes para la página Comunidad: como getReportesVigentes más la foto y la
@@ -428,22 +506,64 @@ export async function getPrimeraLecturaLluvia(cod) {
 }
 
 // --- Escrituras de la comunidad (necesitan sesión; la BD valida y pone autor, fechas y límites).
-// Devuelven { data, error } crudos: la página los traduce con lib/comunidad.js mensajeErrorBD.
+// Devuelven { ..., error } crudos: la página los traduce con lib/comunidad.js mensajeErrorBD.
+//
+// Con los topes de tiempo (lib/redTope.js), una escritura puede llegar a la BD aunque su respuesta no
+// vuelva. Ante un error de red (lib/red.js esErrorDeRed) se revisa si llegó antes de devolver el
+// error, para que "Reintentar" no la duplique: si está, se devuelve como enviada con
+// `recuperado: true`; si no, `incierto: true` (la página pide revisar antes de enviar otra vez). No
+// encontrarla no prueba que no llegó: tras un corte por tiempo el servidor pudo seguir con ella
+// después de la revisión (y la próxima revisión de la página la encuentra), así que un error de red
+// nunca vuelve como "no se envió".
 
-// Crea un reporte y devuelve su id. geom es el EWKT del GPS (lib/comunidad.js ewkt).
+// Busca lo recién enviado con `buscar` (lee de la BD y devuelve { fila }) un momento después del
+// corte. null si no está o no se pudo leer.
+async function verificarEnvio(buscar) {
+  await espera(ESPERA_VERIFICAR_MS);
+  try {
+    return (await buscar())?.fila ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Lo creado desde `desdeMs` (menos el margen de reloj), lo más nuevo primero: la revisión no depende
+// de las listas de la página (los comentarios se leen de a 200, los más viejos primero).
+const recientes = (consulta, desdeMs) =>
+  consulta.gte("creado_en", new Date(desdeMs - MARGEN_RELOJ_MS).toISOString()).order("creado_en", { ascending: false }).limit(50);
+
+// Crea un reporte y devuelve { id, error } (más recuperado o incierto tras un corte de red). geom es
+// el EWKT del GPS (lib/comunidad.js ewkt). El id lo pone la BD (la columna no admite uno del cliente),
+// así que tras un corte se busca entre mis reportes (rpc mis_reportes) uno igual creado recién.
 export async function crearReporte({ tipo, subtipo = null, descripcion = null, foto_url = null, geom }) {
   const fila = { tipo, subtipo: subtipo || null, descripcion: descripcion || null, foto_url: foto_url || null, geom };
+  const desdeMs = Date.now();
   const { data, error } = await supabase.from("report").insert(fila).select("id").single();
   cache.delete("reportes");
   cache.delete("reportes_comunidad");
-  return { id: data?.id ?? null, error };
+  if (!error || !esErrorDeRed(error)) return { id: data?.id ?? null, error };
+  const llego = await verificarEnvio(async () => {
+    const { data: mios, error: e } = await supabase.rpc("mis_reportes");
+    if (e) throw e;
+    const { tipo: t, subtipo: st, descripcion: d, foto_url: f } = fila;
+    return { fila: buscarEnviado(mios, { tipo: t, subtipo: st, descripcion: d, foto_url: f }, { desdeMs, punto: puntoDeEwkt(geom) }) };
+  });
+  if (llego) return { id: llego.id, error: null, recuperado: true };
+  // ReporteNuevo anota el envío pendiente y lo busca en Mis reportes antes de mandar otro
+  return { id: null, error, incierto: true };
 }
 
-// Sube la foto al bucket público "reportes" dentro de la carpeta del usuario y devuelve su URL.
+// Sube la foto al bucket público "reportes" dentro de la carpeta del usuario y devuelve { url, error }.
+// Con la red colgada se corta a los 45 s (lib/supabaseClient.js) y vuelve con error; reintentar
+// sube otro archivo (otro nombre), así que no hay nada que verificar.
 export async function subirFotoReporte(archivo, usuarioId) {
   const ruta = `${usuarioId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
-  const { error } = await supabase.storage.from("reportes").upload(ruta, archivo, { contentType: archivo.type || "image/jpeg", upsert: false });
-  if (error) return { url: null, error };
+  try {
+    const { error } = await supabase.storage.from("reportes").upload(ruta, archivo, { contentType: archivo.type || "image/jpeg", upsert: false });
+    if (error) return { url: null, error };
+  } catch (e) {
+    return { url: null, error: e };
+  }
   const { data } = supabase.storage.from("reportes").getPublicUrl(ruta);
   return { url: data?.publicUrl ?? null, error: null };
 }
@@ -459,14 +579,42 @@ export async function votar(reportId, valor) {
   return { error: r.error };
 }
 
-export async function comentar(reportId, texto) {
+// { comentario, error } (más recuperado o incierto tras un corte de red). `conocidos`: los ids de
+// los comentarios que la página ya mostraba antes de enviar; solo con ellos un comentario igual
+// encontrado tras el corte puede darse por el propio (lib/envio.js buscarNuevo). Los comentarios no
+// exponen su autor: sin `conocidos`, uno igual puede ser de otra persona, y la respuesta es incierto.
+export async function comentar(reportId, texto, { conocidos = null } = {}) {
+  const desdeMs = Date.now();
   const { data, error } = await supabase.from("comentario").insert({ report_id: reportId, texto }).select("id,report_id,texto,creado_en").single();
-  return { comentario: data ?? null, error };
+  if (!error || !esErrorDeRed(error)) return { comentario: data ?? null, error };
+  const llego = await verificarEnvio(async () => {
+    const filasRecientes = await filas(
+      recientes(supabase.from("comentario").select("id,report_id,texto,creado_en").eq("report_id", reportId), desdeMs)
+    );
+    return buscarNuevo(filasRecientes, { texto }, { conocidos, desdeMs });
+  });
+  if (llego) return { comentario: llego, error: null, recuperado: true };
+  // ninguno nuevo, dos iguales o uno que no se puede asegurar: el texto se queda y la página recarga
+  return { comentario: null, error, incierto: true };
 }
 
-export async function enviarMensaje(zona, contenido) {
+// { mensaje, error } (más recuperado o incierto tras un corte de red). Se buscan solo los mensajes
+// propios; `conocidos` (los ids que el chat ya mostraba) separa el recién enviado de uno igual
+// anterior, como en comentar.
+export async function enviarMensaje(zona, contenido, { conocidos = null } = {}) {
+  const desdeMs = Date.now();
   const { data, error } = await supabase.from("message").insert({ zona, contenido }).select("id,autor,zona,contenido,expira_en,creado_en").single();
-  return { mensaje: data ?? null, error };
+  if (!error || !esErrorDeRed(error)) return { mensaje: data ?? null, error };
+  const llego = await verificarEnvio(async () => {
+    const yo = (await supabase.auth.getSession()).data?.session?.user?.id;
+    if (!yo) throw new Error("sin sesión");
+    const mios = await filas(
+      recientes(supabase.from("message").select("id,autor,zona,contenido,expira_en,creado_en").eq("zona", zona).eq("autor", yo), desdeMs)
+    );
+    return buscarNuevo(mios, { contenido }, { conocidos, desdeMs });
+  });
+  if (llego) return { mensaje: llego, error: null, recuperado: true };
+  return { mensaje: null, error, incierto: true };
 }
 
 // Canal en tiempo real de los mensajes nuevos de una zona (la publicación supabase_realtime
@@ -600,11 +748,9 @@ const ZONAS_TTL_MS = 60 * 60_000;
 export async function getCaucesZonas(rioAnas = []) {
   const ids = [...new Set(rioAnas.filter(Boolean))];
   if (!ids.length || sinZonasPais) return sinZonasPais ? null : [];
-  const fresca = (id) => {
-    const h = cache.get(`zonas_cauce:${id}`);
-    return Boolean(h) && Date.now() - h.t < ZONAS_TTL_MS;
-  };
-  const faltan = ids.filter((id) => !fresca(id));
+  // vigente: dentro de los 60 min y no colgada (lib/consultaCache.js COLGADA_MS: una consulta sin
+  // respuesta pasado el tope de tiempo de lib/redTope.js se vuelve a pedir)
+  const faltan = ids.filter((id) => !vigente(`zonas_cauce:${id}`, ZONAS_TTL_MS));
   if (faltan.length) {
     const pedido = siExiste(() =>
       filas(

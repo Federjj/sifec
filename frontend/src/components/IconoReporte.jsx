@@ -1,9 +1,10 @@
 import { Ban, Car, CircleDot, CloudRain, Droplets, Info, Mountain, TriangleAlert } from "lucide-react";
-import { REPORT_TYPE } from "@/lib/reportTypes";
+import { REPORT_TYPE, tintaSobre } from "@/lib/reportTypes";
 import { cn } from "@/lib/utils";
 
 // Ícono lucide de cada tipo de reporte (los pines del mapa usan los SVG de map/markers.js con la
-// misma idea), sobre el color del tipo.
+// misma idea), sobre el color del tipo; el ícono va blanco o gris oscuro, el que se lea mejor sobre
+// ese color (lib/reportTypes.js tintaSobre).
 export const ICONO_TIPO = {
   inundacion: Droplets,
   huayco: Mountain,
@@ -22,11 +23,11 @@ export default function IconoReporte({ tipo, className, tamano = "md" }) {
     <span
       aria-hidden="true"
       className={cn(
-        "grid shrink-0 place-items-center rounded-full text-white",
+        "grid shrink-0 place-items-center rounded-full",
         tamano === "sm" ? "h-7 w-7" : tamano === "lg" ? "h-12 w-12" : "h-9 w-9",
         className
       )}
-      style={{ background: t.color }}
+      style={{ background: t.color, color: tintaSobre(t.color) }}
     >
       <Icon className={tamano === "sm" ? "h-4 w-4" : tamano === "lg" ? "h-6 w-6" : "h-5 w-5"} />
     </span>

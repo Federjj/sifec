@@ -1,12 +1,13 @@
 import L from "leaflet";
 import { CloudSun } from "lucide-react";
-import { getPronosticoVigente } from "@/lib/queries";
+import { getLatido, getPronosticoVigente } from "@/lib/queries";
 import { fechaPeru } from "@/lib/tiempo";
 import { aspecto, fechaDeOpcion, notaPronostico, temps } from "@/lib/pronostico";
 import { iconoLocalidad } from "../marcadores";
 import { escapeHtml } from "../markers";
 import { opcionesPopup, popupLocalidad } from "../popups";
 import { FUENTE_SENAMHI } from "../senamhi";
+import { pronosticoSinLeer } from "../saludCapas";
 import { OPCIONES_DIA } from "./avisos";
 
 // Pronóstico oficial de SENAMHI por localidad (vista pronostico_vigente, tarea 'pronostico' del
@@ -33,8 +34,14 @@ export default {
   fuente:
     "Pronóstico oficial de SENAMHI para cada localidad (hoy, mañana y pasado), no para toda la zona. Donde no hay " +
     "ícono, SENAMHI no publica pronóstico: no quiere decir que no llueva. Ícono y resumen de SIFEC.",
-  load: getPronosticoVigente,
-  render(group, filas, { opcion, map, acomodo }) {
+  // con el latido del worker: si el lector del pronóstico de SIFEC falló, la nota lo dice en vez de
+  // culpar a SENAMHI de no publicar uno nuevo (lib/pronostico.js notaPronostico)
+  load: () =>
+    Promise.all([getPronosticoVigente(), getLatido().catch(() => null)]).then(([filas, latido]) => ({
+      filas,
+      lectorFalla: pronosticoSinLeer(latido),
+    })),
+  render(group, { filas, lectorFalla = false }, { opcion, map, acomodo }) {
     // null: la vista aún no existe en la base (falta la migración)
     if (filas == null) return "No se pudo cargar: el pronóstico por localidad aún no está disponible.";
     const hoy = fechaPeru();
@@ -67,6 +74,8 @@ export default {
         zIndex: a.prioridad,
       });
     }
-    return notaPronostico(filas, fecha, hoy);
+    const nota = notaPronostico(filas, fecha, hoy, { lectorFalla });
+    // si la nota dice que el lector falló, el panel de capas la muestra sin abrir la descripción
+    return lectorFalla && /SIFEC no pudo leer/.test(nota) ? { texto: nota, estado: "falla" } : nota;
   },
 };

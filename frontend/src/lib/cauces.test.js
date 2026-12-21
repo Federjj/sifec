@@ -27,9 +27,42 @@ const VIGILADO = { id: "mashcon", nombre: "Río Mashcón", estacion_ana: "Mashc�
 const AHORA = new Date("2026-10-14T12:00:00Z");
 const AVISO_NARANJA = { ca: 70609, ce: "230603", numero: 1645, titulo: "SITUACIÓN ACTUAL DEL NIVEL DEL RÍO HUALLAGA - ESTACIÓN LAGUNAS", nivel: 3, sentido: "crecida", inicio: "2026-10-12T05:00:00+00:00", fin: null, fin_dia: "2026-10-15", url: "https://www.senamhi.gob.pe/?p=avisos-detalle-hidrologicos&ca=70609&ce=230603", visto_en: "2026-10-14T10:58:09+00:00" };
 
-test("lecturasDelCauce: mismo río y estación de la lista, sin tildes; otra estación del mismo río no entra", () => {
+test("lecturasDelCauce: mismo río y estación de la lista, sin tildes; otra estación del mismo río lejos del trazo no entra", () => {
   assert.deepEqual(lecturasDelCauce(HUALLAGA, [LAGUNAS, PICOTA, TINGO, YONAN]), [LAGUNAS, PICOTA, TINGO]);
-  assert.deepEqual(lecturasDelCauce(JEQUETEPEQUE, [{ ...YONAN, estacion: "Otra" }, YONAN]), [YONAN]);
+  // "Otra" a ~40 km del trazo del Jequetepeque
+  assert.deepEqual(lecturasDelCauce(JEQUETEPEQUE, [{ ...YONAN, estacion: "Otra", lat: -7.6, lon: -78.8 }, YONAN]), [YONAN]);
+});
+
+test("lecturasDelCauce: una estación del mismo río a 1 km o menos del trazo entra aunque no esté en la lista (Puente Ñacara)", () => {
+  // rio_cauce piura (14-10) solo lista Puente Sanchez Cerro; ANA sumó después Puente Ñacara, a ~75 m
+  const piura = {
+    rio_ana: "piura_t", rio: "Piura", nombre: "Río Piura", estaciones: ["Puente Sanchez Cerro"],
+    cauce_lejos: { type: "MultiLineString", coordinates: [[[-80.63, -5.19], [-80.35, -5.15], [-80.1, -5.12]]] },
+  };
+  const sanchez = { estacion: "Puente Sanchez Cerro", rio: "Piura", valor: 60, unidad: "m³/s", umbral_alerta: 1600, lat: -5.19, lon: -80.63 };
+  const nacara = { estacion: "Puente Ñacara", rio: "Piura", valor: 40, unidad: "m³/s", umbral_alerta: 830, lat: -5.1207, lon: -80.1 };
+  const lejos = { ...nacara, estacion: "Otra del Piura", lat: -5.3, lon: -80.1 }; // ~20 km al sur del trazo
+  const otroRio = { ...nacara, estacion: "Ñacara del Chira", rio: "Chira" };
+  assert.deepEqual(lecturasDelCauce(piura, [sanchez, nacara, lejos, otroRio]).map((c) => c.estacion), ["Puente Sanchez Cerro", "Puente Ñacara"]);
+  // sin punto no se puede medir: solo por la lista
+  assert.deepEqual(lecturasDelCauce(piura, [{ ...nacara, lat: null, lon: null }]), []);
+});
+
+test("lecturasDelCauce: la puntuación y el espacio duro no separan nombres; Biavo (ANA) es el Biabo del trazo", () => {
+  // caudal_actual 18-12-2026: "Bigote." con punto y el río "Biavo" de la estación Biavo
+  const bigote = { rio_ana: "bigote_t", rio: "Bigote", nombre: "Río Bigote", estaciones: ["Bigote"] };
+  assert.equal(lecturasDelCauce(bigote, [{ estacion: "Bigote.", rio: "Bigote", valor: 3 }]).length, 1);
+  const biabo = { rio_ana: "biabo_t", rio: "Biabo", nombre: "Río Biabo", estaciones: ["Biavo"] };
+  assert.equal(lecturasDelCauce(biabo, [{ estacion: "Biavo", rio: "Biavo", valor: 40 }]).length, 1);
+  // trazo sin lista de estaciones (rio_cauce_mapa de hoy): las de su río que caen en su caja
+  const HACIENDA = { estacion: "Hacienda Barrios", rio: "Bigote.", valor: 7.18, umbral_alerta: 300, lat: -5.2899, lon: -79.6992 };
+  const OTRA = { ...HACIENDA, estacion: "Lejos", lat: -9.5, lon: -76.0 };
+  const sinLista = { rio_ana: "bigote_x", rio: "Bigote", estaciones: [], cauce_lejos: { type: "MultiLineString", coordinates: [[[-79.858, -5.327], [-79.561, -5.112]]] } };
+  assert.deepEqual(lecturasDelCauce(sinLista, [HACIENDA, OTRA, YONAN]).map((c) => c.estacion), ["Hacienda Barrios"]);
+  const madre = { rio_ana: "madre de dios", rio: "Madre De Dios", nombre: "Río Madre de Dios", estaciones: ["Amaru Mayu"] };
+  assert.equal(lecturasDelCauce(madre, [{ estacion: "Amaru Mayu", rio: "Madre\u00A0De\u00A0Dios", valor: 7 }]).length, 1);
+  const coata = { rio_ana: "coata", rio: "Coata", nombre: "Río Coata", estaciones: ["Pte. Coata-Unocolla"] };
+  assert.equal(lecturasDelCauce(coata, [{ estacion: "Pte Coata Unocolla", rio: "Coata", valor: 1 }]).length, 1);
 });
 
 test("emparejarCauces: salta el río vigilado (Mashcón) y deja aparte las estaciones sin trazo", () => {

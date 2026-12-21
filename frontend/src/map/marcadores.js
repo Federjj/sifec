@@ -2,6 +2,7 @@ import L from "leaflet";
 import { glifoClave, svgDataUri } from "./iconos";
 import { escapeHtml } from "./markers";
 import { AVISO_ARO, AVISO_HALO, PRONOSTICO_HEX, RIO_HEX } from "./palette";
+import { cifra } from "@/lib/formato";
 
 // Marcadores de las insignias de los avisos, de los discos del pronóstico y de los ríos (y los
 // rombos de los desbordes pasados y los lugares de los avisos hidrológicos). El ícono de Leaflet
@@ -38,8 +39,12 @@ export function iconoLocalidad({ glifo, clase, tono = clase, posible = false, no
 // alrededor del punto y el acomodo lo corre (--dx, --dy), lo deja como punto o le pone el rótulo.
 // ---------------------------------------------------------------------------
 
-// color de la ola sobre blanco (el verde y el amarillo de la paleta no se leen sobre blanco)
-const GLIFO_RIO = { normal: "#15803D", atento: "#A16207", alerta: "#C2410C", emergencia: "#B91C1C", sd: "#64748B" };
+// color de la ola sobre blanco (el verde y el amarillo de la paleta no se leen sobre blanco): las
+// tintas de los niveles (tailwind tinta.*) y, sin nivel, el gris de la escala neutra (4,7:1)
+const GLIFO_RIO = { normal: "#15803D", atento: "#A16207", alerta: "#C2410C", emergencia: "#B91C1C", sd: "#737373" };
+// Texto de la pastilla de un río fuerte sobre el relleno del nivel (index.css .mk-rio.fuerte .rio-rot,
+// var(--sobre, #fff)): sobre el naranja de alerta el blanco no se lee (2,4:1); gris oscuro, 6,1:1.
+const SOBRE_RIO = { alerta: "#1F2937" };
 // la ola doble como imagen, una por color de estado (una imagen no puede usar currentColor): la
 // comparten los ~130 discos de río en vez de llevar cada uno sus dos <path>
 const ola = (color) =>
@@ -58,7 +63,8 @@ export function nombreRio(c) {
   return sinTildes(c.estacion).includes(sinTildes(c.rio)) ? c.estacion : `${c.rio} en ${c.estacion}`;
 }
 
-// Partes del rótulo de una estación (t = textoRio(c)): el valor solo se ve a escala local (CSS).
+// Partes del rótulo de una estación (t = textoRio(c)): el valor solo se ve a escala local (CSS). El
+// valor con coma decimal (lib/formato.js): «Mashcón · Tranquilo 0,13 m³/s».
 export function textoRotulo(c, t) {
   const estado =
     t.bajo && (t.estado === "alerta" || t.estado === "emergencia")
@@ -66,7 +72,7 @@ export function textoRotulo(c, t) {
       : t.estado === "sd" && c.valor == null
         ? "Sin medición"
         : CORTA[t.estado];
-  const valor = c.valor != null ? `${Number(c.valor).toLocaleString("es-PE", { maximumFractionDigits: 2 })} ${c.unidad}` : "";
+  const valor = c.valor != null ? `${cifra(c.valor, 2)} ${c.unidad}` : "";
   return { nombre: nombreRio(c), estado, valor };
 }
 
@@ -74,7 +80,7 @@ export function textoRotulo(c, t) {
 export function iconoRio({ estado, fuerte, rotulo }) {
   const c = RIO_HEX[estado] ?? RIO_HEX.sd;
   return icono(
-    `<div class="mkr mk-rio${fuerte ? " fuerte" : ""}" style="--c:${c};--g:${GLIFO_RIO[estado] ?? GLIFO_RIO.sd}">` +
+    `<div class="mkr mk-rio${fuerte ? " fuerte" : ""}" style="--c:${c};--g:${GLIFO_RIO[estado] ?? GLIFO_RIO.sd}${SOBRE_RIO[estado] ? `;--sobre:${SOBRE_RIO[estado]}` : ""}">` +
       `<div class="rio-cuerpo"><i class="glifo-img ola-img" style="background-image:url('${OLA_URI[estado] ?? OLA_URI.sd}')"></i></div>` +
       `<span class="rio-rot"><span class="pt"></span>${escapeHtml(rotulo.nombre)} · ${escapeHtml(rotulo.estado)}` +
       (rotulo.valor ? ` <span class="v">${escapeHtml(rotulo.valor)}</span>` : "") +
@@ -82,7 +88,7 @@ export function iconoRio({ estado, fuerte, rotulo }) {
   );
 }
 
-// Desborde o daño pasado (layers/desbordes.js): rombo pizarra con el año ("’14") y, si en el mismo
+// Desborde o daño pasado (layers/desbordes.js): rombo gris oscuro con el año ("’14") y, si en el mismo
 // lugar hay más de uno, la insignia "×2". Mide 24x24; el contenido va en .inc, que el acomodo corre
 // (--dx/--dy) si el rombo quedaría tapado, con una línea fina hasta su punto (.inc-linea). La clase
 // va en el ícono para ocultarlo entero con el mapa alejado (index.css).

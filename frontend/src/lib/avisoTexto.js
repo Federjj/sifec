@@ -3,10 +3,12 @@
 // lo que resume SIFEC se rotula "basado en el aviso de SENAMHI". El ícono y la lectura (lectura,
 // texto_dia) los calcula el worker (backend/ingesta/lectura_aviso.py). Módulo puro (node --test).
 import { DIAS, diaMesCorto, diaSemana, fechaLarga, fechaPeru, hhmmPeru, momentoPeru } from "./tiempo.js";
+import { cifra } from "./formato.js";
 
 const DIA_MS = 86_400_000;
 const sumarDias = (iso, n) => fechaPeru(Date.parse(`${iso}T12:00:00-05:00`) + n * DIA_MS);
-const numero = (v) => Number(v).toLocaleString("es-PE", { maximumFractionDigits: 1 });
+// los montos con coma decimal, como el resto de la web (lib/formato.js): "12,5 mm", no "12.5 mm"
+const numero = (v) => cifra(v, 1);
 
 export const COLOR_NIVEL = { 2: "amarillo", 3: "naranja", 4: "rojo" };
 const FENOMENO = { lluvia: "Lluvias", llovizna: "Llovizna", nevada: "Nevadas" };
@@ -43,9 +45,9 @@ export function cuando(fecha, hoy = fechaPeru()) {
 
 // "hoy, miércoles 23 de setiembre", "mañana, jueves 24 de setiembre" o "el viernes 25 de setiembre"
 export function cuandoLargo(fecha, hoy = fechaPeru()) {
-  if (fecha === hoy) return `hoy, ${fechaLarga(fecha)}`;
-  if (fecha === sumarDias(hoy, 1)) return `mañana, ${fechaLarga(fecha)}`;
-  return `el ${fechaLarga(fecha)}`;
+  if (fecha === hoy) return `hoy, ${fechaLarga(fecha, hoy)}`;
+  if (fecha === sumarDias(hoy, 1)) return `mañana, ${fechaLarga(fecha, hoy)}`;
+  return `el ${fechaLarga(fecha, hoy)}`;
 }
 
 // "de hoy", "de mañana" o "del viernes 25" (hasta cuándo rige el aviso de 24 h)
@@ -170,7 +172,7 @@ export function textoAviso(a, { hoy = fechaPeru(), mapas = 1 } = {}) {
       ...base,
       forma: "24h",
       cabecera: `Aviso ${color} de SENAMHI · lluvia en 24 horas`,
-      subtitulo: `Desde las ${hhmmPeru(a.inicio)} del ${diaMesCorto(ini)} hasta las ${hhmmPeru(a.fin)} del ${diaMesCorto(fin)}`,
+      subtitulo: `Desde las ${hhmmPeru(a.inicio)} del ${diaMesCorto(ini, hoy)} hasta las ${hhmmPeru(a.fin)} del ${diaMesCorto(fin, hoy)}`,
       caja: [
         `Puede llover en algún momento en esta zona en esas 24 horas, con intensidad ${INTENSIDAD_24H[a.nivel]} según SENAMHI.`,
         "No quiere decir que llueva en toda la zona.",
@@ -190,7 +192,7 @@ export function textoAviso(a, { hoy = fechaPeru(), mapas = 1 } = {}) {
       forma: "otro",
       cabecera: tituloAviso(a),
       meta: [`Nivel ${color}`, deptos].filter(Boolean).join(" · "),
-      resumen: `Rige desde ${momentoPeru(a.inicio)} hasta ${momentoPeru(a.fin)}.`,
+      resumen: `Rige desde ${momentoPeru(a.inicio, hoy)} hasta ${momentoPeru(a.fin, hoy)}.`,
       nota: `${recortar(a.descripcion) ?? ""} Basado en el aviso de SENAMHI.`.trim(),
     };
   }
@@ -212,7 +214,7 @@ export function textoAviso(a, { hoy = fechaPeru(), mapas = 1 } = {}) {
     ...base,
     forma: "lluvia",
     cabecera: `Aviso ${color} de SENAMHI`,
-    subtitulo: `N° ${a.numero} · ${fechaLarga(fecha)}${mapas > 1 ? ` (día ${a.mapa} de ${mapas})` : ""}`,
+    subtitulo: `N° ${a.numero} · ${fechaLarga(fecha, hoy)}${mapas > 1 ? ` (día ${a.mapa} de ${mapas})` : ""}`,
     titulo: `${FENOMENO[fen] ?? "Lluvias"}${lec?.intensidad ? ` ${lec.intensidad}` : ""}`,
     donde: [lec?.donde ? `En ${lec.donde}` : null, deptos].filter(Boolean).join(" · ") || null,
     caja,

@@ -5,11 +5,13 @@ import PanelPagina from "@/components/PanelPagina";
 import { BotonDescargarApk } from "@/pages/DescargarApp";
 import CitySelector from "@/components/CitySelector";
 import { Cargando, ErrorCarga, Mensaje } from "@/components/EstadoCarga";
+import { EsqLinea, EsqLista } from "@/components/Esqueleto";
 import { SUBTITULO_SIFEC } from "@/components/Sidebar";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/components/ContextoApp";
 import { useSesion } from "@/hooks/useSesion";
 import { cambiarContrasena, entrar, guardarNombre, guardarZona, guardarZonaLocal, misReportes, pedirNuevaContrasena, registrar, salir } from "@/lib/sesion";
+import { aLoSumo } from "@/lib/redTope";
 import { ESTADO_REPORTE, POR_QUE_CUENTA, hace, nombreReporte, validarCuenta, vigente } from "@/lib/comunidad";
 import { cn } from "@/lib/utils";
 
@@ -19,9 +21,9 @@ function Campo({ id, label, error, ...props }) {
   return (
     <label htmlFor={id} className="block text-sm">
       {label}
-      <input id={id} className={cn(CAMPO, error && "border-nivel-emergencia")} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-err` : undefined} {...props} />
+      <input id={id} className={cn(CAMPO, error && "border-tinta-emergencia")} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-err` : undefined} {...props} />
       {error && (
-        <span id={`${id}-err`} className="mt-1 block text-xs text-nivel-emergencia">
+        <span id={`${id}-err`} className="mt-1 block text-xs text-tinta-emergencia">
           {error}
         </span>
       )}
@@ -121,7 +123,7 @@ function Acceso() {
   if (modo === "confirmar" && resultado) {
     return (
       <div className="rounded-xl border border-border bg-card p-4">
-        <MailCheck className="mb-2 h-7 w-7 text-green-700" />
+        <MailCheck className="mb-2 h-7 w-7 text-foreground" aria-hidden="true" />
         <h2 className="text-base font-semibold">{resultado.titulo}</h2>
         <p className="mt-1 text-sm text-muted-foreground">{resultado.texto}</p>
         <Button variant="outline" size="sm" className="mt-3" onClick={() => setModo("formulario")}>
@@ -151,11 +153,11 @@ function Acceso() {
         </form>
       ) : (
         <>
-          <div role="tablist" aria-label="Entrar o crear cuenta" className="mb-4 grid grid-cols-2 rounded-xl border border-border bg-card p-[3px]">
-            <Link to="/cuenta/entrar" role="tab" aria-selected={!registro} className={cn("rounded-[9px] px-3 py-1.5 text-center text-sm font-semibold", !registro ? "bg-foreground text-background" : "text-muted-foreground")}>
+          <div role="tablist" aria-label="Entrar o crear cuenta" className="mb-4 grid grid-cols-2 rounded-xl border border-border bg-card p-1">
+            <Link to="/cuenta/entrar" role="tab" aria-selected={!registro} className={cn("rounded-lg px-3 py-1.5 text-center text-sm font-semibold transition-colors", !registro ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground")}>
               Entrar
             </Link>
-            <Link to="/cuenta/registro" role="tab" aria-selected={registro} className={cn("rounded-[9px] px-3 py-1.5 text-center text-sm font-semibold", registro ? "bg-foreground text-background" : "text-muted-foreground")}>
+            <Link to="/cuenta/registro" role="tab" aria-selected={registro} className={cn("rounded-lg px-3 py-1.5 text-center text-sm font-semibold transition-colors", registro ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground")}>
               Crear cuenta
             </Link>
           </div>
@@ -210,7 +212,7 @@ function NuevaContrasena() {
 }
 
 function Perfil() {
-  const { usuario, perfil, nombre, recargarPerfil } = useSesion();
+  const { usuario, perfil, estadoPerfil, nombre, recargarPerfil } = useSesion();
   const { city, pickCity } = useApp();
   const navigate = useNavigate();
   const [editando, setEditando] = useState(false);
@@ -274,18 +276,34 @@ function Perfil() {
                     setNuevoNombre(perfil?.nombre ?? nombre ?? "");
                     setEditando(true);
                   }}
-                  className="text-muted-foreground hover:text-foreground"
+                  className="-m-1 rounded-md p-1 text-muted-foreground hover:text-foreground"
                   aria-label="Cambiar el nombre"
                 >
-                  <Pencil className="h-3.5 w-3.5" />
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
                 </button>
               </h2>
             )}
             <p className="truncate text-sm text-muted-foreground">{usuario?.email}</p>
           </div>
         </div>
-        <p className="mt-3 text-sm">
-          Reputación: <span className="font-semibold">{perfil?.reputacion ?? 0}</span>
+        {/* la reputación solo cuando el perfil llegó: antes decía "Reputación: 0" mientras cargaba */}
+        <p className="mt-3 text-sm" aria-busy={estadoPerfil === "cargando" || undefined}>
+          Reputación:{" "}
+          {estadoPerfil === "cargando" ? (
+            <>
+              <EsqLinea className="inline-flex w-8 align-bottom" />
+              <span className="sr-only">consultando…</span>
+            </>
+          ) : estadoPerfil === "error" ? (
+            <>
+              <span className="text-muted-foreground">no se pudo leer</span>{" "}
+              <button type="button" onClick={recargarPerfil} className="font-medium underline underline-offset-2 hover:no-underline">
+                Reintentar
+              </button>
+            </>
+          ) : (
+            <span className="font-semibold tabular-nums">{perfil?.reputacion ?? 0}</span>
+          )}
           <span className="text-muted-foreground"> · suma de los votos que recibieron tus reportes (a favor menos en contra).</span>
         </p>
         <p className="mt-1 text-xs text-muted-foreground">{POR_QUE_CUENTA}</p>
@@ -300,8 +318,8 @@ function Perfil() {
 
       <section>
         <h2 className="text-sm font-semibold">Mis reportes</h2>
-        {reportes.lista == null && !reportes.error && <Cargando />}
-        {reportes.error && <ErrorCarga texto={reportes.error} onReintentar={cargarReportes} />}
+        {reportes.lista == null && !reportes.error && <EsqLista n={2} lineas={2} etiqueta="Cargando tus reportes…" className="mt-2" />}
+        {reportes.error && <ErrorCarga texto={reportes.error} onReintentar={() => aLoSumo(cargarReportes())} className="mt-2" />}
         {reportes.lista?.length === 0 && <p className="mt-1 text-sm text-muted-foreground">Todavía no has hecho reportes.</p>}
         <ul className="mt-2 space-y-2">
           {reportes.lista?.map((r) => {
@@ -311,10 +329,10 @@ function Perfil() {
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <span className="font-semibold">{nombreReporte(r)}</span>
                   <span className="text-xs text-muted-foreground">{hace(r.creado_en)}</span>
-                  <span className={cn("text-xs", vive ? "text-green-800" : "text-muted-foreground")}>{vive ? "vigente" : "vencido"}</span>
+                  <span className={cn("text-xs", vive ? "font-medium text-foreground" : "text-muted-foreground")}>{vive ? "vigente" : "vencido"}</span>
                 </div>
                 {r.descripcion && <p className="line-clamp-2 text-muted-foreground">{r.descripcion}</p>}
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
                   {ESTADO_REPORTE[r.estado]} · {r.likes} a favor · {r.dislikes} en contra
                   {vive && (
                     <>
@@ -332,7 +350,7 @@ function Perfil() {
       </section>
 
       <Button variant="outline" onClick={cerrar} disabled={saliendo}>
-        <LogOut className="h-4 w-4" />
+        <LogOut aria-hidden="true" />
         {saliendo ? "Cerrando…" : "Cerrar sesión"}
       </Button>
     </div>

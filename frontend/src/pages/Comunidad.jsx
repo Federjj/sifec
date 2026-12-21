@@ -1,44 +1,68 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, RefreshCw } from "lucide-react";
 import PanelPagina from "@/components/PanelPagina";
 import TarjetaReporte from "@/components/TarjetaReporte";
-import { Cargando, EntraPara, ErrorCarga, Vacio } from "@/components/EstadoCarga";
+import { EntraPara, ErrorCarga, Vacio } from "@/components/EstadoCarga";
+import { EsqLista, EsqReporte } from "@/components/Esqueleto";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/components/ContextoApp";
 import { useSesion } from "@/hooks/useSesion";
+import { useRecargaViva } from "@/hooks/useRecargaViva";
 import { getMisVotos, getReportesComunidad } from "@/lib/queries";
+import { aLoSumo } from "@/lib/redTope";
 import { ordenarReportes } from "@/lib/comunidad";
+import { cn } from "@/lib/utils";
 
 const CADA_MS = 2 * 60_000;
+// al volver a la pestaña (o al volver la red) se recarga si la última carga tiene más de 1 min
+const MIN_ENTRE_CARGAS_MS = 60_000;
 
 // Reportes ciudadanos vigentes (la BD solo entrega los de las últimas 12 h), ordenados por
-// confianza y cercanía a la persona (su GPS o la ciudad elegida).
+// confianza y cercanía a la persona (su GPS o la ciudad elegida). Se refresca cada 2 min solo con la
+// pestaña a la vista (hooks/useRecargaViva.js); una respuesta vieja nunca pisa a una nueva.
 export default function Comunidad() {
-  const { userPos, ciudad, porGps, irAlMapa } = useApp();
+  const { origen, ciudad, porGps, irAlMapa } = useApp();
   const { conSesion, cargando: cargandoSesion } = useSesion();
-  const [estado, setEstado] = useState({ reportes: null, error: false });
+  const [estado, setEstado] = useState({ reportes: null, error: false, cargando: true });
   const [misVotos, setMisVotos] = useState({});
-  const pos = useMemo(() => (userPos ? { lat: userPos[0], lon: userPos[1] } : { lat: ciudad.lat, lon: ciudad.lon }), [userPos, ciudad]);
+  const pos = useMemo(() => (origen ? { lat: origen[0], lon: origen[1] } : { lat: ciudad.lat, lon: ciudad.lon }), [origen, ciudad]);
 
+  const turno = useRef(0);
   const cargar = useCallback(
     async (fresco = false) => {
+      const t = ++turno.current;
+      setEstado((s) => ({ ...s, cargando: true }));
       try {
         const reportes = await getReportesComunidad({ fresco });
-        setEstado({ reportes, error: false });
-        if (conSesion) setMisVotos(await getMisVotos(reportes.map((r) => r.id)).catch(() => ({})));
+        if (t !== turno.current) return;
+        setEstado({ reportes, error: false, cargando: false });
+        if (conSesion) {
+          // si los votos no llegan se quedan los de antes (no se borran los botones marcados)
+          const votos = await getMisVotos(reportes.map((r) => r.id)).catch(() => null);
+          if (votos && t === turno.current) setMisVotos(votos);
+        }
       } catch (e) {
         console.error("comunidad", e);
-        setEstado((s) => ({ reportes: s.reportes, error: true }));
+        if (t === turno.current) setEstado((s) => ({ reportes: s.reportes, error: true, cargando: false }));
       }
     },
     [conSesion]
   );
   useEffect(() => {
     cargar();
-    const id = setInterval(() => cargar(true), CADA_MS);
-    return () => clearInterval(id);
   }, [cargar]);
+  useEffect(
+    () => () => {
+      turno.current += 1;
+    },
+    []
+  );
+  const marcar = useRecargaViva(() => cargar(true), { cadaMs: CADA_MS, minMs: MIN_ENTRE_CARGAS_MS });
+  const actualizar = () => {
+    marcar();
+    return cargar(true);
+  };
 
   const lista = useMemo(() => ordenarReportes(estado.reportes ?? [], pos), [estado.reportes, pos]);
   const alCambiar = (nuevo, voto) => {
@@ -52,25 +76,41 @@ export default function Comunidad() {
       subtitulo="Reportes de vecinos, validados por la misma comunidad con sus votos. Duran 12 horas."
       disclaimer
       acciones={
-        <Button variant="ghost" size="icon" className="h-9 w-9" onClick={() => cargar(true)} aria-label="Actualizar la lista">
-          <RefreshCw className="h-4 w-4" />
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-9 w-9 aria-disabled:cursor-wait"
+          onClick={() => !estado.cargando && actualizar()}
+          aria-label={estado.cargando ? "Actualizando la lista" : "Actualizar la lista"}
+          aria-disabled={estado.cargando || undefined}
+          aria-busy={estado.cargando || undefined}
+        >
+          <RefreshCw className={cn("h-4 w-4", estado.cargando && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
         </Button>
       }
     >
-      <Button asChild variant="destructive" className="mb-3 w-full">
+      <Button asChild className="mb-3 w-full">
         <Link to="/comunidad/nuevo">
-          <Plus className="h-[18px] w-[18px]" />
+          <Plus aria-hidden="true" />
           Reportar incidente
         </Link>
       </Button>
       {!cargandoSesion && !conSesion && <EntraPara que="reportar, votar y comentar" compacto className="mb-3" />}
       <p className="mb-3 text-xs text-muted-foreground">
-        {porGps && userPos ? "Distancias desde tu ubicación." : `Distancias desde ${ciudad.name} (la ciudad elegida).`} Primero los reportes con más apoyo de la comunidad y más cercanos.
+        {porGps ? "Distancias desde tu ubicación." : `Distancias desde ${ciudad.name} (la ciudad elegida).`} Primero los reportes con más apoyo de la comunidad y más cercanos.
       </p>
-      {estado.reportes == null && !estado.error && <Cargando texto="Cargando los reportes…" />}
-      {estado.error && <ErrorCarga texto="No se pudieron cargar los reportes." onReintentar={() => cargar(true)} />}
-      {estado.reportes != null && lista.length === 0 && (
-        <Vacio titulo="No hay reportes vigentes ahora." texto="Cada reporte dura 12 horas. Si ves algo en tu zona, repórtalo desde donde estás." />
+      {estado.reportes == null && !estado.error && <EsqLista n={3} de={EsqReporte} />}
+      {estado.error && (
+        <ErrorCarga
+          texto={estado.reportes ? "No se pudo actualizar la lista: se muestra la última que llegó." : "No se pudieron cargar los reportes."}
+          onReintentar={() => aLoSumo(actualizar())}
+          compacto={Boolean(estado.reportes)}
+          className={cn(estado.reportes && "mb-2")}
+        />
+      )}
+      {/* "no hay reportes" solo con la lista leída y sin error: nunca junto al aviso de que falló */}
+      {estado.reportes != null && !estado.error && lista.length === 0 && (
+        <Vacio titulo="No hay reportes vigentes ahora" texto="Cada reporte dura 12 horas. Si ves algo en tu zona, repórtalo desde donde estás." />
       )}
       <div className="space-y-2">
         {lista.map((r) => (

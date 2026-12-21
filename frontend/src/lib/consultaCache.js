@@ -1,23 +1,56 @@
 // Ayudantes de lib/queries.js que no tocan la red ni el cliente de Supabase (módulo puro: lo leen
 // también las pruebas con node --test).
 //   cached(key, fn, ttl)  una sola promesa por clave mientras dure el TTL: si el panel y dos capas
-//                         piden lo mismo a la vez, sale una sola consulta; un error no se queda.
+//                         piden lo mismo a la vez, sale una sola consulta; un error no se queda, y una
+//                         promesa que no termina en COLGADA_MS tampoco (la siguiente vuelve a pedir).
+//   olvidar(clave)        borra una clave (botones "Reintentar": la próxima vez se pide de nuevo).
 //   filas(query)          desenvuelve {data, error} de PostgREST.
 //   todas(armar)          pide por páginas de 1000 (el Data API corta ahí sin avisar).
 //   siExiste(fn)          null si la vista o la tabla aún no existe (migración pendiente).
 
+import { TOPE_TOTAL_MS } from "./redTope.js";
+
 // Exportada para que queries.js pueda olvidar una clave al escribir (p. ej. tras votar un reporte).
 export const cache = new Map();
 
+// Una consulta sin respuesta después de esto se da por colgada: no se le sigue sirviendo a quien
+// pida la misma clave (antes una promesa colgada se servía todo su TTL: 60 min o la sesión entera).
+// Cada petición ya termina, con su cuerpo, antes de TOPE_TOTAL_MS (lib/redTope.js): esto es solo una
+// red de seguridad y va 15 s por encima, para que una descarga lenta pero viva (los ~750 KB de los
+// cauces) no se pida dos veces a la vez.
+export const COLGADA_MS = TOPE_TOTAL_MS + 15_000;
+
+// Si cached() todavía serviría lo guardado en `clave`: dentro del TTL y no colgado.
+export function vigente(clave, ttlMs) {
+  const hit = cache.get(clave);
+  const edad = Date.now() - (hit?.t ?? 0);
+  return Boolean(hit) && edad < ttlMs && (hit.listo || edad <= COLGADA_MS);
+}
+
 export function cached(key, fn, ttlMs = 60_000) {
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.t < ttlMs) return hit.p;
-  const p = fn().catch((e) => {
-    cache.delete(key); // un error no se queda cacheado
-    throw e;
-  });
-  cache.set(key, { t: Date.now(), p });
-  return p;
+  if (vigente(key, ttlMs)) return cache.get(key).p;
+  const entrada = { t: Date.now(), listo: false, p: null };
+  entrada.p = Promise.resolve()
+    .then(fn)
+    .then(
+      (v) => {
+        entrada.listo = true;
+        return v;
+      },
+      (e) => {
+        // un error no se queda cacheado (solo si la clave sigue siendo de esta consulta: una que
+        // reemplazó a una colgada no se borra cuando la colgada por fin falla)
+        if (cache.get(key) === entrada) cache.delete(key);
+        throw e;
+      }
+    );
+  cache.set(key, entrada);
+  return entrada.p;
+}
+
+// Borra una clave: la próxima consulta va a la red (botones "Reintentar", vuelta de la conexión).
+export function olvidar(clave) {
+  cache.delete(clave);
 }
 
 // Solo para las pruebas (y para el modo de simulación): vacía la caché.

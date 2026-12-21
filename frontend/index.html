@@ -9,21 +9,105 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/iconos/icono-192.png" type="image/png" />
     <link rel="apple-touch-icon" href="/iconos/icono-192.png" />
-    <!-- Conexiones adelantadas (DNS + TLS) a lo que la app pide apenas arranca: la base de datos, el
-         mapa base y las fuentes. La URL de Supabase la inyecta Vite desde el .env en el build. -->
+    <!-- Conexiones adelantadas (DNS + TLS) a lo que la app pide apenas arranca: la base de datos y el
+         mapa base. La URL de Supabase la inyecta Vite desde el .env en el build. Las fuentes ya no
+         vienen de Google: Geist va autoalojada en /assets/ (src/index.css, @fontsource/geist). -->
     <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
     <link rel="preconnect" href="https://tiles.stadiamaps.com" crossorigin />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Las fuentes van aquí y no en un @import del CSS: así el navegador las descubre al leer el HTML
-         y no recién al terminar de bajar y leer la hoja de estilos. -->
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Inter:wght@400;500;600;700&display=swap"
-    />
+    <!-- Cáscara de la primera pintura (el marcado está dentro de #root, más abajo): lo que se ve
+         mientras baja y arranca el JS, con la forma de la primera pantalla (barra lateral desde md o
+         barra de pestañas en el celular, el mapa con el chip, el selector de ciudad, las herramientas
+         y el botón de alertas). createRoot().render la reemplaza al montar. Estilos en línea (la CSP
+         permite style-src 'unsafe-inline'; no hay script en línea) y propios (.cas-*), para no
+         depender de index.css; colores del gris neutro de index.css. La marca es la misma gota de
+         components/MarcaSifec.jsx (32 px) y las medidas, las de la barra lateral, el selector de
+         ciudad (192 px, radio 12) y el botón de alertas (44 px, radio 12), para que nada salte al
+         montar. Si el JS no llega en 10 s, lo dice con texto y ofrece volver a cargar. -->
+    <style>
+      body{margin:0}
+      .cas{display:flex;height:100vh;overflow:hidden;background:#fff;color:#0a0a0a;font:14px/20px Geist,system-ui,sans-serif}
+      .cas p{margin:0}
+      .cas-lado{display:none}
+      .cas-marca{display:flex;align-items:center;gap:12px}
+      .cas-gota{display:block;flex:none}
+      .cas-nombre{display:block;font-size:16px;line-height:20px;font-weight:600}
+      .cas-lema{display:block;font-size:12px;line-height:16px;color:#6b6b6b}
+      .cas .cas-sub{margin-top:8px;font-size:12px;line-height:16px;color:#6b6b6b}
+      .cas-nav{display:flex;flex-direction:column;gap:4px;padding:0 12px}
+      .cas-nav span{border-radius:8px;padding:10px 12px 10px 42px;color:#6b6b6b;font-weight:500}
+      .cas-nav .cas-activo{background:#171717;color:#fafafa}
+      .cas-pie{display:flex;flex-direction:column;gap:8px;margin-top:auto;padding:16px;border-top:1px solid #e5e5e5}
+      .cas-tarjeta{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #e5e5e5;border-radius:8px}
+      .cas-cuerpo{display:flex;flex:1;flex-direction:column;min-width:0}
+      .cas-mapa{position:relative;flex:1;background:#f0f0f0}
+      .cas-flota{position:absolute;display:flex;align-items:center;box-sizing:border-box;background:#fff;border:1px solid #e5e5e5;box-shadow:0 1px 2px rgba(0,0,0,.05),0 4px 12px rgba(0,0,0,.08)}
+      .cas .cas-chip{left:16px;top:16px;max-width:calc(100% - 80px);padding:6px 12px;border-radius:9999px;font-size:12px;line-height:20px;font-weight:600;color:#6b6b6b}
+      .cas-ciudad{left:16px;top:60px;width:192px;height:36px;padding:0 16px;border-radius:12px}
+      .cas-herr{right:16px;top:16px;width:36px;height:36px;border-radius:12px}
+      .cas-herr+.cas-herr{top:60px}
+      .cas-alertas{left:16px;bottom:16px;width:112px;height:44px;padding:0 16px;border-radius:12px}
+      .cas-esq{display:block;width:100%;height:12px;border-radius:9999px;background:#ebebeb;animation:cas-respira 1.8s ease-in-out infinite}
+      .cas .cas-lento{left:50%;top:50%;width:min(320px,calc(100% - 32px));transform:translate(-50%,-50%);display:block;padding:12px 16px;border-radius:12px;visibility:hidden;animation:cas-aparece 0s 10s forwards}
+      .cas-lento a{display:block;margin-top:8px;color:#0a0a0a;font-weight:600}
+      .cas-barra{display:flex;flex:none;height:56px;border-top:1px solid #e5e5e5}
+      .cas-barra span{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;line-height:16px;color:#6b6b6b}
+      .cas-barra span::before{content:"";width:18px;height:18px;border-radius:6px;background:#ebebeb}
+      .cas-nojs{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);box-sizing:border-box;width:min(320px,calc(100% - 32px));margin:0;padding:12px 16px;border:1px solid #e5e5e5;border-radius:12px;background:#fff;font:14px/20px Geist,system-ui,sans-serif;color:#0a0a0a}
+      @media (min-width:768px){
+        .cas-lado{display:flex;flex:none;flex-direction:column;width:288px;border-right:1px solid #e5e5e5}
+        .cas-lado>div:first-child{padding:20px 20px 16px}
+        .cas-barra{display:none}
+      }
+      @keyframes cas-respira{50%{opacity:.6}}
+      @keyframes cas-aparece{to{visibility:visible}}
+      @media (prefers-reduced-motion:reduce){.cas-esq{animation:none}}
+    </style>
+    <!-- Sin JavaScript la app no arranca: la cáscara no dice "Cargando" ni "tardando" (sería falso)
+         y queda el aviso del <noscript> de abajo. -->
+    <noscript><style>.cas .cas-chip,.cas .cas-lento{display:none}</style></noscript>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="cas">
+        <aside class="cas-lado" aria-hidden="true">
+          <div>
+            <div class="cas-marca">
+              <svg class="cas-gota" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#1E3A8A"/><path d="M16 6.5 L21.53 14.38 A6.75 6.75 0 1 1 10.47 14.38 Z" fill="#fff"/><circle cx="16" cy="19.4" r="5.9" fill="#1E3A8A"/><path d="M10.19 20.4 C11.5 19.6 12.3 19.9 13.1 20.1 C14.3 20.5 15.1 21.5 16.35 21.5 C17.6 21.5 18.4 20.2 19.65 20.1 C20.5 20.05 21.2 20.2 21.81 20.4 A5.9 5.9 0 0 1 10.19 20.4 Z" fill="#2563EB"/></svg>
+              <span><span class="cas-nombre">SIFEC</span><span class="cas-lema">Ríos, lluvia y El Niño · Perú</span></span>
+            </div>
+            <p class="cas-sub">Sistema Inteligente de Acceso a Información del Fenómeno El Niño</p>
+          </div>
+          <div class="cas-nav">
+            <span class="cas-activo">Mapa</span><span>Alertas</span><span>Comunidad</span><span>Chat</span><span>Cuenta</span>
+          </div>
+          <div class="cas-pie">
+            <span class="cas-esq" style="width:50%"></span>
+            <span class="cas-tarjeta"><span class="cas-esq" style="width:60%"></span><span class="cas-esq" style="width:85%"></span></span>
+            <span class="cas-tarjeta"><span class="cas-esq" style="width:70%"></span><span class="cas-esq" style="width:80%"></span></span>
+            <span class="cas-tarjeta"><span class="cas-esq" style="width:55%"></span><span class="cas-esq" style="width:75%"></span></span>
+          </div>
+        </aside>
+        <div class="cas-cuerpo">
+          <div class="cas-mapa">
+            <p class="cas-flota cas-chip" role="status">Cargando SIFEC…</p>
+            <span class="cas-flota cas-ciudad" aria-hidden="true"><span class="cas-esq" style="width:70%"></span></span>
+            <span class="cas-flota cas-herr" aria-hidden="true"></span>
+            <span class="cas-flota cas-herr" aria-hidden="true"></span>
+            <span class="cas-flota cas-alertas" aria-hidden="true"><span class="cas-esq"></span></span>
+            <p class="cas-flota cas-lento" role="status">
+              Está tardando más de lo normal. Si tu señal es débil, espera un poco; si no tienes conexión,
+              vuelve a cargar cuando la tengas. <a href="">Volver a cargar</a>
+            </p>
+          </div>
+          <div class="cas-barra" aria-hidden="true">
+            <span>Mapa</span><span>Alertas</span><span>Comunidad</span><span>Chat</span><span>Cuenta</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <p class="cas-nojs">SIFEC necesita JavaScript para funcionar. Actívalo en tu navegador y vuelve a cargar la página.</p>
+    </noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
