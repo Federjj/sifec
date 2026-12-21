@@ -1,5 +1,5 @@
 {
-  "_nota": "Alias para backend/mapas/cargar_cauces.py: los ríos de caudal_actual (ANA) o de los avisos de SENAMHI cuyo nombre no coincide con el de las capas de GeoSNIRH, o cuya estación tiene la coordenada desplazada. Clave: rio_ana (slug de caudal_actual.rio). nombre = nombre a buscar en la capa; capa = forzar 'ana_rj056' o 'ana_ign'; radio_m = radio de búsqueda y distancia aceptada a la estación (solo cuando la coordenada de ANA no está sobre el cauce: nunca se mueve el trazo); mostrar = nombre para la web; sin_trazo = no hay un cauce que dibujar (la fila no se crea). Revisado en vivo el 14-10-2026.",
+  "_nota": "Alias para backend/mapas/cargar_cauces.py: los ríos de caudal_actual (ANA) o de los avisos de SENAMHI cuyo nombre no coincide con el de las capas de GeoSNIRH, o cuya estación tiene la coordenada desplazada. Clave: rio_ana (slug de caudal_actual.rio). nombre = nombre a buscar en la capa; capa = forzar 'ana_rj056' o 'ana_ign'; radio_m = radio de búsqueda y distancia aceptada a la estación (solo cuando la coordenada de ANA no está sobre el cauce: nunca se mueve el trazo); mostrar = nombre para la web; sin_trazo = no hay un cauce que dibujar (la fila no se crea). Revisado en vivo el 14-10-2026. Bloques 'senamhi' y 'ana': nombre del río normalizado como lo escribe SENAMHI o ANA -> rio_ana del trazo, para juntar en una fila el mismo río escrito distinto (ANA 'Biavo', estación Biavo, y el trazo 'biabo'; 19-12-2026). excluir_cerca_de = {rio, m} (o una lista): se quita del trazo lo que pasa a menos de m metros de la copia de ese otro río (backend/data/cauces/<rio>.geojson) y los pedazos que quedan sueltos de las estaciones; sin esa copia el río no se carga. Bloque 'solo_trazo': ríos sin estación de ANA ni de SENAMHI que se cargan solo por su trazo, junto a una ciudad que no tenía ningún río (clave = rio_ana; nombre = nombre en la capa; punto = [lat, lon] sobre el río, el punto del trazo más cercano a la ciudad; ciudad; departamento; acepta también capa, radio_m, mostrar y excluir_cerca_de). La fila queda con estaciones y estaciones_senamhi vacías; si el río gana una estación, manda la estación.",
   "rios": {
     "amazonas": {
       "radio_m": 1000,
@@ -38,6 +38,10 @@
     },
     "chunchuca": {
       "sin_trazo": "La única 'Quebrada Chunchuca' (Carta Nacional, cuenca Chamaya) pasa a 6,8 km de la estación Cacao de SENAMHI: no se da por buena. RJ056 no la tiene."
+    },
+    "crisnejas": {
+      "excluir_cerca_de": {"rio": "cajamarca", "m": 300},
+      "nota": "La línea 'Río Crisnejas' de RJ056 (tramo 49898, 153,2 km) es el eje de toda la cuenca: desde la unión con el Condebamba sube por el río Cajamarca de la Carta Nacional hasta Jesús y sigue por el Chonta (Llacanora, Baños del Inca) hasta sus nacientes, así que ahí el río más cercano salía 'río Crisnejas'. Se quitan los 56,9 km a menos de 300 m de la copia del Cajamarca y los 48,5 km de arriba que quedan sueltos de las estaciones: quedan 47,8 km, del Condebamba al Marañón, con Puente Crisnejas (ANA, 36 m) y 220201 (SENAMHI, 1 m). Revisado el 18-12-2026."
     },
     "cumbaza": {
       "radio_m": 1000,
@@ -117,6 +121,35 @@
   },
   "senamhi": {
     "biavo": "biabo",
-    "cajamarquino": "cajamarca"
+    "cajamarquino": "cajamarca",
+    "callacame": "callaccame",
+    "maure": "mauri",
+    "quilviri": "quilvire"
+  },
+  "ana": {
+    "biavo": "biabo"
+  },
+  "solo_trazo": {
+    "huatanay": {
+      "nombre": "Río Huatanay",
+      "punto": [-13.5334, -71.9676],
+      "ciudad": "Cusco",
+      "departamento": "Cusco",
+      "nota": "Pasa por Cusco (156 m del punto de referencia de la ciudad) y llega al Vilcanota, el río trazado más cercano hasta ahora (15,9 km). Solo está en la Carta Nacional (IGN, registro 23376, 30 partes, 39,8 km); RJ056 no tiene ningún 'Río Huatanay' y el otro de la Carta Nacional (Alto Apurímac, 146 km) no está unido. Revisado el 18-12-2026."
+    },
+    "moche": {
+      "nombre": "Río Moche",
+      "punto": [-8.1326, -79.0],
+      "ciudad": "Trujillo",
+      "departamento": "La Libertad",
+      "nota": "Pasa a 3,5 km del punto de referencia de Trujillo; el Chicama, el río trazado más cercano hasta ahora, queda a 34 km. En RJ056 son 5 tramos 'Río Moche' unidos (cuenca Moche, 111 km). El punto sugerido antes (-8.17, -79.01) quedaba a 2,6 km del trazo: se usa el punto del trazo más cercano a la ciudad. Revisado el 18-12-2026."
+    },
+    "reque": {
+      "nombre": "Río Reque",
+      "punto": [-6.8273, -79.7867],
+      "ciudad": "Chiclayo",
+      "departamento": "Lambayeque",
+      "nota": "Brazo bajo del Chancay-Lambayeque, al sur de Chiclayo: pasa a 8,6 km de su punto de referencia (el Zaña, el río trazado más cercano hasta ahora, a 31 km). En RJ056 es 'Río Reque' (tramos 137761 y 137763, cuenca Chancay-Lambayeque, 71,9 km) y en su extremo de arriba se une al 'Río Chancay' del trazo chancay_lambayeque, sin repetirlo. Revisado el 18-12-2026."
+    }
   }
 }

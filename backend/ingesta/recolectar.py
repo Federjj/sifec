@@ -5,6 +5,22 @@ Las descargas son I/O, por eso van en paralelo (ThreadPoolExecutor): bajar 24
 departamentos en serie tardaría mucho. Cada fuente se protege por separado: si
 una se cae, la pasada sigue y queda anotado en Pasada.fallas, para que guardar()
 no borre como "resuelto" lo que en realidad no se pudo volver a consultar.
+
+ANA cuenta como respondida solo si alguna de las fechas pedidas trae el reporte completo
+(MIN_ESTACIONES_ANA estaciones con dato o más) y el pedido de hoy no falló. Si todas fallan o vienen
+vacías o casi vacías, o falla el de hoy, la pasada no usa nada de ANA (Pasada.caudales = None, como
+con ANA caída) y la falla queda como 'ana:<fecha>' (no respondió) o 'ana:<fecha>:vacio' (respondió
+casi sin estaciones; solo si ninguna fecha vino completa): una respuesta vacía no es "todos los
+ríos normales". Con el de hoy caído, cada estación se evaluaría con su lectura de ayer y la alerta
+que hoy levantó su lectura de hoy se borraría sin reemplazo. El de hoy vacío o casi vacío con el
+de ayer completo es lo de cada madrugada (para una fecha sin lecturas ANA responde una lista vacía,
+visto el 18-12-2026) y no es falla; si pasa de día, guardar.py no deja que la lectura de ayer
+reemplace la alerta de una estación que hoy ya midió. Un bloqueo (403, una página HTML, la conexión
+cortada) sale del conector como excepción: cuenta como 'error', nunca como 'vacio'.
+
+La misma regla sirve a la tarea 'ana' (relevo_ana.py), que pide solo ANA con recolectar_ana(). Si
+el relevo está fresco (relevo_ana.vigente), recolectar(relevo=...) no consulta a ANA: la pasada deja
+caudales en None (las alertas de ríos son del relevo) y anota el relevo en Pasada.ana_relevo.
 """
 from __future__ import annotations
 
@@ -22,6 +38,10 @@ from backend.ingesta.departamentos import DEPARTAMENTOS, nombre_departamento
 log = logging.getLogger(__name__)
 
 HILOS = 8   # descargas simultáneas (no golpear de más a SENAMHI)
+# Estaciones con dato que trae un reporte completo de ANA (~140 de día). El de hoy pasada la
+# medianoche viene casi vacío y es normal (lo cubre el de ayer); si ninguna fecha llega a esto,
+# ANA no respondió de verdad.
+MIN_ESTACIONES_ANA = 50
 MESES_SERIE_IGP = 36   # meses del ICEN.txt que van a icen_serie (el gráfico muestra ~24)
 MAX_ICEN = 10.0        # |ICEN| mayor que esto es una fila dañada (el récord ronda +4)
 
@@ -31,9 +51,14 @@ class Pasada:
     """Todo lo que se bajó en una corrida, listo para guardar."""
     estaciones: list[tuple[str, senamhi.Estacion]] = field(default_factory=list)   # (departamento, estación)
     lluvia: list[tuple] = field(default_factory=list)          # filas de lectura_lluvia
-    caudales: list[tuple[date, ana.EstacionCaudal]] | None = None   # (fecha, lectura); None = ANA no respondió
+    # (fecha, lectura); None = ANA no respondió: casi vacío en todas las fechas o falló el pedido de hoy
+    caudales: list[tuple[date, ana.EstacionCaudal]] | None = None
     caudal_ok: list[str] = field(default_factory=list)         # referencias de alerta re-evaluadas
     alertas_caudal: list[dict] = field(default_factory=list)
+    # cómo vino cada fecha pedida a ANA: {'AAAA-MM-DD': 'completo' | 'vacio' | 'error'} ({} si no se pidió)
+    ana_fechas: dict[str, str] = field(default_factory=dict)
+    # latido fresco del relevo de ANA, {'relevo': escritor, 'ts': ISO}: esta pasada no consultó a ANA
+    ana_relevo: dict | None = None
     # último mes del IGP (nunca posterior al mes anterior al actual) y los MESES_SERIE_IGP
     # hasta él, en orden; su categoría la calcula SIFEC (igp.categoria)
     icen: igp.PuntoICEN | None = None
@@ -69,8 +94,11 @@ def filas_lluvia(cod: str, serie: senamhi.SerieHoraria) -> list[tuple]:
     secas cortaría a la lista más corta y se perdería toda la lluvia."""
     def en(lista, i):
         return lista[i] if i < len(lista) else None
-    return [(cod, ts, senamhi.parse_ts(ts), en(serie.precip_mm, i), en(serie.temp_c, i))
-            for i, ts in enumerate(serie.timestamps)]
+    filas = [(cod, ts, senamhi.parse_ts(ts), en(serie.precip_mm, i), en(serie.temp_c, i))
+             for i, ts in enumerate(serie.timestamps)]
+    # Sin hora no hay dato: una fila con medido_en nulo no la ve nadie (la web y las alertas
+    # filtran por medido_en) y su clave sin año chocaría con la del año siguiente.
+    return [f for f in filas if f[2] is not None]
 
 
 def _lluvia(pasada: Pasada) -> None:
@@ -87,15 +115,24 @@ def _lluvia(pasada: Pasada) -> None:
             return dp, e, None
 
     fallidas = 0
+    con_formato_raro = 0
     with ThreadPoolExecutor(max_workers=HILOS) as ex:
         for _, e, serie in ex.map(bajar, autos):
             if serie is None:
                 fallidas += 1
                 continue
+            if serie.sin_formato:
+                con_formato_raro += 1
+                log.warning("SENAMHI serie %s (%s): %d horas en un formato que no se entiende",
+                            e.cod, e.nombre, serie.sin_formato)
             # solo la serie: las alertas de lluvia las escribe la tarea lluvia_nacional
             pasada.lluvia += filas_lluvia(e.cod, serie)
     if fallidas:
         pasada.fallas.append(f"senamhi:series:{fallidas}/{len(autos)}")
+    if con_formato_raro:
+        # SENAMHI ya cambió una vez el formato de las horas (19-11-2026) y la lluvia se guardó
+        # sin fecha durante un mes sin que nadie se enterara: que quede como falla visible.
+        pasada.fallas.append(f"senamhi:series_formato:{con_formato_raro}/{len(autos)}")
 
 
 def _caudal(pasada: Pasada) -> None:
@@ -105,21 +142,41 @@ def _caudal(pasada: Pasada) -> None:
     # Perú: el contenedor corre en UTC y desde las 19:00 de Lima ya sería mañana.
     hoy = datetime.now(senamhi.HORA_PERU).date()
     ultimas: dict[tuple[str, str], tuple[date, ana.EstacionCaudal]] = {}
-    respondio = False
+    estado: dict[date, str] = {}   # por fecha: 'completo', 'vacio' (pocas estaciones con dato) o 'error'
     for fecha in (hoy - timedelta(days=1), hoy):
         try:
             filas = ana.reporte_caudal(fecha)
         except Exception as e:
             log.warning("ANA caudales %s: %s", fecha, e)
-            pasada.fallas.append(f"ana:{fecha.isoformat()}")
+            estado[fecha] = "error"
+            # el motivo (timeout, 403, no es JSON...) también va al latido: sin él no se sabe qué pasó
+            pasada.avisos.append(f"ana {fecha.isoformat()}: {type(e).__name__}: {e}"[:200])
             continue
-        respondio = True
+        con_dato = sum(1 for c in filas if c.valor is not None)
+        estado[fecha] = "completo" if con_dato >= MIN_ESTACIONES_ANA else "vacio"
+        if estado[fecha] == "vacio":
+            log.info("ANA caudales %s: %d estaciones con dato (un reporte completo trae %d o más)",
+                     fecha, con_dato, MIN_ESTACIONES_ANA)
         for c in filas:
             c.departamento = nombre_departamento(c.departamento) or ""
             clave = (c.estacion, c.rio)
             if c.valor is not None or clave not in ultimas:   # una fila sin dato no pisa una con dato
                 ultimas[clave] = (fecha, c)
+    pasada.ana_fechas = {f.isoformat(): e for f, e in estado.items()}
+    completo = "completo" in estado.values()
+    # Con el de hoy caído no alcanza el de ayer: las estaciones que hoy ya midieron se evaluarían
+    # con su lectura de ayer (ver el docstring).
+    respondio = completo and estado.get(hoy) != "error"
+    for fecha, e in estado.items():
+        if e == "error":
+            pasada.fallas.append(f"ana:{fecha.isoformat()}")
+        elif e == "vacio" and not completo:
+            pasada.fallas.append(f"ana:{fecha.isoformat()}:vacio")
     if not respondio:
+        # Nada de ANA en esta pasada: ni lecturas ni cambios en sus alertas (guardar.py las deja
+        # como están; la vista alerta_actual las deja de mostrar 7 h después de escritas).
+        log.warning("ANA sin reporte completo o sin el de hoy (%s): no se usa en esta pasada",
+                    ", ".join(f"{f}: {e}" for f, e in estado.items()))
         return
     pasada.caudales = list(ultimas.values())
     actuales = [c for _, c in pasada.caudales]
@@ -180,10 +237,26 @@ def _indices(pasada: Pasada) -> None:
         pasada.fallas.append("noaa")
 
 
-def recolectar() -> Pasada:
+def recolectar(relevo: dict | None = None) -> Pasada:
+    """
+    Una pasada por todas las fuentes. `relevo`: el latido fresco del relevo de ANA (relevo_ana.vigente());
+    con él no se consulta a ANA (ver el docstring del módulo).
+    """
     pasada = Pasada()
     _inventario(pasada)
     _lluvia(pasada)
-    _caudal(pasada)
+    if relevo is None:
+        _caudal(pasada)
+    else:
+        pasada.ana_relevo = relevo
+        log.info("ANA: la lee el relevo (%s, latido de %s); esta pasada no la consulta",
+                 relevo.get("relevo"), relevo.get("ts"))
     _indices(pasada)
+    return pasada
+
+
+def recolectar_ana() -> Pasada:
+    """Solo ANA, con la misma regla que la ingesta: la pasada de la tarea 'ana' (relevo_ana.py)."""
+    pasada = Pasada()
+    _caudal(pasada)
     return pasada

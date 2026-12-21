@@ -21,6 +21,7 @@
 --   G) avisador push (push_estado; sin lectura pública)
 --   H) franja de atención de los ríos del país (rio_cauce_mapa: ancho_m y franja)
 --   I) zonas que podrían inundarse junto a los ríos del país (rio_cauce_zona y su vista)
+--   J) red hidrométrica de SENAMHI (hidro_senamhi_*; respaldo de los caudales de ANA)
 --
 -- Migraciones aplicadas (supabase_migrations.schema_migrations, 36), en orden:
 --   20260910225207 init_simpac_schema                 estacion, lectura_lluvia, lectura_caudal, indice, alerta, comunidad v1
@@ -60,6 +61,7 @@
 --   20261020165455 rio_cauce_zona                     zonas estimadas con el relieve junto a los ríos del país y rio_cauce_zona_mapa
 --   20261025020623 mapa_trimestre                     mapa.trimestre y mapa.meses (una fila FEN por evento y trimestre) e índice único (uuid, coalesce(trimestre, ''))
 --   20261125120000 nombre_sifec  (pendiente de aplicar)  textos guardados y comentarios con el nombre SIFEC (rio_zona, rio_cauce_zona, rio_vigilado.fuentes, titular_zona, icen_serie.categoria)
+--   20261218200000 hidrometria_senamhi  (pendiente de aplicar)  hidro_senamhi_estacion, hidro_senamhi_lectura y la vista hidro_senamhi_actual (red hidrométrica de SENAMHI, respaldo de los caudales de ANA)
 -- ============================================================================
 
 create extension if not exists postgis;
@@ -333,8 +335,8 @@ where p.emision >= now() - interval '30 minutes'
 order by m.horizonte_min, m.nivel;
 
 -- Cuándo corrió de verdad cada tarea del worker ('ingesta', 'enfen', 'avisos', 'lluvia_nacional',
--- 'pronostico', 'nowcast', 'rios', 'titular'), con su resumen (fallas, avisos y lo que escribió).
--- refresh_cache no deja latido (solo refresca Redis).
+-- 'pronostico', 'nowcast', 'rios', 'titular', 'push', 'hidrometria'), con su resumen (fallas, avisos
+-- y lo que escribió). refresh_cache no deja latido (solo refresca Redis).
 create table latido (
   servicio text primary key,
   ts       timestamptz not null default now(),
@@ -1180,3 +1182,80 @@ alter table rio_cauce_zona enable row level security;
 revoke all on rio_cauce_zona, rio_cauce_zona_mapa from anon, authenticated;
 grant select on rio_cauce_zona, rio_cauce_zona_mapa to anon, authenticated;
 create policy "lectura publica rio cauce zona" on rio_cauce_zona for select using (true);
+
+-- ===========================================================================
+-- J) RED HIDROMÉTRICA DE SENAMHI (migración hidrometria_senamhi, 20261218200000;
+--    pendiente de aplicar). Respaldo de los caudales de ANA: desde el 02-12-2026
+--    snirh.ana.gob.pe no le responde al worker en Railway y caudal_actual quedó
+--    vacía. La llena la tarea 'hidrometria' (backend/ingesta/hidrometria.py, cada
+--    hora) con la API del Observatorio de SENAMHI (lista de monitoreo, reporte
+--    diario y detalle de estación; backend/connectors/senamhi_hidrometria.py).
+--    Catálogo (una fila por estación; lo que una corrida no trae no se borra) y
+--    lecturas por (codigo, fecha_hora = lastDate): nivel de alerta siempre y el
+--    valor cuando el reporte de ese día lo trae y se puede fechar (un null nunca
+--    pisa un valor). Se purgan las lecturas de más de 30 días. Lectura pública,
+--    escribe solo el worker (rol postgres). Fuente: SENAMHI, con su leyenda literal.
+-- ===========================================================================
+create table hidro_senamhi_estacion (
+  codigo         text primary key check (codigo ~ '^[0-9A-Z]{4,12}$'),   -- '105136', '47E01126'
+  nombre         text not null,
+  rio            text,                          -- al estilo de lectura_caudal.rio: 'Chancay Lambayeque'
+  rio_crudo      text,                          -- waterBody literal: 'RÍO CHANCAY LAMBAYEQUE'
+  cuenca         text,                          -- basin literal (solo las del reporte diario)
+  departamento   text,                          -- canónico: del reporte diario o de la tabla estacion
+  zona           text,                          -- Dirección Zonal ('01' a '13')
+  sector         text,                          -- 'NORTE' | 'CENTRO' | 'SUR'
+  variable       text check (variable in ('LEVEL', 'FLOW', 'BOTH')),
+  lat            double precision check (lat between -18.5 and 0.1),
+  lon            double precision check (lon between -81.5 and -68.5),
+  detalle_en     timestamptz,                   -- cuándo se pidió su detalle (el río de las que no están en el reporte)
+  actualizado_en timestamptz not null default now(),
+  check ((lat is null) = (lon is null))
+);
+
+create table hidro_senamhi_lectura (
+  codigo       text not null references hidro_senamhi_estacion(codigo) on delete cascade,
+  fecha_hora   timestamptz not null,            -- lastDate (hora de Perú)
+  valor        double precision,                -- null: sin valor fechable (solo nivel de alerta)
+  unidad       text check (unidad in ('m3/s', 'm', 'm.s.n.m')),
+  umbral_rojo  double precision,                -- en la unidad del valor
+  tendencia    text check (tendencia in ('ascenso', 'ligero_ascenso', 'estable', 'ligero_descenso', 'descenso')),
+  anomalia_pct double precision,                -- % frente a la normal histórica (solo caudales)
+  nivel_alerta text check (nivel_alerta in ('normal', 'amarillo', 'naranja', 'rojo')),
+  ts_captura   timestamptz not null default now(),
+  primary key (codigo, fecha_hora),
+  check (valor is null or unidad is not null),
+  check (unidad is distinct from 'm3/s' or valor is null or valor >= 0)
+);
+create index hidro_senamhi_lectura_fecha_idx on hidro_senamhi_lectura (fecha_hora);
+
+-- Por estación con lecturas de las últimas 48 h (las convencionales se leen una vez al día y a veces
+-- la lectura del día no llega): el nivel de alerta de su última lectura y el valor más nuevo de hasta
+-- 6 h antes (una corrida con el reporte caído deja la lectura nueva solo con el nivel); fecha_hora es
+-- la hora de ese valor o, sin valor, la de la última lectura. Es lo que leen la web y la app.
+create view hidro_senamhi_actual with (security_invoker = true) as
+with ultima as (
+  select distinct on (codigo) codigo, fecha_hora, nivel_alerta
+  from hidro_senamhi_lectura
+  where fecha_hora >= now() - interval '48 hours'
+  order by codigo, fecha_hora desc
+), con_valor as (
+  select distinct on (codigo) codigo, fecha_hora, valor, unidad, umbral_rojo, tendencia, anomalia_pct
+  from hidro_senamhi_lectura
+  where valor is not null and fecha_hora >= now() - interval '48 hours'
+  order by codigo, fecha_hora desc
+)
+select u.codigo, e.nombre as estacion, e.rio, e.cuenca, e.departamento, e.lat, e.lon,
+       coalesce(v.fecha_hora, u.fecha_hora) as fecha_hora, v.valor, v.unidad, v.umbral_rojo, v.tendencia,
+       v.anomalia_pct, u.nivel_alerta, e.variable
+from ultima u
+join hidro_senamhi_estacion e on e.codigo = u.codigo
+left join con_valor v on v.codigo = u.codigo and v.fecha_hora >= u.fecha_hora - interval '6 hours';
+
+-- Seguridad (misma regla que la sección A): lectura pública, escribe solo el worker.
+alter table hidro_senamhi_estacion enable row level security;
+alter table hidro_senamhi_lectura enable row level security;
+revoke all on hidro_senamhi_estacion, hidro_senamhi_lectura, hidro_senamhi_actual from anon, authenticated;
+grant select on hidro_senamhi_estacion, hidro_senamhi_lectura, hidro_senamhi_actual to anon, authenticated;
+create policy "lectura publica hidro senamhi estacion" on hidro_senamhi_estacion for select using (true);
+create policy "lectura publica hidro senamhi lectura" on hidro_senamhi_lectura for select using (true);

@@ -12,9 +12,16 @@ Por eso las zonas se rotulan por lo que significan ("Zona que podría inundarse 
 "Zona que también podría inundarse"), nunca en metros hacia el usuario.
 
 Método (por río):
-  1. Tramo útil: el trazo de ANA se une (linemerge) y se recorta a TRAMO_KM (60 km) centrados en la
-     estación de ANA o en la ciudad principal que cruza (TRAMOS); el corredor es una franja de
-     CORREDOR_M (2,5 km) a cada lado. Así el cálculo cabe en memoria con celdas de 30 m.
+  1. Tramo útil: el trazo de ANA se une (linemerge; las piezas que no se tocan se encadenan por extremos
+     a menos de 200 m, por el brazo más largo y sin volver por el otro brazo de una isla) y se recorta a
+     TRAMO_KM (60 km) centrados en la estación de ANA o en la ciudad principal que cruza (TRAMOS); el
+     corredor es una franja de CORREDOR_M (2,5 km) a cada lado. Así el cálculo cabe en memoria con celdas
+     de 30 m. El centro debe quedar a menos de DIST_CENTRO_MAX_M (10 km) del trazo: si no, el tramo no
+     pasaría por ese lugar y no se calcula. Un río puede tener varios tramos (varios centros: el Huallaga
+     en Huánuco y en Tingo María): cada uno se calcula y se controla aparte, con su corredor y su malla,
+     y las zonas del río son la unión de las de los tramos que pasan el control (siempre una zona bajo_2m
+     y una bajo_3m por río, como espera cargar_cauces_zonas.py; el área de la unión se mide sobre el
+     elipsoide).
   2. Relieve: teselas Copernicus GLO-30 (1 arcosegundo, EPSG:4326, PixelIsPoint) leídas con tifffile y
      georreferenciadas con ModelTiepoint/ModelPixelScale (sin GDAL ni rasterio); se remuestrean con
      interpolación bilineal a una malla UTM de CELDA_M (30 m).
@@ -28,24 +35,33 @@ Método (por río):
      tenue), solo celdas que drenan al río, a menos de DIST_MAX_M (1,5 km) y conectadas en el mapa con
      el cauce; filtro de mayoría 3x3, sin manchas ni huecos menores de MIN_CELDAS; polígonos suavizados
      (cierre y apertura de SUAVIZAR_M) y simplificados a SIMPLIFICAR_M (8 m; la vista los deja a ~6 m), 5 decimales.
+     El mar no es zona: el GLO-30 pone el mar (y los canales del estuario) en 0 m exactos (COTA_MAR_M) y,
+     como el trazo de ANA suele seguir mar adentro, el mar que drenaba a su punta quedaba "a menos de 2 m
+     del río". Se quita solo de la zona, no de la hidrología: en el recálculo del 19-12-2026 la zona de
+     2 m bajó 5,9 km2 en el Chira, 2,2 en el Rímac y 4,5 en el Tumbes, y los otros 17 ríos quedaron idénticos.
   6. Control de calidad: área por umbral, que la zona toque el cauce y que la de 2 m no supere
      MAX_FRACCION_2M (25 %) del corredor (si pasa, el relieve no distingue nada: el río se marca con nota
-     y no se carga). Los ríos de selva baja muy plana (DESCARTADOS) no se calculan.
+     y no se carga). Los ríos de selva baja muy plana (DESCARTADOS) no se calculan. Con varios tramos el
+     control va por tramo: el que no pasa queda fuera de la unión con su motivo en _indice.json, y el
+     río queda descartado solo si no pasa ninguno.
 
 Se corre con un entorno propio (backend/requirements-relieve.txt), fuera del contenedor:
     python -m backend.mapas.zonas_relieve --rio rimac --dem-dir /ruta/teselas          # un río
     python -m backend.mapas.zonas_relieve --todos --dem-dir /ruta/teselas              # los de TRAMOS
-    python -m backend.mapas.zonas_relieve --rio otro --centro -7.15,-78.5 --etiqueta "ciudad X"
+    python -m backend.mapas.zonas_relieve --rio otro --centro=-7.15,-78.5 --etiqueta "ciudad X"
+    python -m backend.mapas.zonas_relieve --rio otro --centro=-7.1,-78.5 --etiqueta X --centro=-6.8,-78.7 --etiqueta Y
 Opciones:
     --rio NOMBRE      rio_ana (archivo backend/data/cauces/<rio>.geojson); se puede repetir
     --todos           todos los ríos de TRAMOS en orden de prioridad
-    --centro LAT,LON  centro del tramo (si no, el de TRAMOS o la primera estación del archivo)
-    --etiqueta TEXTO  cómo se llama el centro en el método ("estación Chosica")
+    --centro=LAT,LON  centro del tramo (si no, los de TRAMOS); se repite para calcular varios tramos. Con "=":
+                      con espacio, el Python 3.11 del venv toma "-7.1,..." por otra opción y se detiene
+    --etiqueta TEXTO  cómo se llama el centro en el método ("estación Chosica"); una por --centro, en orden
     --tramo-km KM     largo del tramo (60 por defecto)
     --dem-dir DIR     carpeta donde se guardan las teselas (~43 MB cada una; fuera del repo)
     --salida DIR      carpeta de salida (backend/data/cauces_zonas por defecto)
     --descartes DIR   dónde dejar el GeoJSON de los ríos que no pasan el control (para mirarlos)
     --visor           escribe además <salida>/_visor_<rio>.html con la zona y el cauce para revisarlos
+    --visores DIR     con --visor, otra carpeta para esas páginas (para no dejarlas junto a los datos)
 """
 from __future__ import annotations
 
@@ -77,6 +93,7 @@ CELDA_M = 30.0                # celda de la malla UTM (el GLO-30 tiene 1 arcoseg
 TRAMO_KM = 60.0               # largo máximo del tramo que se calcula
 CORREDOR_M = 2500.0           # a cada lado del cauce
 DIST_MAX_M = 1500.0           # una zona nunca se aleja más que esto del cauce
+DIST_CENTRO_MAX_M = 10_000.0  # un centro más lejos del trazo no es de ese río (el más lejano de TRAMOS, el de Chiclayo, queda a 8,7 km del Reque)
 UMBRALES = (("bajo_2m", 2.0, 2), ("bajo_3m", 3.0, 3))   # (subtipo, metros sobre el cauce, n de la clave)
 QUEMA_M = 20.0                # cuánto se hunde el cauce para que el flujo del modelo llegue a él
 EPSILON_M = 0.001             # pendiente mínima del relleno (para que D8 no tenga planicies)
@@ -86,6 +103,7 @@ SUAVIZAR_M = 12.0             # radio del cierre y la apertura de los polígonos
 SIMPLIFICAR_M = 8.0           # con 6 m los 20 ríos pasaban de 3 MB; sobre celdas de 30 m no se nota (la vista simplifica a ~6 m)
 DECIMALES = 5
 MAX_FRACCION_2M = 0.25        # si la zona de 2 m cubre más que esto del corredor, el relieve no distingue nada
+COTA_MAR_M = 0.0              # el GLO-30 pone el mar en 0 m exactos: una celda a esa cota o menos no es zona
 MAX_DESCARGA = 80_000_000     # bytes por tesela (pesan ~43 MB)
 
 URL_TESELA = "https://copernicus-dem-30m.s3.amazonaws.com/{n}/{n}.tif"
@@ -101,23 +119,26 @@ NOTA_ESTIMACION = ("Estimación hecha con el relieve: no considera muros, puente
                    "'bajo' y 'algo bajo' junto al río, no como metros exactos. En zonas con edificios o árboles se "
                    "queda corta (es un modelo de superficie).")
 
-# Dónde se centra el tramo de cada río (lat, lon) y cómo se llama ese centro en el método. Sin centro,
-# se usa la primera estación de ANA que trae el archivo de cauces (o hay que dar --centro). El orden
-# es el de prioridad de --todos.
-TRAMOS: dict[str, dict] = {
+# Dónde se centra el tramo de cada río (lat, lon) y cómo se llama ese centro en el método. Un río con
+# varios tramos lleva una lista, uno por centro: el primero es el que ya tenía, así su cálculo no
+# cambia. Un río que no está aquí necesita --centro. El orden es el de prioridad de --todos.
+TRAMOS: dict[str, dict | list[dict]] = {
     "rimac": {"centro": (-12.02, -76.93), "etiqueta": "la ciudad de Lima (de Chosica al mar)"},
     "chillon": {"centro": (-11.83, -77.02), "etiqueta": "Lima Norte (de Puente Magdalena al mar)"},
     "piura": {"centro": (-5.19, -80.63), "etiqueta": "la ciudad de Piura"},
-    "chira": {"centro": (-4.8801, -81.0216), "etiqueta": "la estación Pte. Simón Rodríguez (Sullana)"},
+    "chira": [{"centro": (-4.8801, -81.0216), "etiqueta": "la estación Pte. Simón Rodríguez (valle bajo)"},
+              {"centro": (-4.90, -80.69), "etiqueta": "la ciudad de Sullana"}],
     "tumbes": {"centro": (-3.65, -80.45), "etiqueta": "la ciudad de Tumbes y la estación El Tigre"},
     "cajamarca": {"centro": (-7.2294, -78.4131), "etiqueta": "la estación Jesús Túnel (Baños del Inca y Jesús)"},
     "jequetepeque": {"centro": (-7.25592, -79.09909), "etiqueta": "la estación Yónan Gore"},
-    "santa": {"centro": (-8.80, -78.45), "etiqueta": "el valle bajo del Santa (de Condorcerro al mar)"},
+    "santa": [{"centro": (-8.80, -78.45), "etiqueta": "el valle bajo del Santa (de Condorcerro al mar)"},
+              {"centro": (-9.53, -77.53), "etiqueta": "la ciudad de Huaraz (de Recuay hacia Carhuaz)"}],
     "ica": {"centro": (-14.00, -75.71), "etiqueta": "la ciudad de Ica y la estación Los Molinos"},
     "chili": {"centro": (-16.42679, -71.67503), "etiqueta": "la estación Puente del Diablo (Arequipa)"},
     "mayo": {"centro": (-6.04, -76.96), "etiqueta": "la ciudad de Moyobamba"},
     "utcubamba": {"centro": (-5.7557, -78.4316), "etiqueta": "la estación Los Naranjos (Bagua Grande)"},
-    "huallaga": {"centro": (-9.29601, -76.00207), "etiqueta": "la estación Tingo María"},
+    "huallaga": [{"centro": (-9.29601, -76.00207), "etiqueta": "la estación Tingo María"},
+                 {"centro": (-9.93, -76.24), "etiqueta": "la ciudad de Huánuco"}],
     "cumbaza": {"centro": (-6.4667, -76.3833), "etiqueta": "la estación Cumbaza (Tarapoto)"},
     "chancay_lambayeque": {"centro": (-6.625398, -79.305331), "etiqueta": "la estación Racarumi"},
     "la_leche": {"centro": (-6.37353, -79.46673), "etiqueta": "la estación Puchaca"},
@@ -125,6 +146,22 @@ TRAMOS: dict[str, dict] = {
     "chicama": {"centro": (-7.66069, -78.96109), "etiqueta": "la estación Salinar"},
     "tambo": {"centro": (-16.990456, -71.63873), "etiqueta": "la estación La Pascana"},
     "vilcanota": {"centro": (-13.42264, -71.85388), "etiqueta": "la estación Pisac"},
+    # 19-12-2026: ciudades que tenían el río trazado pero sin zona (o con la zona de otro tramo)
+    "mantaro": {"centro": (-12.07, -75.21), "etiqueta": "el valle del Mantaro en Huancayo"},
+    "caplina": {"centro": (-18.01, -70.25), "etiqueta": "la ciudad de Tacna"},
+    "coata": {"centro": (-15.50, -70.13), "etiqueta": "la ciudad de Juliaca"},
+    "lurin": {"centro": (-12.27, -76.87), "etiqueta": "el valle bajo del Lurín (Cieneguilla, Pachacámac y Lurín)"},
+    "canete": {"centro": (-13.08, -76.39), "etiqueta": "San Vicente de Cañete (de Zúñiga al mar)"},
+    "san_juan": {"centro": (-13.41, -76.13), "etiqueta": "la ciudad de Chincha"},
+    "pisco": {"centro": (-13.71, -76.20), "etiqueta": "la ciudad de Pisco y el valle bajo"},
+    "huaura": {"centro": (-11.11, -77.61), "etiqueta": "Huacho y Huaura (de Sayán al mar)"},
+    "chancay_huaral": {"centro": (-11.495, -77.207), "etiqueta": "la ciudad de Huaral y el valle bajo del Chancay"},
+    # 19-12-2026: ríos sin estación de ANA, trazados solo por su ciudad (bloque solo_trazo de
+    # backend/data/rios/cauces_alias.json) y centrados en ella. El Moche pasa a 3,5 km del punto de Trujillo
+    # de frontend/src/data/cities.js, el Reque a 8,6 km del de Chiclayo y el Huatanay cruza el Cusco
+    "moche": {"centro": (-8.11, -79.03), "etiqueta": "la ciudad de Trujillo y el valle bajo del Moche"},
+    "reque": {"centro": (-6.77, -79.84), "etiqueta": "la parte baja del Reque, al sur de Chiclayo (hasta el mar)"},
+    "huatanay": {"centro": (-13.53, -71.97), "etiqueta": "la ciudad del Cusco y el valle del Huatanay"},
 }
 # Ríos de selva baja muy plana: la altura sobre el drenaje no distingue nada (la llanura entera queda a
 # menos de 3 m del río en el modelo) y la orilla cambia cada año. No se calculan y quedan con nota.
@@ -347,28 +384,41 @@ def encadenar(piezas: list, inicial, tol_m: float = TOL_UNION_M):
     """
     Une a la pieza inicial, por sus dos extremos y de a una, las piezas cuyo extremo queda a menos de
     tol_m (los tramos de ANA, sobre todo los de la Carta Nacional IGN, no siempre se tocan). Si de un
-    extremo salen varias (un afluente), se sigue por la más larga. Devuelve una LineString.
+    extremo salen varias (un afluente), se sigue por la más larga. Una pieza cuyo otro extremo cae a menos
+    de tol_m de un nudo que ya está en la cadena (fuera de la punta de la que sale) es el otro brazo de una
+    isla: no lleva a ningún lugar nuevo y se deja de lado. La Carta Nacional dibuja así el Huatanay en el
+    Cusco, con ocho islas; antes se seguía el brazo más largo, la cadena volvía por él y se cortaba a los
+    11 km de 37. Devuelve una LineString.
     """
     import shapely
 
     coords = list(inicial.coords)
+    nudos = [coords[0], coords[-1]]          # extremos de las piezas ya encadenadas
     sueltas = [g for g in piezas if g is not inicial]
     cambio = True
     while cambio and sueltas:
         cambio = False
         for extremo in (0, -1):
             punta = shapely.Point(coords[extremo])
+            visitados = [shapely.Point(n) for n in nudos if n != coords[extremo]]
             candidatas = []
-            for g in sueltas:
+            for g in list(sueltas):
                 c = list(g.coords)
                 d0, d1 = punta.distance(shapely.Point(c[0])), punta.distance(shapely.Point(c[-1]))
-                if min(d0, d1) <= tol_m:
-                    candidatas.append((g.length, g, c if d0 <= d1 else c[::-1]))
+                if min(d0, d1) > tol_m:
+                    continue
+                c = c if d0 <= d1 else c[::-1]
+                if any(shapely.Point(c[-1]).distance(n) <= tol_m for n in visitados):
+                    sueltas.remove(g)        # el otro brazo de una isla: vuelve a la cadena
+                    cambio = True
+                    continue
+                candidatas.append((g.length, g, c))
             if not candidatas:
                 continue
             _, g, c = max(candidatas, key=lambda t: t[0])
             sueltas.remove(g)
             coords = coords + c if extremo == -1 else c[::-1] + coords
+            nudos.append(c[-1])
             cambio = True
     return shapely.LineString(coords)
 
@@ -644,6 +694,9 @@ class Resultado:
     segundos: float = 0.0
     notas: list[str] = field(default_factory=list)
     descartado: str | None = None
+    tramo_wgs84: object = None   # shapely LineString del tramo y Polygon del corredor en EPSG:4326 (para unir tramos)
+    corredor_wgs84: object = None
+    partes: list[Resultado] = field(default_factory=list)   # con varios tramos: el de cada uno (este es la unión)
 
     @property
     def ok(self) -> bool:
@@ -684,12 +737,20 @@ def calcular(rio_ana: str, fc: dict, centro: tuple[float, float], etiqueta: str,
         return r
     epsg = epsg_utm(centro[1])
     a_m = Transformer.from_crs(4326, epsg, always_xy=True)
+    a_geo = Transformer.from_crs(epsg, 4326, always_xy=True)
     lineas_m = [list(zip(*a_m.transform([p[0] for p in l], [p[1] for p in l]))) for l in lineas]
     cx, cy = a_m.transform(centro[1], centro[0])
     tramo, todo = tramo_util(lineas_m, (cx, cy), tramo_km * 1000)
+    lejos = todo.distance(shapely.Point(cx, cy))
+    if lejos > DIST_CENTRO_MAX_M:
+        r.descartado = (f"el centro queda a {lejos / 1000:.1f} km del trazo de ANA (más de {DIST_CENTRO_MAX_M / 1000:g} km): "
+                        f"el tramo no pasaría por {etiqueta}")
+        return r
     r.tramo_km = round(tramo.length / 1000, 1)
     corredor = tramo.buffer(CORREDOR_M)
     r.corredor_km2 = round(corredor.area / 1e6, 1)
+    r.tramo_wgs84 = shapely.transform(tramo, lambda xy: np.column_stack(a_geo.transform(xy[:, 0], xy[:, 1])))
+    r.corredor_wgs84 = shapely.transform(corredor, lambda xy: np.column_stack(a_geo.transform(xy[:, 0], xy[:, 1])))
     cauce_cerca = todo.intersection(corredor.buffer(CELDA_M))
     malla = malla_para(corredor.bounds, epsg)
     r.celdas = (malla.ny, malla.nx)
@@ -697,7 +758,6 @@ def calcular(rio_ana: str, fc: dict, centro: tuple[float, float], etiqueta: str,
 
     # relieve
     xs, ys = malla.centros()
-    a_geo = Transformer.from_crs(epsg, 4326, always_xy=True)
     lons, lats = a_geo.transform(xs, ys)
     r.teselas = teselas_para(float(lats.min()), float(lats.max()), float(lons.min()), float(lons.max()))
     teselas = [leer_tesela(descargar_tesela(n, dem_dir, descargar)) for n in r.teselas]
@@ -731,10 +791,11 @@ def calcular(rio_ana: str, fc: dict, centro: tuple[float, float], etiqueta: str,
     h = hand(dem, cota_rio, drena)
     dist = distance_transform_edt(~rio) * malla.celda
 
-    # zonas
+    # zonas (en tierra: el mar no es zona aunque quede a menos de 2 m del río en la boca)
+    tierra = valido & (dem > COTA_MAR_M)
     r.zonas = []
     for subtipo, umbral, n in UMBRALES:
-        m = zona(h, dist, rio, umbral, valido)
+        m = zona(h, dist, rio, umbral, tierra)
         poli = poligonizar(m, malla)
         area = poli.area / 1e6
         toca = (not poli.is_empty) and poli.intersects(cauce_cerca.buffer(1.5 * malla.celda))
@@ -757,9 +818,94 @@ def _erosionar(m: np.ndarray) -> np.ndarray:
     return binary_erosion(m, structure=np.ones((3, 3)), border_value=0)
 
 
+# ----------------------------------------------------------------------------- varios tramos
+def tramos_de(rio_ana: str) -> list[tuple[tuple[float, float], str]]:
+    """Los tramos (centro, etiqueta) del río en TRAMOS, en orden; [] si no está."""
+    cfg = TRAMOS.get(rio_ana)
+    if not cfg:
+        return []
+    lista = cfg if isinstance(cfg, list) else [cfg]
+    return [(tuple(t["centro"]), t.get("etiqueta") or "la estación de ANA") for t in lista if t.get("centro")]
+
+
+def calcular_rio(rio_ana: str, fc: dict, tramos: list[tuple[tuple[float, float], str]], dem_dir: Path,
+                 tramo_km: float = TRAMO_KM, descargar=None) -> Resultado:
+    """
+    El río con uno o varios tramos (centro, etiqueta). Con uno es calcular() tal cual; con varios, cada
+    tramo se calcula aparte (uno a la vez: la memoria de un tramo se suelta antes del siguiente) y se unen.
+    """
+    if len(tramos) == 1:
+        centro, etiqueta = tramos[0]
+        return calcular(rio_ana, fc, centro, etiqueta, dem_dir, tramo_km, descargar)
+    partes = []
+    for centro, etiqueta in tramos:
+        p = calcular(rio_ana, fc, centro, etiqueta, dem_dir, tramo_km, descargar)
+        log.info("%s, tramo de %s: %s", rio_ana, etiqueta, "hecho" if p.ok else f"descartado ({p.descartado})")
+        partes.append(p)
+    return unir(rio_ana, partes)
+
+
+def unir(rio_ana: str, partes: list[Resultado]) -> Resultado:
+    """
+    Las zonas de un río con varios tramos: la unión, por umbral, de las de los tramos que pasaron el
+    control (una zona bajo_2m y una bajo_3m, como espera cargar_cauces_zonas.py). Cada tramo tiene su
+    propia malla UTM, así que la unión se hace en grados (a DECIMALES) y las áreas, los km y la fracción
+    del corredor se miden sobre el elipsoide; donde dos tramos se pisan cuenta una vez. Un tramo que no
+    pasó queda fuera con su motivo (en r.partes, que van al índice); si no pasa ninguno, el río queda
+    descartado.
+    """
+    import shapely
+
+    buenos = [p for p in partes if p.ok]
+    r = Resultado(rio_ana=rio_ana, centro=partes[0].centro, etiqueta=partes[0].etiqueta, partes=partes)
+    r.teselas = list(dict.fromkeys(t for p in partes for t in p.teselas))
+    r.segundos = round(sum(p.segundos for p in partes), 1)
+    if not buenos:
+        r.descartado = "ningún tramo pasó el control (" + "; ".join(f"{p.etiqueta}: {p.descartado}" for p in partes) + ")"
+        return r
+    r.notas = [f"tramo de {p.etiqueta}: {n}" for p in buenos for n in p.notas]
+    grilla = 10.0 ** -DECIMALES
+    r.tramo_km = round(longitud_geodesica_km(shapely.union_all([p.tramo_wgs84 for p in buenos], grid_size=grilla / 100)), 1)
+    r.corredor_km2 = round(area_geodesica_km2(shapely.union_all([p.corredor_wgs84 for p in buenos])), 1)
+    for subtipo, umbral, n in UMBRALES:
+        de_los_tramos = [z for p in buenos for z in p.zonas if z.subtipo == subtipo]
+        geoms = [z.geom_wgs84 for z in de_los_tramos if not z.geom_wgs84.is_empty]
+        union = _redondear(shapely.union_all(geoms, grid_size=grilla)) if geoms else shapely.MultiPolygon()
+        r.zonas.append(ZonaCalculada(subtipo=subtipo, n=n, umbral_m=umbral, area_km2=round(area_geodesica_km2(union), 3),
+                                     toca_cauce=bool(de_los_tramos) and all(z.toca_cauce for z in de_los_tramos),
+                                     geom_wgs84=union))
+    return controlar(r)
+
+
+def _redondear(g, decimales: int = DECIMALES):
+    """MultiPolygon con las coordenadas a 'decimales' (como a_wgs84) y válido."""
+    import shapely
+    return como_multipoligono(shapely.make_valid(shapely.transform(g, lambda xy: np.round(xy, decimales))))
+
+
+def area_geodesica_km2(geom) -> float:
+    """Área en km2 de un Polygon o MultiPolygon en grados (EPSG:4326), sobre el elipsoide WGS84."""
+    from pyproj import Geod
+    from shapely.geometry.polygon import orient
+
+    geod = Geod(ellps="WGS84")
+    polis = [geom] if geom.geom_type == "Polygon" else [p for p in getattr(geom, "geoms", []) if p.geom_type == "Polygon"]
+    return sum(abs(geod.geometry_area_perimeter(orient(p, 1.0))[0]) for p in polis if not p.is_empty) / 1e6
+
+
+def longitud_geodesica_km(geom) -> float:
+    """Largo en km de líneas en grados (EPSG:4326), sobre el elipsoide WGS84."""
+    from pyproj import Geod
+    return Geod(ellps="WGS84").geometry_length(geom) / 1000 if not geom.is_empty else 0.0
+
+
 # ----------------------------------------------------------------------------- salida
 def metodo(r: Resultado) -> str:
-    return (f"HAND sobre Copernicus GLO-30, umbral ~2 m / ~3 m, tramo de {r.tramo_km:g} km alrededor de {r.etiqueta}. "
+    """El texto del método; con varios tramos nombra los que entraron en la unión ("tramos de 60 km alrededor de A y de B")."""
+    tramos = [p for p in r.partes if p.ok] if r.partes else [r]
+    partes = [f"de {p.tramo_km:g} km alrededor de {p.etiqueta}" for p in tramos]
+    texto = partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + " y " + partes[-1]
+    return (f"HAND sobre Copernicus GLO-30, umbral ~2 m / ~3 m, {'tramo' if len(partes) == 1 else 'tramos'} {texto}. "
             f"Trazo de ANA grabado en el relieve (30 m), relleno de depresiones y D8; solo celdas que drenan al río, "
             f"a menos de 1,5 km y unidas al cauce; suavizado.")
 
@@ -784,8 +930,19 @@ def feature(r: Resultado, z: ZonaCalculada) -> dict:
     }
 
 
-def coleccion(r: Resultado) -> dict:
+def resumen_tramo(p: Resultado) -> dict:
+    """Lo que se guarda de cada tramo de un río con varios (en la colección y en _indice.json)."""
     return {
+        "centro": {"lat": p.centro[0], "lon": p.centro[1], "etiqueta": p.etiqueta},
+        "estado": "hecho" if p.ok else "descartado", "motivo": p.descartado,
+        "tramo_km": p.tramo_km, "corredor_km2": p.corredor_km2,
+        "km2": {z.subtipo: z.area_km2 for z in p.zonas}, "fraccion_2m": round(p.fraccion_2m, 3),
+        "segundos": p.segundos, "teselas": p.teselas, "notas": p.notas,
+    }
+
+
+def coleccion(r: Resultado) -> dict:
+    fc = {
         "type": "FeatureCollection",
         "rio_ana": r.rio_ana,
         "centro": {"lat": r.centro[0], "lon": r.centro[1], "etiqueta": r.etiqueta},
@@ -795,6 +952,9 @@ def coleccion(r: Resultado) -> dict:
         "generado_en": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "features": [feature(r, z) for z in r.zonas],
     }
+    if r.partes:   # varios tramos: 'centro' es el primero y aquí van todos (los descartados con su motivo)
+        fc["tramos"] = [resumen_tramo(p) for p in r.partes]
+    return fc
 
 
 def escribir(r: Resultado, carpeta: Path) -> Path:
@@ -816,27 +976,41 @@ def anotar_indice(carpeta: Path, r: Resultado) -> None:
         "km2": {z.subtipo: z.area_km2 for z in r.zonas}, "fraccion_2m": round(r.fraccion_2m, 3),
         "segundos": r.segundos, "teselas": r.teselas, "notas": r.notas, "fecha": date.today().isoformat(),
     }
-    ruta.write_text(json.dumps(dict(sorted(indice.items())), ensure_ascii=False, indent=1), encoding="utf-8")
+    if r.partes:
+        indice[r.rio_ana]["tramos"] = [resumen_tramo(p) for p in r.partes]
+    # newline: el mismo archivo en Windows que en Linux (sin esto, Windows lo escribe con CRLF)
+    ruta.write_text(json.dumps(dict(sorted(indice.items())), ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
 
 
 def linea_resumen(r: Resultado) -> str:
+    """Una línea por río; con varios tramos, además una por tramo."""
     if r.descartado and not r.zonas:
-        return f"{r.rio_ana}: DESCARTADO ({r.descartado})"
-    areas = ", ".join(f"{z.subtipo} {z.area_km2:.2f} km2" for z in r.zonas)
-    estado = "hecho" if r.ok else f"DESCARTADO ({r.descartado})"
-    return (f"{r.rio_ana}: {estado}; tramo {r.tramo_km:g} km, corredor {r.corredor_km2:g} km2, {areas}, "
-            f"2 m = {r.fraccion_2m:.0%} del corredor, {r.segundos:g} s, teselas {len(r.teselas)}")
+        linea = f"{r.rio_ana}: DESCARTADO ({r.descartado})"
+    else:
+        areas = ", ".join(f"{z.subtipo} {z.area_km2:.2f} km2" for z in r.zonas)
+        estado = "hecho" if r.ok else f"DESCARTADO ({r.descartado})"
+        linea = (f"{r.rio_ana}: {estado}; {'tramo' if not r.partes else f'{len(r.partes)} tramos,'} {r.tramo_km:g} km, "
+                 f"corredor {r.corredor_km2:g} km2, {areas}, 2 m = {r.fraccion_2m:.0%} del corredor, {r.segundos:g} s, "
+                 f"teselas {len(r.teselas)}")
+    for p in r.partes:
+        linea += "\n  - " + linea_resumen(p).replace(f"{p.rio_ana}: ", f"{p.etiqueta}: ", 1)
+    return linea
 
 
 def visor_html(r: Resultado, fc_cauce: dict, ruta: Path) -> Path:
-    """Página suelta con Leaflet para mirar la zona y el cauce (misma idea que visor_geojson.html, sin subir archivos)."""
+    """Página suelta con Leaflet para mirar la zona, el cauce y el centro de cada tramo (misma idea que visor_geojson.html, sin subir archivos)."""
+    import html as html_std
+
     zonas = json.dumps(coleccion(r), ensure_ascii=False)
     cauce = json.dumps({"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {}, "geometry": {"type": "MultiLineString", "coordinates": lineas_del_cauce(fc_cauce)}}]})
+    centros = json.dumps([[p.centro[0], p.centro[1], p.etiqueta + ("" if p.ok else " (descartado)")] for p in (r.partes or [r])],
+                         ensure_ascii=False)
+    nota = html_std.escape(linea_resumen(r)).replace("\n", "<br>")
     html = f"""<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Zonas {r.rio_ana}</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>html,body,#map{{height:100%;margin:0}} .nota{{position:absolute;top:8px;left:50px;z-index:1000;background:#fff;padding:6px 10px;font:13px system-ui}}</style>
-</head><body><div class="nota">{linea_resumen(r)}</div><div id="map"></div>
+</head><body><div class="nota">{nota}</div><div id="map"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const map = L.map('map');
@@ -847,6 +1021,7 @@ const capa = L.geoJSON(zonas, {{style: f => f.properties.subtipo === 'bajo_2m'
   ? {{color: '#b91c1c', weight: 1, fillColor: '#ef4444', fillOpacity: 0.45}}
   : {{color: '#1d4ed8', weight: 1, fillColor: '#60a5fa', fillOpacity: 0.3}}}}).addTo(map);
 L.geoJSON(cauce, {{style: {{color: '#0f172a', weight: 2}}}}).addTo(map);
+for (const [lat, lon, etiqueta] of {centros}) L.circleMarker([lat, lon], {{radius: 6, color: '#111827', weight: 2, fillColor: '#facc15', fillOpacity: 1}}).bindTooltip(etiqueta).addTo(map);
 function encuadrar() {{ map.invalidateSize(); if (capa.getLayers().length) map.fitBounds(capa.getBounds()); else map.setView([{r.centro[0]}, {r.centro[1]}], 11); }}
 encuadrar(); setTimeout(encuadrar, 500);
 </script></body></html>"""
@@ -855,25 +1030,49 @@ encuadrar(); setTimeout(encuadrar, 500);
 
 
 # ----------------------------------------------------------------------------- main
-def centro_por_defecto(rio_ana: str, fc: dict) -> tuple[tuple[float, float] | None, str]:
-    cfg = TRAMOS.get(rio_ana)
-    if cfg and cfg.get("centro"):
-        return tuple(cfg["centro"]), cfg.get("etiqueta") or "la estación de ANA"
-    return None, "la estación de ANA"
+def tramos_pedidos(rio_ana: str, centros: list[str], etiquetas: list[str]) -> list[tuple[tuple[float, float], str]]:
+    """
+    Los tramos de la línea de comandos: cada --centro con la --etiqueta del mismo orden (sin etiqueta, la
+    del primer tramo de TRAMOS o 'la estación de ANA'); sin --centro, los de TRAMOS, y una sola --etiqueta
+    renombra el tramo de un río que tiene uno. Lanza ValueError si no se puede armar.
+    """
+    de_tramos = tramos_de(rio_ana)
+    if centros:
+        if len(etiquetas) > len(centros):
+            raise ValueError("hay más --etiqueta que --centro")
+        por_defecto = de_tramos[0][1] if de_tramos else "la estación de ANA"
+        tramos = []
+        for i, texto in enumerate(centros):
+            try:
+                lat, lon = (float(v) for v in texto.split(","))
+            except ValueError:
+                raise ValueError(f"--centro {texto!r}: debe ser LAT,LON") from None
+            tramos.append(((lat, lon), etiquetas[i] if i < len(etiquetas) else por_defecto))
+        return tramos
+    if not de_tramos:
+        raise ValueError("no está en TRAMOS; da --centro=LAT,LON (la estación de ANA o la ciudad que cruza)")
+    if etiquetas:
+        if len(etiquetas) > 1 or len(de_tramos) > 1:
+            raise ValueError("con varios tramos, da un --centro por cada --etiqueta")
+        return [(de_tramos[0][0], etiquetas[0])]
+    return de_tramos
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Zonas que podrían inundarse junto a los ríos del país, estimadas con el relieve (HAND).")
     ap.add_argument("--rio", action="append", default=[], help="rio_ana (archivo backend/data/cauces/<rio>.geojson); se puede repetir")
     ap.add_argument("--todos", action="store_true", help="todos los ríos de TRAMOS, en orden de prioridad")
-    ap.add_argument("--centro", default=None, metavar="LAT,LON", help="centro del tramo (solo con un --rio)")
-    ap.add_argument("--etiqueta", default=None, help="cómo se llama el centro en el método")
+    ap.add_argument("--centro", action="append", default=[], metavar="LAT,LON",
+                    help="centro del tramo, escrito --centro=LAT,LON (solo con un --rio); se repite para varios tramos")
+    ap.add_argument("--etiqueta", action="append", default=[], help="cómo se llama el centro en el método; una por --centro")
     ap.add_argument("--tramo-km", type=float, default=TRAMO_KM, metavar="KM")
     ap.add_argument("--dem-dir", type=Path, required=True, metavar="DIR", help="carpeta de las teselas (fuera del repo)")
     ap.add_argument("--cauces", type=Path, default=CAUCES, metavar="DIR")
     ap.add_argument("--salida", type=Path, default=SALIDA, metavar="DIR")
     ap.add_argument("--descartes", type=Path, default=None, metavar="DIR", help="dónde dejar los GeoJSON descartados")
     ap.add_argument("--visor", action="store_true", help="escribe <salida>/_visor_<rio>.html para revisar")
+    ap.add_argument("--visores", type=Path, default=None, metavar="DIR",
+                    help="con --visor, carpeta de las páginas (por defecto la de salida, o la de descartes si no pasa)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if hasattr(sys.stdout, "reconfigure"):
@@ -898,18 +1097,14 @@ def main(argv: list[str] | None = None) -> int:
             log.error("%s", e)
             salida_total = 1
             continue
-        centro, etiqueta = centro_por_defecto(rio_ana, fc)
-        if args.centro:
-            lat, lon = (float(v) for v in args.centro.split(","))
-            centro, etiqueta = (lat, lon), args.etiqueta or etiqueta
-        elif args.etiqueta:
-            etiqueta = args.etiqueta
-        if centro is None:
-            log.error("%s: no está en TRAMOS; da --centro LAT,LON (la estación de ANA o la ciudad que cruza)", rio_ana)
+        try:
+            tramos = tramos_pedidos(rio_ana, args.centro, args.etiqueta)
+        except ValueError as e:
+            log.error("%s: %s", rio_ana, e)
             salida_total = 1
             continue
         try:
-            r = calcular(rio_ana, fc, centro, etiqueta, args.dem_dir, args.tramo_km)
+            r = calcular_rio(rio_ana, fc, tramos, args.dem_dir, args.tramo_km)
         except (OSError, ValueError) as e:
             log.error("%s: no se pudo calcular: %s", rio_ana, e)
             salida_total = 1
@@ -926,7 +1121,9 @@ def main(argv: list[str] | None = None) -> int:
         if ruta:
             log.info("%s: %s (%d KB)", rio_ana, ruta, ruta.stat().st_size // 1024)
         if args.visor:
-            visor_html(r, fc, (args.salida if r.ok else (args.descartes or args.salida)) / f"_visor_{rio_ana}.html")
+            carpeta = args.visores or (args.salida if r.ok else (args.descartes or args.salida))
+            carpeta.mkdir(parents=True, exist_ok=True)
+            visor_html(r, fc, carpeta / f"_visor_{rio_ana}.html")
     return salida_total
 
 

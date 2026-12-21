@@ -41,6 +41,13 @@ services:
       # se monta abajo de solo lectura y esta variable le dice al worker dónde quedó (backend/config.py);
       # sin ella queda vacía y se monta un JSON vacío versionado para que Docker no cree una carpeta.
       FIREBASE_CREDENCIALES_MONTADA: ${FIREBASE_CREDENCIALES_ARCHIVO:+/run/secrets/firebase.json}
+      # Qué tareas programa beat en este worker (backend/tareas.py): 'todas' = todas menos el relevo de
+      # ANA; '-nombre' quita, 'nombre' agrega. El plan con el worker de Railway está en .env.docker.example.
+      SIMPAC_TAREAS: ${SIMPAC_TAREAS:-todas}
+      # application_name de sus conexiones a la BD: el latido de cada tarea dice qué worker la escribió.
+      SIMPAC_ESCRITOR: ${SIMPAC_ESCRITOR:-sifec-local}
+      SIMPAC_DB_STATEMENT_TIMEOUT_S: ${SIMPAC_DB_STATEMENT_TIMEOUT_S:-}   # vacío = 300 s por sentencia (backend/db.py)
+      SIMPAC_DB_LOCK_TIMEOUT_S: ${SIMPAC_DB_LOCK_TIMEOUT_S:-}             # vacío = 120 s esperando un candado
     volumes:
       - "${FIREBASE_CREDENCIALES_ARCHIVO:-./.firebase-vacio.json}:/run/secrets/firebase.json:ro"
     depends_on: [redis]

@@ -38,6 +38,77 @@
   "notas": [],
   "fecha": "2026-10-24"
  },
+ "canete": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -13.08,
+   "lon": -76.39,
+   "etiqueta": "San Vicente de Cañete (de Zúñiga al mar)"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 309.9,
+  "km2": {
+   "bajo_2m": 6.217,
+   "bajo_3m": 7.622
+  },
+  "fraccion_2m": 0.02,
+  "segundos": 16.0,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S14_00_W077_00_DEM",
+   "Copernicus_DSM_COG_10_S14_00_W076_00_DEM",
+   "Copernicus_DSM_COG_10_S13_00_W077_00_DEM",
+   "Copernicus_DSM_COG_10_S13_00_W076_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
+ "caplina": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -18.01,
+   "lon": -70.25,
+   "etiqueta": "la ciudad de Tacna"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 317.2,
+  "km2": {
+   "bajo_2m": 6.842,
+   "bajo_3m": 8.594
+  },
+  "fraccion_2m": 0.022,
+  "segundos": 18.7,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S19_00_W071_00_DEM",
+   "Copernicus_DSM_COG_10_S18_00_W071_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
+ "chancay_huaral": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -11.495,
+   "lon": -77.207,
+   "etiqueta": "la ciudad de Huaral y el valle bajo del Chancay"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 308.0,
+  "km2": {
+   "bajo_2m": 6.396,
+   "bajo_3m": 8.256
+  },
+  "fraccion_2m": 0.021,
+  "segundos": 15.9,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S12_00_W078_00_DEM",
+   "Copernicus_DSM_COG_10_S12_00_W077_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
  "chancay_lambayeque": {
   "estado": "hecho",
   "motivo": null,
@@ -135,22 +206,90 @@
   "centro": {
    "lat": -4.8801,
    "lon": -81.0216,
-   "etiqueta": "la estación Pte. Simón Rodríguez (Sullana)"
+   "etiqueta": "la estación Pte. Simón Rodríguez (valle bajo)"
   },
-  "tramo_km": 60.0,
-  "corredor_km2": 266.9,
+  "tramo_km": 109.0,
+  "corredor_km2": 486.0,
   "km2": {
-   "bajo_2m": 22.401,
-   "bajo_3m": 32.504
+   "bajo_2m": 25.451,
+   "bajo_3m": 40.771
   },
-  "fraccion_2m": 0.084,
-  "segundos": 21.2,
+  "fraccion_2m": 0.052,
+  "segundos": 21.0,
   "teselas": [
    "Copernicus_DSM_COG_10_S05_00_W082_00_DEM",
    "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-19",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -4.8801,
+     "lon": -81.0216,
+     "etiqueta": "la estación Pte. Simón Rodríguez (valle bajo)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 266.9,
+    "km2": {
+     "bajo_2m": 16.527,
+     "bajo_3m": 26.888
+    },
+    "fraccion_2m": 0.062,
+    "segundos": 9.6,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S05_00_W082_00_DEM",
+     "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -4.9,
+     "lon": -80.69,
+     "etiqueta": "la ciudad de Sullana"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 289.0,
+    "km2": {
+     "bajo_2m": 12.473,
+     "bajo_3m": 18.802
+    },
+    "fraccion_2m": 0.043,
+    "segundos": 11.4,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
+ },
+ "coata": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -15.5,
+   "lon": -70.13,
+   "etiqueta": "la ciudad de Juliaca"
+  },
+  "tramo_km": 45.2,
+  "corredor_km2": 186.5,
+  "km2": {
+   "bajo_2m": 5.78,
+   "bajo_3m": 13.515
+  },
+  "fraccion_2m": 0.031,
+  "segundos": 6.0,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S16_00_W071_00_DEM",
+   "Copernicus_DSM_COG_10_S16_00_W070_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
  },
  "cumbaza": {
   "estado": "hecho",
@@ -182,20 +321,112 @@
    "lon": -76.00207,
    "etiqueta": "la estación Tingo María"
   },
-  "tramo_km": 60.0,
-  "corredor_km2": 302.5,
+  "tramo_km": 120.0,
+  "corredor_km2": 602.9,
   "km2": {
-   "bajo_2m": 12.355,
-   "bajo_3m": 15.216
+   "bajo_2m": 19.269,
+   "bajo_3m": 23.665
   },
-  "fraccion_2m": 0.041,
-  "segundos": 14.5,
+  "fraccion_2m": 0.032,
+  "segundos": 23.2,
   "teselas": [
    "Copernicus_DSM_COG_10_S10_00_W077_00_DEM",
-   "Copernicus_DSM_COG_10_S10_00_W076_00_DEM"
+   "Copernicus_DSM_COG_10_S10_00_W076_00_DEM",
+   "Copernicus_DSM_COG_10_S11_00_W077_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-19",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -9.29601,
+     "lon": -76.00207,
+     "etiqueta": "la estación Tingo María"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 302.5,
+    "km2": {
+     "bajo_2m": 12.355,
+     "bajo_3m": 15.216
+    },
+    "fraccion_2m": 0.041,
+    "segundos": 11.8,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S10_00_W077_00_DEM",
+     "Copernicus_DSM_COG_10_S10_00_W076_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -9.93,
+     "lon": -76.24,
+     "etiqueta": "la ciudad de Huánuco"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 300.1,
+    "km2": {
+     "bajo_2m": 6.906,
+     "bajo_3m": 8.441
+    },
+    "fraccion_2m": 0.023,
+    "segundos": 11.4,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S11_00_W077_00_DEM",
+     "Copernicus_DSM_COG_10_S10_00_W077_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
+ },
+ "huatanay": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -13.53,
+   "lon": -71.97,
+   "etiqueta": "la ciudad del Cusco y el valle del Huatanay"
+  },
+  "tramo_km": 31.9,
+  "corredor_km2": 169.7,
+  "km2": {
+   "bajo_2m": 5.985,
+   "bajo_3m": 7.302
+  },
+  "fraccion_2m": 0.035,
+  "segundos": 10.4,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S14_00_W073_00_DEM",
+   "Copernicus_DSM_COG_10_S14_00_W072_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
+ "huaura": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -11.11,
+   "lon": -77.61,
+   "etiqueta": "Huacho y Huaura (de Sayán al mar)"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 312.0,
+  "km2": {
+   "bajo_2m": 7.279,
+   "bajo_3m": 9.206
+  },
+  "fraccion_2m": 0.023,
+  "segundos": 8.7,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S12_00_W078_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
  },
  "ica": {
   "estado": "hecho",
@@ -282,6 +513,52 @@
   "notas": [],
   "fecha": "2026-10-24"
  },
+ "lurin": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -12.27,
+   "lon": -76.87,
+   "etiqueta": "el valle bajo del Lurín (Cieneguilla, Pachacámac y Lurín)"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 308.3,
+  "km2": {
+   "bajo_2m": 6.034,
+   "bajo_3m": 7.887
+  },
+  "fraccion_2m": 0.02,
+  "segundos": 14.0,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S13_00_W077_00_DEM",
+   "Copernicus_DSM_COG_10_S12_00_W077_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
+ "mantaro": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -12.07,
+   "lon": -75.21,
+   "etiqueta": "el valle del Mantaro en Huancayo"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 306.5,
+  "km2": {
+   "bajo_2m": 9.7,
+   "bajo_3m": 13.042
+  },
+  "fraccion_2m": 0.032,
+  "segundos": 15.4,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S13_00_W076_00_DEM",
+   "Copernicus_DSM_COG_10_S12_00_W076_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
  "maranon": {
   "estado": "descartado",
   "motivo": "la fila es un solo río de 1723 km y sus estaciones de Loreto (Nauta, San Regis, Borja) están en selva baja muy plana; el tramo alto (Balsas, Corral Quemado) queda pendiente como río aparte",
@@ -324,6 +601,31 @@
   "notas": [],
   "fecha": "2026-10-24"
  },
+ "moche": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -8.11,
+   "lon": -79.03,
+   "etiqueta": "la ciudad de Trujillo y el valle bajo del Moche"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 308.0,
+  "km2": {
+   "bajo_2m": 6.781,
+   "bajo_3m": 9.704
+  },
+  "fraccion_2m": 0.022,
+  "segundos": 23.6,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S09_00_W080_00_DEM",
+   "Copernicus_DSM_COG_10_S09_00_W079_00_DEM",
+   "Copernicus_DSM_COG_10_S08_00_W080_00_DEM",
+   "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
  "nanay": {
   "estado": "descartado",
   "motivo": "selva baja muy plana: el HAND no distingue la llanura de inundación del resto",
@@ -358,6 +660,29 @@
   "notas": [],
   "fecha": "2026-10-20"
  },
+ "pisco": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -13.71,
+   "lon": -76.2,
+   "etiqueta": "la ciudad de Pisco y el valle bajo"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 314.4,
+  "km2": {
+   "bajo_2m": 8.163,
+   "bajo_3m": 10.137
+  },
+  "fraccion_2m": 0.026,
+  "segundos": 12.6,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S14_00_W077_00_DEM",
+   "Copernicus_DSM_COG_10_S14_00_W076_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
  "piura": {
   "estado": "hecho",
   "motivo": null,
@@ -381,6 +706,28 @@
   "notas": [],
   "fecha": "2026-10-24"
  },
+ "reque": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -6.77,
+   "lon": -79.84,
+   "etiqueta": "la parte baja del Reque, al sur de Chiclayo (hasta el mar)"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 300.6,
+  "km2": {
+   "bajo_2m": 17.498,
+   "bajo_3m": 24.89
+  },
+  "fraccion_2m": 0.058,
+  "segundos": 22.9,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S07_00_W080_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-19"
+ },
  "rimac": {
   "estado": "hecho",
   "motivo": null,
@@ -392,11 +739,11 @@
   "tramo_km": 60.0,
   "corredor_km2": 315.8,
   "km2": {
-   "bajo_2m": 7.098,
-   "bajo_3m": 8.64
+   "bajo_2m": 4.923,
+   "bajo_3m": 6.8
   },
-  "fraccion_2m": 0.022,
-  "segundos": 23.1,
+  "fraccion_2m": 0.016,
+  "segundos": 11.5,
   "teselas": [
    "Copernicus_DSM_COG_10_S13_00_W078_00_DEM",
    "Copernicus_DSM_COG_10_S13_00_W077_00_DEM",
@@ -404,7 +751,24 @@
    "Copernicus_DSM_COG_10_S12_00_W077_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-19"
+ },
+ "san_juan": {
+  "estado": "descartado",
+  "motivo": "el centro queda a 17.8 km del trazo de ANA (más de 10 km): el tramo no pasaría por la ciudad de Chincha",
+  "centro": {
+   "lat": -13.41,
+   "lon": -76.13,
+   "etiqueta": "la ciudad de Chincha"
+  },
+  "tramo_km": 0.0,
+  "corredor_km2": 0.0,
+  "km2": {},
+  "fraccion_2m": 0.0,
+  "segundos": 0.0,
+  "teselas": [],
+  "notas": [],
+  "fecha": "2026-12-19"
  },
  "santa": {
   "estado": "hecho",
@@ -414,19 +778,64 @@
    "lon": -78.45,
    "etiqueta": "el valle bajo del Santa (de Condorcerro al mar)"
   },
-  "tramo_km": 60.0,
-  "corredor_km2": 310.7,
+  "tramo_km": 119.9,
+  "corredor_km2": 617.7,
   "km2": {
-   "bajo_2m": 8.023,
-   "bajo_3m": 10.267
+   "bajo_2m": 13.127,
+   "bajo_3m": 16.403
   },
-  "fraccion_2m": 0.026,
-  "segundos": 23.5,
+  "fraccion_2m": 0.021,
+  "segundos": 30.0,
   "teselas": [
-   "Copernicus_DSM_COG_10_S09_00_W079_00_DEM"
+   "Copernicus_DSM_COG_10_S09_00_W079_00_DEM",
+   "Copernicus_DSM_COG_10_S10_00_W078_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-19",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -8.8,
+     "lon": -78.45,
+     "etiqueta": "el valle bajo del Santa (de Condorcerro al mar)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 310.7,
+    "km2": {
+     "bajo_2m": 8.023,
+     "bajo_3m": 10.267
+    },
+    "fraccion_2m": 0.026,
+    "segundos": 16.0,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S09_00_W079_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -9.53,
+     "lon": -77.53,
+     "etiqueta": "la ciudad de Huaraz (de Recuay hacia Carhuaz)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 307.6,
+    "km2": {
+     "bajo_2m": 5.117,
+     "bajo_3m": 6.153
+    },
+    "fraccion_2m": 0.017,
+    "segundos": 14.0,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S10_00_W078_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
  },
  "tambo": {
   "estado": "hecho",
@@ -462,16 +871,16 @@
   "tramo_km": 60.0,
   "corredor_km2": 257.2,
   "km2": {
-   "bajo_2m": 16.672,
-   "bajo_3m": 21.946
+   "bajo_2m": 12.193,
+   "bajo_3m": 17.944
   },
-  "fraccion_2m": 0.065,
-  "segundos": 22.1,
+  "fraccion_2m": 0.047,
+  "segundos": 11.7,
   "teselas": [
    "Copernicus_DSM_COG_10_S04_00_W081_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-19"
  },
  "ucayali": {
   "estado": "descartado",

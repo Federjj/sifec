@@ -2,7 +2,11 @@
 Cargador de los cauces nacionales (backend/mapas/cargar_cauces.py) y su conector (connectors/ana_rios.py):
 normalización y comodín de nombres, parseo de respuestas reales de GeoSNIRH (muestras chicas en
 tests/muestras/ana_rios_*.json), emparejamiento por nombre + cercanía, unión de tramos, recorte,
-validación, copias en disco y el --aplicar con la BD simulada. Sin red ni psycopg.
+validación, copias en disco y el --aplicar con la BD simulada. También los ríos sin estación
+(bloque solo_trazo: búsqueda desde su punto, validación a 2000 m, fila sin estaciones) y la opción
+excluir_cerca_de (corte de lo que repite otro río y de los pedazos sueltos, que se conserva al
+recargar la copia), con el alias y las copias reales del repo. Sin red ni psycopg: emparejar toma
+ana_rios._bajar al llamar y las pruebas lo reemplazan.
 """
 import io
 import json
@@ -198,6 +202,24 @@ class TestGeometria(unittest.TestCase):
         self.assertEqual(len(cc.recortar([linea], [(-7.5, -78.0), (-7.9, -78.0)], 5)), 2)   # dos ventanas separadas
         self.assertEqual(cc.recortar([linea], [(-6.0, -78.0)], 5), [])                       # ancla lejos: nada
 
+    def test_quitar_cerca_y_grupos_unidos(self):
+        linea = _linea(-78.0, -7.0, -78.0, -8.0, n=101)          # 111 km, un vértice cada 1,1 km
+        otro = _linea(-78.0005, -7.25, -78.0005, -7.65, n=41)    # 55 m al oeste, de -7,25 a -7,65
+        resto = cc.quitar_cerca([linea], [otro], 300)
+        self.assertEqual(len(resto), 2)                           # el tramo repetido parte la línea en dos
+        self.assertEqual((resto[0][-1][1], resto[1][0][1]), (-7.24, -7.66))
+        self.assertAlmostEqual(cc.longitud_km(resto), 111.3 - 46.8, delta=0.5)
+        self.assertEqual(cc.quitar_cerca(resto, [otro], 300), resto)            # cortar dos veces no quita más
+        self.assertEqual(cc.quitar_cerca([linea], [otro], 30), [linea])         # a 30 m no lo toca
+        self.assertEqual(cc.quitar_cerca([linea], [], 300), [linea])
+        # dos pedazos separados por 46 km son dos grupos; uno que toca el extremo de otro, el mismo grupo
+        self.assertEqual(sorted(map(sorted, cc.grupos_unidos(resto))), [[0], [1]])
+        pegado = _linea(-78.0, -8.0, -77.9, -8.1)
+        self.assertEqual(sorted(map(sorted, cc.grupos_unidos(resto + [pegado]))), [[0], [1, 2]])
+        self.assertEqual(cc.lineas_de_copia({"features": [
+            {"geometry": {"type": "MultiLineString", "coordinates": [linea, [[0, 0]]]}},
+            {"geometry": {"type": "LineString", "coordinates": otro}}, {"geometry": None}]}), [linea, otro])
+
 
 CAUDAL = [
     {"rio": "Rímac", "departamento": "Lima", "estacion": "Chosica", "lat": -11.92986, "lon": -76.68964},
@@ -256,6 +278,109 @@ class TestObjetivos(unittest.TestCase):
         self.assertTrue(any("210503" in n for n in notas))
         self.assertEqual(por["titicaca"].con_coordenada, [])
         self.assertNotIn("piura", por)
+
+    def test_alias_de_ana_junta_el_rio_escrito_distinto(self):
+        # ANA escribe 'Biavo' (estación Biavo) y el trazo es 'biabo': una sola fila, con la estación de ANA
+        # y la de SENAMHI; sin el alias quedaban 'biavo' sin trazo y 'biabo' sin estación de ANA
+        caudal = CAUDAL + [{"rio": "Biavo", "departamento": "San Martín", "estacion": "Biavo",
+                            "lat": -7.2549, "lon": -76.4893}]
+        alias = {**ALIAS, "ana": {"biavo": "biabo"}}
+        por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, AVISOS, VIGILADOS, alias)[0]}
+        self.assertNotIn("biavo", por)
+        self.assertEqual((por["biabo"].rio, por["biabo"].estaciones, por["biabo"].ces), ("Biabo", ["Biavo"], ["221804"]))
+        self.assertFalse(por["biabo"].solo_senamhi)
+        por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, AVISOS, VIGILADOS, ALIAS)[0]}
+        self.assertIn("biavo", por)
+
+
+MOCHE = {"nombre": "Río Moche", "punto": [-8.13, -79.0], "ciudad": "Trujillo", "departamento": "La Libertad"}
+
+
+class TestSoloTrazo(unittest.TestCase):
+    """Ríos sin estación de ANA ni de SENAMHI que se cargan solo por su trazo (bloque solo_trazo)."""
+
+    def setUp(self):
+        self.sleep = mock.patch.object(cc.time, "sleep")
+        self.sleep.start()
+        self.o = cc.objetivo_solo_trazo("moche", MOCHE)
+
+    def tearDown(self):
+        self.sleep.stop()
+
+    def test_objetivos(self):
+        alias = {**ALIAS, "solo_trazo": {"moche": MOCHE, "roto": {"nombre": "Río Roto"},
+                                         "rimac": {"nombre": "Río Rímac", "punto": [-11.93, -76.69], "ciudad": "Chosica"}}}
+        objetivos, notas = cc.armar_objetivos(CAUDAL, AVISOS, VIGILADOS, alias)
+        por = {o.rio_ana: o for o in objetivos}
+        m = por["moche"]
+        self.assertTrue(m.solo_trazo)
+        self.assertEqual((m.rio, m.estaciones, m.ces, m.anclas, m.departamentos, m.punto, m.ciudad),
+                         ("Moche", [], [], [], {"La Libertad"}, (-8.13, -79.0), "Trujillo"))
+        self.assertEqual(m.puntos_ancla, [(-8.13, -79.0)])
+        # el Rímac ya tiene estaciones de ANA: manda la estación y su entrada no se usa
+        self.assertFalse(por["rimac"].solo_trazo)
+        self.assertEqual(por["rimac"].estaciones, ["Chosica", "San Mateo"])
+        self.assertTrue(any(n.startswith("rimac: ya tiene estación") for n in notas))
+        # sin punto no hay dónde buscar
+        self.assertNotIn("roto", por)
+        self.assertTrue(any("solo_trazo roto" in n for n in notas))
+        # sin el bloque no hay río sin estación
+        self.assertNotIn("moche", {o.rio_ana for o in cc.armar_objetivos(CAUDAL, AVISOS, VIGILADOS, ALIAS)[0]})
+        # el nombre del río sale del nombre en la capa, o de 'rio' si viene
+        self.assertEqual(cc.objetivo_solo_trazo("ingenio", {"nombre": "Quebrada Ingenio", "punto": [-14.6, -75.1]}).rio, "Ingenio")
+        self.assertEqual(cc.objetivo_solo_trazo("x", {**MOCHE, "rio": "Moche Alto"}).rio, "Moche Alto")
+        self.assertIsNone(cc.objetivo_solo_trazo("x", {**MOCHE, "punto": ["a", 1]}))
+        # cada río usa su entrada: la de solo_trazo para el río sin estación
+        rios = cc.alias_por_rio(objetivos, alias)
+        self.assertEqual((rios["moche"], rios["titicaca"]), (MOCHE, ALIAS["rios"]["titicaca"]))
+
+    def test_busca_por_nombre_cerca_del_punto(self):
+        # RJ056: el tramo que pasa por el punto, otro unido aguas arriba y un homónimo en otra cuenca
+        abajo = _tramo(699, "1377161", "Río Moche", [_linea(-79.04, -8.16, -79.0, -8.13)], km=5.5)
+        arriba = _tramo(700, "1377163", "Río Moche", [_linea(-79.0, -8.13, -78.9, -8.05)], km=14.1)
+        homonimo = _tramo(3925, "3925", "Río Moche", [_linea(-79.2, -6.5, -79.19, -6.52)], km=2.5)
+        d = Descargas({("rj", "M_CH_"): [_fc(abajo), _fc(abajo, arriba, homonimo)]})
+        r = cc.emparejar(self.o, {"moche": MOCHE}, descargar=d, pausa=0)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertIs(r.capa, ar.RJ056)
+        self.assertEqual([t.codigo for t in r.tramos], ["1377161", "1377163"])   # el homónimo no está unido
+        self.assertIn("distance=2000", d.urls[0])
+        self.assertLess(r.dist_punto_m, 1)
+        self.assertEqual(r.distancias, [])
+        self.assertTrue(r.avisos[0].startswith("trazo sin estación de medición"))
+        f = cc.fila(r)
+        self.assertEqual((f["rio_ana"], f["rio"], f["nombre"], f["departamento"], f["estaciones"], f["estaciones_senamhi"],
+                          f["dist_estacion_m"], json.loads(f["distancias"]), f["alias"]),
+                         ("moche", "Moche", "Río Moche", "La Libertad", [], [], None, [], None))
+        self.assertTrue(f["nota"].startswith("trazo sin estación de medición"))
+        self.assertIn("Trujillo", f["nota"])
+        linea = cc.linea_resumen(r)
+        self.assertIn("SOLO TRAZO", linea)
+        self.assertIn("punto de Trujillo 0 m", linea)
+        texto = cc.resumen([r], [])
+        self.assertIn("1 ríos buscados: 0 bien, 0 con aviso, 0 sin trazo, 1 solo trazo (sin estación: moche)", texto)
+
+    def test_cae_a_ign_y_valida_el_punto(self):
+        # RJ056 no lo tiene; el de IGN pasa a 2,5 km del punto (0,0225° de latitud): más de 2000 m, no se guarda
+        lejos = _tramo(1, "13612", "Río Moche", [_linea(-79.0, -8.1525, -78.95, -8.1525)], km=5.5, capa="ana_ign")
+        d = Descargas({("ign", "M_CH_"): _fc(lejos)})
+        r = cc.emparejar(self.o, {"moche": MOCHE}, descargar=d, pausa=0)
+        self.assertEqual([u.count("NOMBRE_CA") > 0 for u in d.urls], [True, False, False])   # RJ056 vacío, luego IGN
+        self.assertFalse(r.ok)
+        self.assertIn("el trazo pasa a 2505 m de su punto (más de 2000 m)", r.motivo)
+        # --forzar lo guarda con aviso; un radio_m en su entrada busca y acepta más lejos
+        r = cc.emparejar(self.o, {"moche": MOCHE}, descargar=Descargas({("ign", "M_CH_"): _fc(lejos)}), pausa=0, forzar=True)
+        self.assertTrue(r.ok)
+        self.assertTrue(any("[forzado]" in a for a in r.avisos))
+        d = Descargas({("ign", "M_CH_"): _fc(lejos)})
+        r = cc.emparejar(self.o, {"moche": {**MOCHE, "radio_m": 3000}}, descargar=d, pausa=0)
+        self.assertTrue(r.ok)
+        self.assertIn("distance=3000", d.urls[0])
+        self.assertEqual(cc.fila(r)["fecha_fuente"], "2026-04")
+        # en ninguna capa
+        r = cc.emparejar(self.o, {"moche": MOCHE}, descargar=Descargas({}), pausa=0)
+        self.assertFalse(r.ok)
+        self.assertIn("sin línea llamada 'Río Moche' a 2000 m de su punto (Trujillo)", r.motivo)
 
 
 class TestEmparejar(unittest.TestCase):
@@ -397,6 +522,80 @@ class TestCopiasYResumen(unittest.TestCase):
         self.assertIn("--podar): viejo", texto)
 
 
+def _copia_de(carpeta, rio_ana, rio, *lineas):
+    """Copia mínima de backend/data/cauces (la que lee excluir_cerca_de) con las líneas dadas."""
+    fc = {"type": "FeatureCollection", "rio_ana": rio_ana, "rio": rio, "capa": "ana_ign",
+          "features": [{"type": "Feature", "id": 1, "properties": {},
+                        "geometry": {"type": "MultiLineString", "coordinates": list(lineas)}}]}
+    (Path(carpeta) / f"{rio_ana}.geojson").write_text(json.dumps(fc), encoding="utf-8")
+
+
+class TestExcluirCercaDe(unittest.TestCase):
+    """Opción excluir_cerca_de: quita lo que repite otro río y los pedazos que quedan sueltos de las estaciones."""
+
+    LINEA = _linea(-78.0, -7.0, -78.0, -8.0, n=101)               # 111 km, un vértice cada 1,1 km
+    OTRO = _linea(-78.0005, -7.25, -78.0005, -7.65, n=41)         # repite de -7,25 a -7,65 (55 m al oeste)
+    ALIAS = {"excluir_cerca_de": {"rio": "otro", "m": 300}}
+
+    def _resultado(self, estacion=(-7.9, -78.0), alias=None):
+        o = cc.Objetivo(rio_ana="crisnejas", rio="Crisnejas", departamentos={"Cajamarca"},
+                        anclas=[cc.Ancla("Puente", *estacion, "ana")])
+        t = ar.Tramo(capa="ana_rj056", id=733, codigo="49898", nombre="Río Crisnejas", km_declarado=111.0,
+                     lineas=[list(self.LINEA)], props={"NOMBRE_CA": "Río Crisnejas", "CODIGO_CA": "49898", "LONG_KM": 111.0})
+        return cc.Resultado(objetivo=o, capa=ar.RJ056, tramos=[t], alias=self.ALIAS if alias is None else alias,
+                            url_consulta="https://geosnirh.ana.gob.pe/consulta")
+
+    def test_corta_lo_repetido_y_lo_suelto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _copia_de(tmp, "otro", "Otro", self.OTRO)
+            sin_opcion = cc.completar(self._resultado(alias={}), "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+            self.assertAlmostEqual(sin_opcion.km, 111.3, delta=0.2)
+            r = cc.completar(self._resultado(), "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+        self.assertTrue(r.ok, r.motivo)
+        # queda solo el pedazo de la estación (de -7,66 a -8,0): el de arriba (-7,0 a -7,24) quedó suelto
+        self.assertAlmostEqual(r.km, 37.8, delta=0.3)
+        self.assertEqual(len(r.tramos[0].lineas), 1)
+        self.assertEqual((r.tramos[0].lineas[0][0], r.lineas[-1][-1]), ([-78.0, -7.66], [-78.0, -8.0]))
+        self.assertGreater(cc.distancia_m(-7.1, -78.0, r.lineas), 60_000)
+        self.assertLess(r.dist_min_m, 1)
+        self.assertEqual(r.km_declarado, 111.0)
+        self.assertEqual(len(r.avisos), 1)        # sin el aviso de km cortos frente a lo declarado
+        self.assertIn("trazo sin lo que repite el río Otro (a menos de 300 m de su copia)", r.avisos[0])
+        self.assertIn("37.8", r.avisos[0])
+
+    def test_la_copia_cortada_sobrevive_la_recarga(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _copia_de(tmp, "otro", "Otro", self.OTRO)
+            r = cc.completar(self._resultado(), "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+            self.assertAlmostEqual(r.km, 37.8, delta=0.3)
+            ruta = cc.guardar_copia(r, Path(tmp))
+            fc = json.loads(ruta.read_text(encoding="utf-8"))
+            self.assertEqual(fc["features"][0]["geometry"]["coordinates"], r.lineas)   # la copia ya va cortada
+            r2 = cc.leer_copia(r.objetivo, {"crisnejas": self.ALIAS}, Path(tmp))
+            self.assertEqual(r2.tramos[0].km_declarado, 111.0)
+            r2 = cc.completar(r2, "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+            self.assertEqual((r2.ok, r2.km, r2.lineas, r2.avisos), (True, r.km, r.lineas, r.avisos))
+
+    def test_sin_la_copia_del_otro_rio_no_se_carga(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = cc.completar(self._resultado(), "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+            self.assertFalse(r.ok)
+            self.assertIn("falta la copia de 'otro'", r.motivo)
+            r = cc.completar(self._resultado(alias={"excluir_cerca_de": {"rio": "Crisnejas"}}), "Crisnejas",
+                             cc.RADIO_M, copias=Path(tmp))
+            self.assertIn("no es otro río", r.motivo)
+
+    def test_estacion_en_lo_repetido_no_borra_todo(self):
+        # la estación cae en el tramo repetido: ningún pedazo pasa a 2 km, se dejan todos y la validación lo dice
+        with tempfile.TemporaryDirectory() as tmp:
+            _copia_de(tmp, "otro", "Otro", self.OTRO)
+            r = cc.completar(self._resultado(estacion=(-7.45, -78.0)), "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+        self.assertAlmostEqual(r.km, 111.3 - 46.8, delta=0.5)
+        self.assertTrue(any("ningún pedazo pasa a 2000 m" in a for a in r.avisos))
+        self.assertFalse(r.ok)
+        self.assertIn("ninguna estación a menos de 300 m", r.motivo)
+
+
 class CursorFalso:
     def __init__(self, bd):
         self.bd, self.description, self._filas = bd, None, []
@@ -507,13 +706,105 @@ class TestMain(unittest.TestCase):
         bd = {"sql": [], "upserts": [], "hay_tabla": True}
         borrados = cc.aplicar(ConnFalsa(bd), [{"rio_ana": "rimac"}], ["rimac", "santa"], podar=True)
         self.assertEqual((borrados, bd["borrados"]), (1, (["rimac", "santa"],)))
-        self.assertEqual(bd["upserts"], [{"rio_ana": "rimac"}])
+        self.assertEqual(bd["upserts"], [{"rio_ana": "rimac", "reemplazar": False}])
+
+    def test_las_estaciones_se_suman_salvo_que_se_pida_reemplazar(self):
+        # caudal_actual solo guarda ayer y hoy: una estación que no reportó esos días no sale de su río
+        sql = " ".join(cc.SQL_UPSERT.split())
+        for col in ("estaciones", "estaciones_senamhi"):
+            self.assertIn(f"{col} = case when %(reemplazar)s then excluded.{col} else array(select distinct e "
+                          f"from unnest(coalesce(rio_cauce.{col}, '{{}}') || excluded.{col})", sql)
+        bd = {"sql": [], "upserts": [], "hay_tabla": True}
+        cc.aplicar(ConnFalsa(bd), [{"rio_ana": "rimac"}], ["rimac"], reemplazar_estaciones=True)
+        self.assertEqual(bd["upserts"], [{"rio_ana": "rimac", "reemplazar": True}])
+        # la opción llega desde la línea de comandos
+        with mock.patch.object(cc, "aplicar", return_value=0) as ap, mock.patch.object(cc, "leer_alias", lambda: ALIAS), \
+                mock.patch.object(cc.ana_rios, "_bajar", lambda url: VACIO), mock.patch.object(cc.time, "sleep"):
+            self._correr(["--aplicar", "--sin-copia", "--reemplazar-estaciones", "--rio", "rimac"],
+                         {"sql": [], "upserts": [], "hay_tabla": True})
+        self.assertTrue(ap.call_args.kwargs["reemplazar_estaciones"])
+
+    def test_solo_trazo_sin_red_y_podar(self):
+        # emparejar toma ana_rios._bajar al llamar (no al importar): reemplazarlo deja la prueba sin red
+        llamadas = []
+
+        def bajar(url):
+            llamadas.append(url)
+            return VACIO
+
+        def sin_red(*a, **k):
+            raise ValueError("sin red en las pruebas")
+
+        alias = {**ALIAS, "solo_trazo": {"moche": MOCHE}}
+        o = cc.objetivo_solo_trazo("moche", MOCHE)
+        t = ar.Tramo(capa="ana_rj056", id=699, codigo="1377161", nombre="Río Moche", km_declarado=5.5,
+                     lineas=[_linea(-79.04, -8.16, -79.0, -8.13)],
+                     props={"NOMBRE_CA": "Río Moche", "CODIGO_CA": "1377161", "LONG_KM": 5.5})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cc, "leer_alias", lambda: alias), \
+                mock.patch.object(cc.ana_rios, "_bajar", bajar), mock.patch.object(cc.ana_rios, "get_bytes", sin_red), \
+                mock.patch.object(cc.time, "sleep"):
+            cc.guardar_copia(cc.Resultado(objetivo=o, capa=ar.RJ056, tramos=[t],
+                                          url_consulta="https://geosnirh.ana.gob.pe/consulta"), Path(tmp))
+            bd = {"sql": [], "upserts": [], "hay_tabla": True}
+            codigo, salida, logs = self._correr(["--desde-copia", "--copias", tmp, "--aplicar", "--rio", "moche"], bd)
+            self.assertEqual(codigo, 0)
+            self.assertEqual(llamadas, [])                        # sale de su copia
+            self.assertIn("SOLO TRAZO moche", salida)
+            self.assertIn("1 sin estación por solo_trazo", logs)
+            self.assertIn("sin fila todavía en rio_cauce (1): moche", salida)
+            self.assertNotIn("--podar)", salida)                  # con --rio las demás filas ('viejo') no sobran
+            [f] = bd["upserts"]
+            self.assertEqual((f["rio_ana"], f["rio"], f["departamento"], f["estaciones"], f["estaciones_senamhi"],
+                              f["dist_estacion_m"], f["capa"]),
+                             ("moche", "Moche", "La Libertad", [], [], None, "ana_rj056"))
+            self.assertTrue(f["nota"].startswith("trazo sin estación de medición"))
+            # --podar no borra el río sin estación; los ríos sin copia se buscan con el _bajar de la prueba
+            bd = {"sql": [], "upserts": [], "hay_tabla": True}
+            codigo, salida, _ = self._correr(["--desde-copia", "--copias", tmp, "--aplicar", "--podar"], bd)
+            self.assertEqual(codigo, 0)
+            self.assertIn("--podar): viejo", salida)
+            self.assertTrue({"moche", "rimac", "santa"} <= set(bd["borrados"][0]))
+            self.assertTrue(llamadas)
+            self.assertEqual([f["rio_ana"] for f in bd["upserts"]], ["moche"])
+            # el aviso de --rio desconocido nombra también solo_trazo
+            codigo, _, logs = self._correr(["--rio", "Nilo"], {"sql": [], "upserts": [], "hay_tabla": True})
+            self.assertEqual(codigo, 1)
+            self.assertIn("ni en solo_trazo", logs)
+
+    def test_desde_copia_vuelve_a_cortar(self):
+        # una copia sin cortar: --desde-copia aplica excluir_cerca_de con la copia del otro río de --copias
+        o = cc.Objetivo(rio_ana="rimac", rio="Rímac", anclas=[cc.Ancla("Chosica", *CHOSICA, "ana")])
+        linea = _linea(CHOSICA[1], -11.70, CHOSICA[1], -12.20, n=51)    # 55,6 km de norte a sur, por Chosica
+        t = ar.Tramo(capa="ana_rj056", id=518, codigo="1375543", nombre="Río Rímac", km_declarado=55.6,
+                     lineas=[linea], props={"NOMBRE_CA": "Río Rímac", "CODIGO_CA": "1375543", "LONG_KM": 55.6})
+        alias = {**ALIAS, "rios": {**ALIAS["rios"], "rimac": {"excluir_cerca_de": {"rio": "otro", "m": 300}}}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cc, "leer_alias", lambda: alias), \
+                mock.patch.object(cc.ana_rios, "_bajar", lambda url: VACIO), mock.patch.object(cc.time, "sleep"):
+            cc.guardar_copia(cc.Resultado(objetivo=o, capa=ar.RJ056, tramos=[t],
+                                          url_consulta="https://geosnirh.ana.gob.pe/consulta"), Path(tmp))
+            # el otro río repite de -11,95 a -12,05 (39 m al oeste): queda el pedazo de Chosica y el de abajo,
+            # suelto de las estaciones, sale
+            _copia_de(tmp, "otro", "Otro", _linea(CHOSICA[1] - 0.00036, -11.95, CHOSICA[1] - 0.00036, -12.05, n=11))
+            bd = {"sql": [], "upserts": [], "hay_tabla": True}
+            codigo, salida, _ = self._correr(["--desde-copia", "--copias", tmp, "--aplicar", "--rio", "rimac"], bd)
+        self.assertEqual(codigo, 0)
+        self.assertIn("trazo sin lo que repite el río Otro", salida)
+        [f] = bd["upserts"]
+        self.assertAlmostEqual(f["km"], 26.7, delta=0.3)
+        self.assertEqual(json.loads(f["geom"])["coordinates"], [linea[:25]])
+        self.assertIn("trazo sin lo que repite el río Otro", f["nota"])
 
 
 class TestAliasReal(unittest.TestCase):
     def test_archivo_del_repo(self):
         alias = cc.leer_alias()
-        self.assertEqual(alias["senamhi"], {"biavo": "biabo", "cajamarquino": "cajamarca"})
+        self.assertEqual(alias["senamhi"], {"biavo": "biabo", "cajamarquino": "cajamarca", "callacame": "callaccame",
+                                            "maure": "mauri", "quilviri": "quilvire"})
+        for destino in alias["senamhi"].values():       # todos llevan a un cauce guardado
+            self.assertTrue((cc.COPIAS / f"{destino}.geojson").exists(), destino)
+        self.assertEqual(alias["ana"], {"biavo": "biabo"})
+        for origen, destino in alias["ana"].items():
+            self.assertEqual((origen, destino), (cc.slug(origen), cc.slug(destino)))
         for clave, a in alias["rios"].items():
             self.assertEqual(clave, cc.slug(clave), clave)
             self.assertTrue(a.get("nombre") or a.get("sin_trazo") or a.get("radio_m") or a.get("nota"), clave)
@@ -528,6 +819,46 @@ class TestAliasReal(unittest.TestCase):
         self.assertIn("Puente Sanchez Cerro", piura["nota"])
         self.assertNotIn("radio_m", piura)
         self.assertNotIn("sin_trazo", piura)
+
+    def test_solo_trazo_del_repo_y_sus_copias(self):
+        # Trujillo, Chiclayo y Cusco no tenían ningún río trazado: cada uno tiene su río sin estación, con la
+        # copia de backend/data/cauces y el punto sobre el trazo (a menos de 50 m)
+        alias = cc.leer_alias()
+        self.assertEqual(set(alias), {"rios", "senamhi", "ana", "solo_trazo"})
+        self.assertIn("solo_trazo", json.loads(cc.ALIAS_ARCHIVO.read_text(encoding="utf-8"))["_nota"])
+        esperado = {"moche": ("Moche", "Trujillo", "La Libertad", "ana_rj056"),
+                    "reque": ("Reque", "Chiclayo", "Lambayeque", "ana_rj056"),
+                    "huatanay": ("Huatanay", "Cusco", "Cusco", "ana_ign")}
+        self.assertEqual(sorted(alias["solo_trazo"]), sorted(esperado))
+        for clave, a in alias["solo_trazo"].items():
+            rio, ciudad, depto, capa = esperado[clave]
+            self.assertEqual(clave, cc.slug(clave))
+            self.assertTrue(a["nombre"].startswith("Río ") and a.get("nota"), clave)
+            self.assertEqual((a["ciudad"], a["departamento"]), (ciudad, depto))
+            lat, lon = a["punto"]
+            self.assertTrue(cc.LAT_PERU[0] <= lat <= cc.LAT_PERU[1] and cc.LON_PERU[0] <= lon <= cc.LON_PERU[1], clave)
+            o = cc.objetivo_solo_trazo(clave, a)
+            self.assertEqual((o.rio, o.estaciones, o.ces), (rio, [], []))
+            fc = json.loads((cc.COPIAS / f"{clave}.geojson").read_text(encoding="utf-8"))
+            self.assertEqual((fc["rio_ana"], fc["rio"], fc["capa"], fc["nombre_capa"]), (clave, rio, capa, a["nombre"]))
+            lineas = cc.lineas_de_copia(fc)
+            self.assertLess(cc.distancia_m(lat, lon, lineas), 50, clave)
+            self.assertTrue(cc.en_peru(lineas))
+
+    def test_crisnejas_sin_el_cajamarca(self):
+        # la línea 'Río Crisnejas' de RJ056 subía por el Cajamarca y el Chonta: la copia ya va cortada y
+        # conserva el tramo de sus estaciones (Puente Crisnejas, ANA y SENAMHI 220201)
+        alias = cc.leer_alias()
+        self.assertEqual(alias["rios"]["crisnejas"]["excluir_cerca_de"], {"rio": "cajamarca", "m": 300})
+        leer = lambda rio: cc.lineas_de_copia(json.loads((cc.COPIAS / f"{rio}.geojson").read_text(encoding="utf-8")))
+        cris, caj = leer("crisnejas"), leer("cajamarca")
+        self.assertEqual(cc.quitar_cerca(cris, caj, 300), cris)          # nada a menos de 300 m del Cajamarca
+        self.assertAlmostEqual(cc.longitud_km(cris), 47.8, delta=0.5)    # de 153,2 km
+        self.assertLess(cc.distancia_m(-7.4639, -78.1131, cris), 300)     # Puente Crisnejas (ANA)
+        self.assertLess(cc.distancia_m(-7.46354, -78.11313, cris), 300)   # 220201 (SENAMHI)
+        for lugar, (lat, lon) in {"Baños del Inca": (-7.1626, -78.4609), "Llacanora": (-7.1922, -78.4257),
+                                  "Jesús": (-7.2470, -78.3791)}.items():
+            self.assertGreater(cc.distancia_m(lat, lon, cris), 30_000, lugar)
 
 
 if __name__ == "__main__":

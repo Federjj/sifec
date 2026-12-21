@@ -1,0 +1,1 @@
+{"status":false,"message":"La solicitud tiene campos inválidos","data":null,"trace":"850f2f24-8f4e-4dad-a128-4b78280ed012","validations":[{"field":"time","message":"El campo es obligatorio","rejectedValue":null}]}

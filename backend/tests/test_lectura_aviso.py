@@ -1,17 +1,20 @@
 """
 Lectura del texto oficial de los avisos de SENAMHI (backend/ingesta/lectura_aviso.py): ícono,
 descargas, granizo, ráfagas y mm/día por subregión. Sin red: los párrafos son reales.
-  - muestras/aviso_vigente_20260922.html: recorte de la página de avisos vigentes del
-    22-09-2026 (avisos 375 y 376, con el 376 repetido como en la página).
+  - muestras/avisos_textos_20260922.json: los textos de los avisos 375 y 376 del 22-09-2026,
+    copiados de la página de avisos vigentes de la web anterior de SENAMHI.
   - muestras/avisos_parrafos.jsonl.gz: los 439 avisos de lluvia, llovizna y nevada de 2024 a
     2026 (nro, emision, inicio, titulo, general, dias), bajados de sus páginas de detalle el
     22-09-2026.
+  - muestras/senamhi_api_aviso_29471_20261218.json y senamhi_api_aviso_29466_20261218.json: el
+    detalle del 528 y del 523 en la API de la web nueva (18-12-2026).
 """
 import gzip
 import json
 import re
 import unittest
 from collections import Counter
+from copy import deepcopy
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -27,8 +30,16 @@ def _corpus() -> list[dict]:
         return [json.loads(linea) for linea in f]
 
 
+def _json(nombre: str):
+    return json.loads((MUESTRAS / nombre).read_bytes())
+
+
 CORPUS = _corpus()
-TEXTOS = fuente.parse_textos((MUESTRAS / "aviso_vigente_20260922.html").read_text(encoding="utf-8"))
+TEXTOS = {(a["anio"], a["numero"]): fuente.TextoAviso(a["general"], {int(m): t for m, t in a["dias"].items()})
+          for a in _json("avisos_textos_20260922.json")["avisos"]}
+DETALLE_528 = _json("senamhi_api_aviso_29471_20261218.json")
+API_528 = fuente.parse_detalle(DETALLE_528).texto
+API_523 = fuente.parse_detalle(_json("senamhi_api_aviso_29466_20261218.json")).texto
 
 
 def _aviso(numero: int, anio: int) -> dict:
@@ -181,11 +192,15 @@ class TestIcono(unittest.TestCase):
         self.assertEqual(iconos, {"gota_rayo": 245, "gota": 182, "copo": 12})
 
     def test_el_senamhi_en_minusculas(self):
-        # el 180 de 2026 dice "El Senamhi informa": su párrafo se lee igual
+        # el 180 de 2026 dice "El Senamhi informa": la API lo da tal cual y su párrafo se lee igual
         r = _aviso(180, 2026)
         self.assertTrue(r["general"].startswith("El Senamhi informa"))
-        pagina = f'<div class="tab-pane" id="tabs-1802026"><div>{r["general"]}</div></div>'
-        self.assertEqual(fuente.parse_descripciones(pagina), {(2026, 180): r["general"]})
+        detalle = deepcopy(DETALLE_528)
+        detalle["data"]["weatherWarning"]["description"] = r["general"]
+        general = fuente.parse_detalle(detalle).texto.general
+        self.assertEqual(general, r["general"])
+        leido = L.leer_general(r["titulo"], general)
+        self.assertEqual((leido["descargas"], leido["intensidad"]), ("si", "de ligera a moderada intensidad"))
 
 
 class TestIntensidad(unittest.TestCase):
@@ -364,6 +379,35 @@ class TestLectura(unittest.TestCase):
         self.assertEqual(L.donde("LLUVIA EN TUMBES Y PIURA (ACTUALIZACIÓN DEL AVISO 90)"), "Tumbes y Piura")
         self.assertEqual(L.donde("LLOVIZNA EN LA COSTA DE LIMA-ICA"), "la costa de Lima, Ica")
         self.assertIsNone(L.donde("OLEAJE ANÓMALO"))
+
+
+class TestTextosDeLaApi(unittest.TestCase):
+    """Los párrafos de la API de la web nueva (18-12-2026) pasan por las mismas reglas."""
+
+    def test_528_una_region_con_descargas_lleva_rayo(self):
+        leido = L.leer_general("LLUVIA EN LA SELVA", API_528.general)
+        self.assertEqual((leido["descargas"], leido["una_region"], leido["intensidad"]),
+                         ("si", True, "de ligera a fuerte intensidad"))
+        self.assertEqual(leido["rafagas"], {"forma": "cercanas a", "kmh": 55})
+        self.assertEqual(L.icono_aviso("meteorologico", "LLUVIA EN LA SELVA", leido), "gota_rayo")
+        # cada párrafo es del día de su mapa (del sábado 19 al lunes 21 de diciembre)
+        self.assertEqual(sorted(API_528.dias), [1, 2, 3])
+        for mapa, texto in API_528.dias.items():
+            self.assertTrue(L.es_del_dia(texto, date(2026, 12, 18) + timedelta(days=mapa)), mapa)
+            self.assertFalse(L.es_del_dia(texto, date(2026, 12, 19) + timedelta(days=mapa)), mapa)
+        self.assertEqual([(x["lugar"], x["desde"], x["hasta"]) for x in L.montos(API_528.dias[2])],
+                         [("Selva norte", 35, 55), ("Selva centro", 45, 70)])
+
+    def test_523_llovizna_sin_descargas(self):
+        titulo = "LLOVIZNA EN LA COSTA SUR"
+        leido = L.leer_general(titulo, API_523.general)
+        self.assertEqual((L.fenomeno(titulo), leido["descargas"], leido["intensidad"]),
+                         ("llovizna", "no", "de moderada a fuerte intensidad"))
+        self.assertEqual(L.icono_aviso("meteorologico", titulo, leido), "gota")
+        self.assertEqual([L.fecha_texto_dia(API_523.dias[m], 2026) for m in (1, 2, 3)],
+                         [date(2026, 12, 18), date(2026, 12, 19), date(2026, 12, 20)])
+        self.assertEqual(L.montos(API_523.dias[3]),
+                         [{"lugar": "Moquegua y Tacna", "desde": 0.5, "hasta": 3, "forma": "rango", "unidad": "mm"}])
 
 
 if __name__ == "__main__":

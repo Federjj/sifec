@@ -1,8 +1,10 @@
 """
 Worker de SIFEC — Celery + Redis (cola/broker) con beat (programador).
 
-Tareas:
+Tareas (intervalo, límites de tiempo, vencimiento en la cola y primera corrida de cada una, con sus
+razones: backend/tareas.py):
   - ingesta: baja datos de las fuentes y los escribe en Supabase (cada hora).
+  - refresh_cache: refresca el snapshot en Redis (cada 5 min).
   - enfen: busca el último comunicado oficial del ENFEN (PDF) y lo guarda (cada 6 h).
   - avisos: avisos oficiales de SENAMHI como áreas y sus alertas por departamento (cada hora).
   - lluvia_nacional: lluvia de la última hora en ~200 estaciones de SENAMHI de todo el país
@@ -16,133 +18,180 @@ Tareas:
   - titular: titular en lenguaje claro por departamento (titular_zona) a partir de los datos
     oficiales ya guardados; con clave de API lo redacta un modelo, si no, reglas fijas (cada 30 min;
     solo llama al modelo si cambiaron los insumos del departamento).
-  - refresh_cache: refresca el snapshot en Redis (cada 5 min).
+  - push: avisador push (HU-20, backend/ingesta/push.py): lee titular_zona y manda por FCM las
+    subidas a alerta o emergencia, las bajadas desde ahí (a aviso o a la calma, solo cuando una
+    revisión posterior del titular, sin fuentes que falten, las confirma) y las previsiones de SENAMHI
+    que subirían la zona a alerta o emergencia; sin FIREBASE_CREDENCIALES solo deja el latido (cada
+    5 min).
+  - hidrometria: red hidrométrica de SENAMHI (~144 estaciones con su nivel de alerta; la mitad con
+    caudal o nivel y su umbral rojo), respaldo de los caudales de ANA (cada hora).
+  - ana: relevo de ANA (backend/ingesta/relevo_ana.py). ANA no le responde al worker de Railway
+    (desde el 02-12-2026), así que la corre solo un worker en el Perú que la pide en SIMPAC_TAREAS
+    (cada hora; 'todas' no la incluye).
+
+Qué programa beat en este worker: SIMPAC_TAREAS (sintaxis en backend/tareas.py; por defecto 'todas').
+Todas las tareas quedan registradas igual: cualquiera se puede pedir a mano, programada o no:
+  celery -A backend.celery_app call backend.celery_app.ana
+
+Arranque: beat usa Programador (abajo), en memoria. Cada tarea programada corre una vez al arrancar
+(titular a los 300 s, push a los 420 s, las demás enseguida) y después una por intervalo, también tras
+un 'docker compose restart' o un redespliegue.
 
 Los nombres de las tareas son fijos a propósito: beat las encola por nombre, así
 que moverlas de módulo no rompe lo programado.
 
-Correr (lo hace docker-compose):
+Correr (lo hace docker-compose; en Railway, el start command de railway.worker.json):
   celery -A backend.celery_app worker --beat --loglevel=info
 """
 import asyncio
+import logging
+from datetime import timedelta
 
 from celery import Celery
-from celery.signals import beat_init
+from celery.beat import Scheduler
 
-from backend.config import ajustes
+from backend import tareas
+from backend.config import ajustes, ajustes_worker
+
+log = logging.getLogger(__name__)
 
 _redis = ajustes().redis_url
 celery = Celery("sifec", broker=_redis, backend=_redis)
-celery.conf.update(timezone="America/Lima", enable_utc=False)
-celery.conf.beat_schedule = {
-    "ingesta-horaria": {"task": "backend.celery_app.ingesta", "schedule": 3600.0},
-    "refresh-cache": {"task": "backend.celery_app.refresh_cache", "schedule": 300.0},
-    # el comunicado sale cada ~2 semanas: revisar 4 veces al día basta y sobra
-    "enfen": {"task": "backend.celery_app.enfen", "schedule": 6 * 3600.0},
-    "avisos": {"task": "backend.celery_app.avisos", "schedule": 3600.0},
-    "lluvia-nacional": {"task": "backend.celery_app.lluvia_nacional", "schedule": 1800.0},
-    "pronostico": {"task": "backend.celery_app.pronostico", "schedule": 3600.0},
-    # expires: si la cola se atrasa (el worker ocupado con otra tarea), no se juntan corridas
-    # viejas del nowcasting; a los 9 min ya viene la siguiente
-    "nowcast": {"task": "backend.celery_app.nowcast", "schedule": 600.0, "options": {"expires": 540}},
-    "rios": {"task": "backend.celery_app.rios", "schedule": 3600.0},
-    "titular": {"task": "backend.celery_app.titular", "schedule": 1800.0},
-}
+celery.conf.update(
+    timezone="America/Lima",
+    enable_utc=False,
+    # Nadie lee el resultado de una tarea: ni la API ni el código (no hay AsyncResult ni .get()); lo que
+    # importa queda en el latido de cada tarea, en la BD. Sin esto cada corrida dejaba su resumen un día
+    # en Redis (result_expires). Para depurar a mano: tarea.apply_async(ignore_result=False).
+    task_ignore_result=True,
+    # Las tareas duran de segundos a varios minutos. Con el multiplicador por defecto (4) cada proceso
+    # reserva varias corridas y una corta (push, refresh_cache) puede quedar detrás de una larga aunque el
+    # otro proceso esté libre; con 1 cada proceso reserva solo la siguiente.
+    worker_prefetch_multiplier=1,
+    # En KiB: 300 MiB. Un proceso hijo ronda 80 MB con todo lo que importan las tareas (medido en la
+    # imagen el 18-12-2026: celery, psycopg, pypdf, google-auth, httpx); geopandas (+60 MB) lo importan
+    # solo los cargadores de backend/mapas, que corren en su propio proceso. El hijo que termina una
+    # tarea por encima de esto (p. ej. tras los GeoJSON de los avisos, memoria que Python no devuelve)
+    # se reemplaza por uno nuevo: entre corridas el worker de Railway (--concurrency 2: el proceso
+    # principal, beat y dos hijos) no pasa de ~0,7 GB.
+    worker_max_memory_per_child=300 * 1024,
+    # Redis puede no estar listo cuando arranca el worker (docker compose no espera; en Railway cada
+    # servicio se reinicia por su lado): reintentar en vez de morir. Celery 6 dejará de reintentar al
+    # arrancar si esto no está en True (lo avisa en el log desde 5.3).
+    broker_connection_retry_on_startup=True,
+    # Programador en memoria (abajo). El de fábrica (PersistentScheduler) guarda la programación en el
+    # archivo celerybeat-schedule, que sobrevive a 'docker compose restart' y hacía correr de nuevo,
+    # además de la corrida del arranque, las tareas que el archivo daba por atrasadas.
+    beat_scheduler="backend.celery_app:Programador",
+)
+
+# Qué encola beat en este worker. Se lee una vez, al importar; el log lo escribe beat al arrancar.
+ACTIVAS, DESCONOCIDAS = tareas.leer_tareas(ajustes_worker().tareas)
+celery.conf.beat_schedule = tareas.programacion(ACTIVAS)
 
 
-@celery.task(name="backend.celery_app.ingesta")
+class Programador(Scheduler):
+    """
+    Programador de beat en memoria: cada arranque empieza de cero (no hay archivo que sobreviva a un
+    reinicio). La primera corrida de cada tarea programada sale arranque_s segundos después de arrancar
+    (backend/tareas.py: titular 300, push 420, las demás 0) y después una por intervalo, contado desde la
+    corrida anterior. Así cada tarea corre exactamente una vez al arrancar sin encolar nada aparte (antes
+    tres ganchos beat_init encolaban titular y push con countdown, y beat además mandaba push a los 300 s,
+    antes del titular), y las corridas del arranque llevan su expires como las demás.
+    """
+
+    def setup_schedule(self):
+        super().setup_schedule()
+        programadas = []
+        for nombre, entrada in self.schedule.items():
+            tarea = tareas.TAREAS.get(nombre)
+            if tarea is not None:
+                # beat la encola cuando pasó un intervalo desde last_run_at: la primera, a los arranque_s
+                entrada.last_run_at = entrada.default_now() - timedelta(seconds=tarea.intervalo_s - tarea.arranque_s)
+                programadas.append(nombre)
+        for parte in DESCONOCIDAS:
+            log.warning("SIMPAC_TAREAS: '%s' no es una tarea, se ignora (tareas: %s)", parte, ", ".join(tareas.TAREAS))
+        if programadas:
+            log.info("beat (SIMPAC_TAREAS=%s): %s", ajustes_worker().tareas,
+                     tareas.describir(n for n in tareas.TAREAS if n in programadas))
+        else:
+            log.warning("beat (SIMPAC_TAREAS=%s): ninguna tarea programada; este worker solo corre las que "
+                        "se pidan a mano", ajustes_worker().tareas)
+
+
+def _tarea(nombre: str):
+    """Registra la tarea con su nombre fijo (backend.celery_app.<nombre>) y sus límites de backend/tareas.py."""
+    t = tareas.TAREAS[nombre]
+    return celery.task(name=t.nombre_celery, soft_time_limit=t.soft_s, time_limit=t.hard_s)
+
+
+@_tarea("ingesta")
 def ingesta():
     from backend.ingesta import run
     return run()
 
 
-@celery.task(name="backend.celery_app.enfen")
-def enfen():
-    from backend.ingesta.enfen import actualizar
-    return actualizar()
-
-
-@celery.task(name="backend.celery_app.avisos")
-def avisos():
-    from backend.ingesta.avisos import actualizar
-    return actualizar()
-
-
-@celery.task(name="backend.celery_app.lluvia_nacional")
-def lluvia_nacional():
-    from backend.ingesta.lluvia_nacional import actualizar
-    return actualizar()
-
-
-# Límites de tiempo: la GeoServer y la web de SENAMHI a veces se cuelgan. El soft lanza una
-# excepción dentro de la tarea (en una descarga queda como falla en el latido; en plena
-# transacción, esta se revierte) y el duro mata el proceso si aun así no terminó.
-@celery.task(name="backend.celery_app.pronostico", soft_time_limit=300, time_limit=360)
-def pronostico():
-    from backend.ingesta.pronostico import actualizar
-    return actualizar()
-
-
-# 240 s: backend/ingesta/nowcast.py deja de pedir horizontes a los 90 s (PLAZO_S) para que el
-# latido se escriba siempre dentro de este límite.
-@celery.task(name="backend.celery_app.nowcast", soft_time_limit=240, time_limit=300)
-def nowcast():
-    from backend.ingesta.nowcast import actualizar
-    return actualizar()
-
-
-# 240 s: backend/ingesta/rios.py deja de pedir detalles a los 100 s (PLAZO_S) para que el
-# latido se escriba siempre dentro de este límite.
-@celery.task(name="backend.celery_app.rios", soft_time_limit=240, time_limit=300)
-def rios():
-    from backend.ingesta.rios import actualizar
-    return actualizar()
-
-
-# 120 s: backend/ingesta/titular.py deja de pedir al modelo a los 90 s (PLAZO_S); lo que falte
-# sale por reglas o conserva el titular anterior, y el latido se escribe siempre.
-@celery.task(name="backend.celery_app.titular", soft_time_limit=120, time_limit=180)
-def titular():
-    from backend.ingesta.titular import actualizar
-    return actualizar()
-
-
-@celery.task(name="backend.celery_app.refresh_cache")
+@_tarea("refresh_cache")
 def refresh_cache():
     from backend.snapshot import refresh_snapshot
     return asyncio.run(refresh_snapshot())
 
 
-@beat_init.connect
-def _al_arrancar(**_):
-    # beat no guarda su programación entre despliegues (el contenedor se recrea en cada
-    # 'docker compose up --build'): sin esto la tarea 'enfen' correría recién 6 h después
-    # de cada despliegue, y en una BD nueva el panel quedaría sin estado ENFEN ni avisos (ni
-    # pronóstico: su primera corrida programada sería 1 h después).
-    ingesta.delay()
-    enfen.delay()
-    avisos.delay()
-    lluvia_nacional.delay()
-    pronostico.delay()
-    nowcast.delay()
-    rios.delay()
-    # countdown: el titular resume lo que las otras tareas acaban de escribir (avisos, lluvia, ríos)
-    titular.apply_async(countdown=300)
+@_tarea("enfen")
+def enfen():
+    from backend.ingesta.enfen import actualizar
+    return actualizar()
 
 
-# Avisador push (HU-20, backend/ingesta/push.py): cada 5 min lee titular_zona y manda por FCM solo
-# los cambios a alerta/emergencia y la vuelta a la calma. 60 s: push.py deja de enviar a los 40 s
-# (PLAZO_S) para que el latido se escriba siempre; sin FIREBASE_CREDENCIALES solo deja el latido.
-@celery.task(name="backend.celery_app.push", soft_time_limit=60, time_limit=90)
+@_tarea("avisos")
+def avisos():
+    from backend.ingesta.avisos import actualizar
+    return actualizar()
+
+
+@_tarea("lluvia_nacional")
+def lluvia_nacional():
+    from backend.ingesta.lluvia_nacional import actualizar
+    return actualizar()
+
+
+@_tarea("pronostico")
+def pronostico():
+    from backend.ingesta.pronostico import actualizar
+    return actualizar()
+
+
+@_tarea("nowcast")
+def nowcast():
+    from backend.ingesta.nowcast import actualizar
+    return actualizar()
+
+
+@_tarea("rios")
+def rios():
+    from backend.ingesta.rios import actualizar
+    return actualizar()
+
+
+@_tarea("titular")
+def titular():
+    from backend.ingesta.titular import actualizar
+    return actualizar()
+
+
+@_tarea("push")
 def push():
     from backend.ingesta.push import actualizar
     return actualizar()
 
 
-celery.conf.beat_schedule["push"] = {"task": "backend.celery_app.push", "schedule": 300.0}
+@_tarea("hidrometria")
+def hidrometria():
+    from backend.ingesta.hidrometria import actualizar
+    return actualizar()
 
 
-@beat_init.connect
-def _al_arrancar_push(**_):
-    # 420 s: después del titular (300 s), que es lo que el avisador lee
-    push.apply_async(countdown=420)
+@_tarea("ana")
+def ana():
+    from backend.ingesta.relevo_ana import actualizar
+    return actualizar()

@@ -4,6 +4,10 @@ API de SIFEC — FastAPI asíncrono.
 Sirve un snapshot cacheado en Redis (rápido con muchos usuarios); el frontend
 sigue leyendo Supabase directo para lo detallado. Es de solo lectura: el refresco
 lo hace el worker (tarea refresh_cache), no hay endpoint público para forzarlo.
+
+  GET /health         vivo o no (healthcheck de Railway): no toca Redis ni Supabase
+  GET /health/datos   si las fuentes del semáforo están al día (latido de las tareas del worker)
+  GET /api/snapshot   el panorama, con las fuentes, `degradado` y `respaldo`
 """
 from contextlib import asynccontextmanager
 
@@ -12,7 +16,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import ajustes
-from backend.snapshot import get_snapshot, new_redis
+from backend.snapshot import get_snapshot, new_redis, salud_datos
 
 
 @asynccontextmanager
@@ -42,9 +46,23 @@ async def health():
     return {"ok": True, "service": "sifec-api"}
 
 
+@app.get("/health/datos")
+async def health_datos():
+    """
+    {estado: 'ok' | 'degradado', generado_en, servicios, degradado_por}: 'degradado' si ANA, los
+    avisos, los avisos hidrológicos o la lluvia de SENAMHI no están al día (snapshot.evaluar_fuentes).
+    Siempre 200, también con Supabase caído (estado 'degradado' y 'error'); lee el latido a lo más una
+    vez por minuto (snapshot.salud_datos). No es el healthcheck de Railway: ese es /health.
+    """
+    return await salud_datos()
+
+
 @app.get("/api/snapshot")
 async def snapshot():
-    """Contexto El Niño + último caudal por estación + alertas vigentes (cacheado en Redis)."""
+    """
+    Contexto El Niño + último caudal por estación + alertas vigentes + fuentes (cacheado en Redis). Con
+    Supabase caído, el último snapshot guardado con respaldo=true y degradado (snapshot.get_snapshot).
+    """
     try:
         return await get_snapshot(client=app.state.redis)
     except httpx.HTTPError as e:

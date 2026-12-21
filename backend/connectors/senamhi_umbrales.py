@@ -4,7 +4,7 @@ capas de lluvia observada.
 
 Tres productos:
   1. lecturas()                  -> última lectura de cada estación de la capa WFS
-                                    g_umbrales:umbrales_precipitacion (~216 estaciones
+                                    g_umbrales:umbrales_precipitacion (~219 estaciones
                                     automáticas de 24 departamentos en una sola petición).
   2. fechas_lluvia_observada()   -> fecha que el visor de SENAMHI da a las capas WMS
                                     relativas monitoreo_meteorologico:prec_1 (ayer) y
@@ -14,26 +14,51 @@ Tres productos:
                                     estaciones con que se interpola prec_1; ~60 KB pidiendo solo
                                     estacion y prec). Sirve para saber si prec_1 cambió de día.
 
-Campos de la capa (verificados en vivo el 22-09-2026; no hay documentación publicada):
+Campos de la capa (no hay documentación publicada: el GetCapabilities solo dice "UMBRALES DE
+PRECIPITRACION - PERU" y el DescribeFeatureType da nombres y tipos; verificados en vivo el
+22-09-2026 y, pp_acum y umb_acum, otra vez el 18 y el 19-12-2026):
   nombre        nombre de la estación. NO trae código: hay homónimas (dos "CABO INGA" a
                 400 m, una meteorológica y otra hidrológica) y algún nombre con la ñ mal
                 codificada ("AYMAÃ±A"), que aquí se repara.
-  pp            mm de lluvia de la hora que termina en fecha + hora (igual al valor de
-                esa hora en la serie de map_red_graf.php).
+  pp            mm de lluvia de la hora que termina en fecha + hora: el valor de esa hora en la
+                serie de map_red_graf.php (70 de 70 estaciones el 18-12-2026 a las 22:00 y 23:00)
+                y en la API del observatorio (station/variables/LLUVIA/stations: 177 de 177 a la
+                misma hora). Es lo único horario que trae la capa.
   umbral        mm/h, de 1 a 25 según la estación. El visor de SENAMHI pinta la estación
                 como "Alerta" cuando pp lo supera (COTAHUASI: 8 mm con umbral 5), pero su
                 uso oficial no está documentado: es un "umbral de referencia de SENAMHI".
-  pp_acum       mm de las ÚLTIMAS 6 HORAS (6 valores horarios, del de fecha + hora hacia
-                atrás). No es el acumulado del día ni de 3 h: comprobado contra las series
-                horarias (COTAHUASI a las 18:00 suma 13..18 h = 29,1 y deja fuera las
-                12 h; SAPILLICA y SIBINACOCHA también cierran solo con 6 h).
-  umb_acum      umbral de referencia para esas 6 h; en las 216 estaciones vale 3 x umbral.
+  pp_acum       mm acumulados EN EL DÍA (hora de Perú): la suma de las lecturas horarias del día
+                hasta fecha + hora, desde la de las 00:00 (que trae la lluvia de 23:00 a 00:00)
+                incluida. NO es de 6 horas. El 18-12-2026, con la serie horaria de
+                map_red_graf.php, cerró así en las 59 estaciones (de 70) que tenían la serie
+                completa; con las últimas 6 h solo en las 15 donde toda la lluvia cayó en esas
+                horas, y con 24 h no (CAÑAVERAL a las 22:00: 52,1 = día; 6 h 0,1; 24 h 52,8; sin
+                la de las 00:00, 51,3). Con la lectura de las 00:00 vuelve a empezar: pp_acum = pp
+                en las 24 estaciones que la capa traía a las 00:12 del 19-12-2026 (SAN JUAN DE
+                LURIGANCHO pasó de 89,7 a las 23:00 a 0; HUANCAVELICA de 16,6 a 2,9, su pp). El
+                22-09-2026 todavía era la suma de las últimas 6 h (COTAHUASI a las 18:00 sumaba
+                13..18 h = 29,1 y dejaba fuera las 12 h): SENAMHI cambió el cálculo entre esas
+                fechas sin avisar. Se lee como LecturaUmbral.pp_dia.
+  umb_acum      3 x umbral en las 219 estaciones (18-12-2026). Ninguna fuente pública dice para
+                qué ventana es: se pensó junto con el pp_acum de 6 h (22-09-2026), y SENAMHI no lo
+                usa con el acumulado del día: control marcaba "Normal" a HUANCAVELICA (16,6 mm en
+                el día con umb_acum 9) y a SAN JUAN DE LURIGANCHO (89,7 con 3) a las 23:00 del
+                18-12-2026. SIFEC lo usa solo como la referencia de 6 h, contra la suma de las 6
+                lecturas horarias que guarda (backend/ingesta/lluvia_nacional.py), nunca contra
+                pp_acum.
   fecha, hora   'DD/MM/AAAA' y 'HH:MM:SS', hora de Perú. Cada estación trae la suya: la
-                capa se va llenando durante la hora y alguna queda trabada horas atrás.
+                capa se va llenando durante la hora (el 18-12 a las 23:25 había 27 estaciones en
+                las 23:00, 40 s después 71 y la corrida de las 23:30 encontró 183) y alguna queda
+                trabada horas atrás. Solo trae lecturas del día: a medianoche se vacía (la corrida
+                de las 00:00 del 19-12-2026 no encontró ninguna estación y a las 00:12 había 24,
+                todas con la de las 00:00). Una lectura de las 23:00 que llega pasada la última
+                corrida del día no se ve nunca.
   departamento, provincia, distrito, cuenca   en mayúsculas y sin tildes.
   control       estado del punto en el visor: 1 "Alerta", 2 "Normal", 3 "atrasado por
-                1 Hr", 4 "atrasado por más de 1 Hr". Mezcla frescura y umbral y cambia con
-                el reloj: no se guarda (la frescura se calcula con fecha y hora).
+                1 Hr", 4 "atrasado por más de 1 Hr" (títulos de las reglas del estilo
+                UmbralesPrecipitacion de la GeoServer, que pinta solo por este campo). Mezcla
+                frescura y umbral y cambia con el reloj: no se guarda (la frescura se calcula con
+                fecha y hora).
   geometría     Point [lon, lat, altitud en m].
 
 Las capas prec_1 / prec_1_ac07d son relativas (prec_N = N días atrás) y no dicen su fecha.
@@ -124,10 +149,11 @@ class LecturaUmbral:
     provincia: str | None
     distrito: str | None
     cuenca: str | None
-    pp_1h: float | None          # mm en la hora que termina en medido_en
-    umbral_1h: float | None      # umbral de referencia SENAMHI (mm/h)
-    pp_6h: float | None          # mm en las 6 h que terminan en medido_en
-    umbral_6h: float | None      # umbral de referencia SENAMHI para 6 h (= 3 x umbral_1h)
+    pp_1h: float | None          # pp: mm en la hora que termina en medido_en
+    umbral_1h: float | None      # umbral: referencia de SENAMHI (mm/h)
+    pp_dia: float | None         # pp_acum: mm en el día hasta medido_en, desde la lectura de las
+                                 # 00:00 (hora de Perú). NO es de 6 h: la de 6 h la suma la tarea
+    umbral_6h: float | None      # umb_acum (= 3 x umbral_1h): la referencia que SIFEC usa para 6 h
     medido_en: datetime          # con zona horaria de Perú
 
     @property
@@ -234,8 +260,8 @@ def parse_geojson(texto: str | bytes, ahora: datetime | None = None) -> tuple[li
             avisos.append(f"{etiqueta}: hora en el futuro ({medido_en.isoformat()})")
             continue
         pp_1h = _numero(p.get("pp"), _MAX_MM["pp"])
-        pp_6h = _numero(p.get("pp_acum"), _MAX_MM["pp_acum"])
-        for campo, crudo, limpio in (("pp", p.get("pp"), pp_1h), ("pp_acum", p.get("pp_acum"), pp_6h)):
+        pp_dia = _numero(p.get("pp_acum"), _MAX_MM["pp_acum"])
+        for campo, crudo, limpio in (("pp", p.get("pp"), pp_1h), ("pp_acum", p.get("pp_acum"), pp_dia)):
             if crudo is not None and limpio is None:
                 avisos.append(f"{etiqueta}: {campo} descartado ({crudo!r})")
         altitud = None
@@ -246,7 +272,7 @@ def parse_geojson(texto: str | bytes, ahora: datetime | None = None) -> tuple[li
             departamento=_texto(p.get("departamento")), provincia=_texto(p.get("provincia")),
             distrito=_texto(p.get("distrito")), cuenca=_texto(p.get("cuenca")),
             pp_1h=pp_1h, umbral_1h=_numero(p.get("umbral")),
-            pp_6h=pp_6h, umbral_6h=_numero(p.get("umb_acum")),
+            pp_dia=pp_dia, umbral_6h=_numero(p.get("umb_acum")),
             medido_en=medido_en,
         ))
     return lecturas, avisos

@@ -47,9 +47,13 @@ class Estacion:
 class SerieHoraria:
     estacion: str
     codigo: str
-    timestamps: list[str] = field(default_factory=list)   # "YYYY/MM/DD - HH"
+    # "AAAA/MM/DD - HH" (hora de Perú), o "AAAA/MM/DD - HH:MM" si algún día llega un dato que no
+    # cae en la hora en punto. Es la clave (cod, ts) de lectura_lluvia: lleva año para no chocar.
+    timestamps: list[str] = field(default_factory=list)
     precip_mm: list[float | None] = field(default_factory=list)
     temp_c: list[float | None] = field(default_factory=list)
+    # horas que SENAMHI mandó en un formato que no se entiende (se descartan y se avisan)
+    sin_formato: int = 0
 
     @property
     def ultimo(self) -> dict | None:
@@ -66,13 +70,86 @@ class SerieHoraria:
         return round(sum(vals), 2)
 
 
-def parse_ts(ts: str) -> datetime | None:
-    """'YYYY/MM/DD - HH' (hora de Perú) -> datetime con zona horaria; None si no se entiende."""
-    try:
-        fecha, hora = ts.split(" - ")
-        return datetime.strptime(f"{fecha.strip()} {hora.strip()}", "%Y/%m/%d %H").replace(tzinfo=HORA_PERU)
-    except ValueError:
+# Formatos de hora de map_red_graf.php (siempre hora de Perú):
+#   - "AAAA/MM/DD - HH" hasta mediados de noviembre de 2026 (y "AAAA/MM/DD - HH:MM", la clave
+#     que se guarda para un dato fuera de la hora en punto);
+#   - "DD/MM HH:MM" desde ~19-11-2026: sin año y con casillas cada 10 min en algunas estaciones
+#     (en esas solo la hora en punto trae valor; las demás llegan en null).
+_TS_CON_ANIO = re.compile(r"\s*(\d{4})/(\d{1,2})/(\d{1,2})\s*-\s*(\d{1,2})(?::(\d{2}))?\s*")
+_TS_SIN_ANIO = re.compile(r"\s*(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})\s*")
+# Las series cubren las últimas ~48 h: una fecha sin año que cae más allá de esto en el
+# futuro es del año anterior (el 31/12 leído el 1 de enero).
+_FUTURO_MAX = timedelta(days=2)
+
+
+def parse_ts(ts: str, ahora: datetime | None = None) -> datetime | None:
+    """Hora de una serie de SENAMHI -> datetime con zona horaria de Perú; None si no se entiende.
+
+    Acepta "AAAA/MM/DD - HH", "AAAA/MM/DD - HH:MM" y "DD/MM HH:MM". En el formato sin año, el
+    año sale de `ahora` (por defecto, la hora actual de Perú)."""
+    if not isinstance(ts, str):
         return None
+    try:
+        m = _TS_CON_ANIO.fullmatch(ts)
+        if m:
+            anio, mes, dia, hora, minuto = m.groups()
+            return datetime(int(anio), int(mes), int(dia), int(hora), int(minuto or 0), tzinfo=HORA_PERU)
+        m = _TS_SIN_ANIO.fullmatch(ts)
+        if not m:
+            return None
+        dia, mes, hora, minuto = (int(x) for x in m.groups())
+        ref = (ahora or datetime.now(HORA_PERU)).astimezone(HORA_PERU)
+        for anio in (ref.year, ref.year - 1):
+            try:
+                dt = datetime(anio, mes, dia, hora, minuto, tzinfo=HORA_PERU)
+            except ValueError:      # 29/02 en un año que no es bisiesto
+                continue
+            if dt <= ref + _FUTURO_MAX:
+                return dt
+        return None
+    except ValueError:              # 31/02, 24:00, minuto 75...
+        return None
+
+
+def clave_ts(dt: datetime) -> str:
+    """Clave de lectura_lluvia.ts: "AAAA/MM/DD - HH" (la de siempre) o con ":MM" fuera de la hora en punto."""
+    dt = dt.astimezone(HORA_PERU)
+    return dt.strftime("%Y/%m/%d - %H") if dt.minute == 0 else dt.strftime("%Y/%m/%d - %H:%M")
+
+
+def normalizar_serie(categorias: list[str], precip: list[float | None], temp: list[float | None],
+                     ahora: datetime | None = None) -> tuple[list[str], list, list, int]:
+    """Lleva las horas de la serie a la clave con año y descarta las casillas vacías.
+
+    Devuelve (timestamps, precip_mm, temp_c, sin_formato). Una casilla fuera de la hora en punto
+    sin lluvia ni temperatura no es un dato (SENAMHI solo llena la hora en punto) y se omite; si
+    trae algún valor se guarda con sus minutos. Las horas que no se entienden se cuentan en
+    sin_formato para que el worker lo avise en vez de guardar filas sin fecha."""
+    def en(lista, i):
+        return lista[i] if i < len(lista) else None
+    ts_out: list[str] = []
+    p_out: list[float | None] = []
+    t_out: list[float | None] = []
+    sin_formato = 0
+    vistos: set[str] = set()
+    for i, crudo in enumerate(categorias):
+        dt = parse_ts(crudo, ahora)
+        if dt is None:
+            sin_formato += 1
+            continue
+        p, t = en(precip, i), en(temp, i)
+        if dt.minute and p is None and t is None:
+            continue
+        clave = clave_ts(dt)
+        if clave in vistos:         # la misma hora dos veces: vale la última
+            j = ts_out.index(clave)
+            p_out[j], t_out[j] = p, t
+            continue
+        vistos.add(clave)
+        ts_out.append(clave)
+        p_out.append(p)
+        t_out.append(t)
+    return ts_out, p_out, t_out, sin_formato
 
 
 def _json_de_senamhi(texto: str):
@@ -139,12 +216,15 @@ def datos_horarios(est: Estacion) -> SerieHoraria:
     )
     mcat = re.search(r"categories:\s*\[([^\]]+)\]", html)
     cats = re.findall(r"'([^']+)'", mcat.group(1)) if mcat else []
+    ts, precip, temp, sin_formato = normalizar_serie(
+        cats, _serie_por_nombre(html, "Precipitaci"), _serie_por_nombre(html, "Temperatura"))
     return SerieHoraria(
         estacion=est.nombre,
         codigo=est.cod,
-        timestamps=cats,
-        precip_mm=_serie_por_nombre(html, "Precipitaci"),
-        temp_c=_serie_por_nombre(html, "Temperatura"),
+        timestamps=ts,
+        precip_mm=precip,
+        temp_c=temp,
+        sin_formato=sin_formato,
     )
 
 

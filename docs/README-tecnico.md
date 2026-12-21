@@ -58,6 +58,7 @@ VigiaFEN/
 │  │  ├─ senamhi_pronostico.py # pronóstico oficial por localidad (una página HTML, ~277 localidades)
 │  │  ├─ senamhi_nowcast.py  # nowcasting de lluvia (visor + WFS g_nowcasting), experimental
 │  │  ├─ senamhi_avisos_hidro.py # avisos hidrológicos (lista del país + detalle de un aviso, HTML); sentido crecida/descenso/indeterminado
+│  │  ├─ senamhi_hidrometria.py # red hidrométrica (API del Observatorio: ~144 estaciones, nivel de alerta y valor), §5.6.13
 │  │  ├─ ana_rios.py     # ANA - GeoSNIRH: trazo de los ríos (red hidrográfica RJ056 y Carta Nacional IGN), §5.6.8
 │  │  └─ idesep.py       # catálogo GeoNetwork de SENAMHI: shapefile -> GeoJSON (no lo importa __init__)
 │  ├─ ingesta/
@@ -72,6 +73,7 @@ VigiaFEN/
 │  │  ├─ lectura_pronostico.py # puro: qué dice cada día del pronóstico (lluvia, tormenta, "tendencia a")
 │  │  ├─ nowcast.py      # tarea 'nowcast' (cada 10 min): manchas de lluvia de las próximas 2 horas
 │  │  ├─ rios.py         # tarea 'rios' (cada hora): avisos hidrológicos de SENAMHI (lista del país + detalle de los vigentes)
+│  │  ├─ hidrometria.py  # tarea 'hidrometria' (cada hora): red hidrométrica de SENAMHI, respaldo de ANA, §5.6.13
 │  │  ├─ titular.py      # tarea 'titular' (cada 30 min): titular en lenguaje claro por departamento (titular_zona), §5.6.10
 │  │  └─ push.py         # tarea 'push' (cada 5 min): avisos por Firebase Cloud Messaging a la app cuando una zona
 │  │                     # sube a alerta/emergencia o vuelve la calma (push_estado), §5.6.12
@@ -276,6 +278,11 @@ body: {pTipoRPT:1, pFecha:"dd/mm/aaaa", pCodAAA:"00", pCodALA:"00", pCodUbigeo:"
 - El cuerpo **no** es JSON estándar (claves sin comillas) — es el string que arma la web.
   Un `{}` vacío devuelve **HTTP 500**; hay que mandar los 5 parámetros. `"00"` = todos.
 - `pFecha` es `dd/mm/aaaa`. La respuesta llega como `{"d":[ ... ]}`.
+
+> **Caído desde Railway (02-12-2026):** snirh.ana.gob.pe no le responde al worker en Railway
+> (us-east; `ANA caudales <fecha>: <urlopen error timed out>` cada hora), aunque desde el Perú
+> responde bien. Como `caudal_actual` solo mira ayer y hoy, quedó vacía y todas las ciudades dicen
+> "Sin medición". El respaldo es la red hidrométrica de SENAMHI (§5.6.13, vista `hidro_senamhi_actual`).
 
 Cada estación trae su **propio umbral** de alerta y emergencia:
 ```json
@@ -1708,6 +1715,144 @@ select zona, nivel, enviado_en, left(titular, 60) from push_estado order by envi
 ```
 En la consola de Firebase, Cloud Messaging > Informes muestra los envíos. Corrida suelta:
 `docker compose run --rm worker python -m backend.ingesta.push`.
+
+### 5.6.13. SENAMHI — red hidrométrica, respaldo de los caudales de ANA (tarea `hidrometria`)
+
+`connectors/senamhi_hidrometria.py` + `ingesta/hidrometria.py`, tarea Celery `hidrometria` cada hora
+(`soft_time_limit` 360 s / `time_limit` 420 s; se encola al arrancar). 85 pruebas en
+`test_hidrometria.py`, con respuestas reales del 18-12-2026 en `tests/muestras/senamhi_api_hidrometria_*.json`.
+Existe porque ANA no le responde al worker en Railway desde el 02-12-2026 (§5.2). Es la API que usa el
+Observatorio de SENAMHI ("Monitoreo hidrológico", observatorio.senamhi.gob.pe/investigadores/agua/monitoreo-hidrologico):
+JSON público, GET simple, responde desde cualquier lado. `robots.txt`: el de servicios.senamhi.gob.pe da
+404 (sin reglas) y el del observatorio dice `Allow: /`.
+```
+GET https://servicios.senamhi.gob.pe/api/hydrology/stations?product=MONITORING          lista (~41 KB)
+GET https://servicios.senamhi.gob.pe/api/hydrology/reports/daily?date=AAAA-MM-DD&time=HH:00   reporte (~24 KB)
+GET https://servicios.senamhi.gob.pe/api/hydrology/stations/{codigo}                    detalle (<1 KB)
+GET https://servicios.senamhi.gob.pe/api/hydrology/widgets/monitoring                   resumen (<1 KB)
+```
+Toda respuesta es `{status, message, data, trace, validations}`; un pedido mal formado da `status:
+false` con `validations`, y un código de estación que no existe, HTTP 404 con ese JSON y `status: false`.
+- **Lista de monitoreo:** 144 estaciones (13 direcciones zonales) con código (`105136` convencional,
+  `47E01126` automática), coordenadas, `lastDate` (hora de Perú sin zona: la de su última lectura),
+  `alertLevel` (`NORMAL`, `YELLOW`, `ORANGE`, `RED`) y `variableOption` (`LEVEL`, `FLOW`, `BOTH`). No
+  trae río (`waterBody` siempre null) ni valor.
+- **Reporte diario:** 76 filas a toda hora (75 están en la lista; TAMSHIYACU no) con `value`, `unit`
+  (`m3/s`, `m` o `m.s.n.m`; manda sobre `variableOption`), `redThreshold` (umbral rojo, en la unidad
+  del valor), `anomaly` (% frente a la normal histórica en los caudales), `trend` (A, LA, E, LD, D,
+  frente al día anterior), río (`RÍO TUMBES`), cuenca y departamento. `-999` = sin dato.
+- **Detalle:** el río (`waterBody`) de las 69 estaciones que no están en el reporte. Se pide una vez
+  (como mucho 25 por corrida, en serie con 1 s de pausa, las que están en alerta primero) y queda en
+  el catálogo. Uno que la API dice que no existe (HTTP 400/404/410/422 **con su JSON** y `status:
+  false`) o que no trae río se vuelve a pedir a los 30 días; uno que falla por la red, con otro error
+  HTTP (403, 408, 429, un 404 sin el JSON de la API, de un proxy) o con otra forma, en la próxima
+  corrida. Un 403 o 429 además corta los detalles de esa corrida.
+- **Resumen:** total y estaciones por nivel; solo sirve para avisar si no cuadra con la lista.
+
+**Trampas verificadas (18-12-2026):**
+- El reporte de la hora H trae la **última lectura del día hasta H** de cada estación, no la de H, y
+  no dice de qué hora es: una convencional leída a las 06:00 repite ese valor a las 07, 12 y 19, y
+  antes de su primera lectura del día viene `-999`. La hora sale de `lastDate` de la lista (así los une
+  el observatorio): cada valor se toma del reporte **del mismo día que su `lastDate`**, siempre que ese
+  reporte no sea de una hora anterior a `lastDate`; si no, la lectura va con su nivel de alerta y sin
+  valor (latido `sin_hora`).
+- Medianoche: las automáticas llegan con 1 o 2 h de atraso, así que a las 00:xx (a veces hasta las
+  02:xx) su `lastDate` todavía es de las 22:00 o 23:00 de ayer y el reporte de hoy no las trae.
+  Ninguna corrida posterior pide el reporte de ayer, así que de 00:00 a 02:59 la tarea pide **también
+  el de las 23:00 de ayer** (`reportes_a_pedir`; latido `reporte_anterior`) y fecha con él las de
+  ayer. Con solo el de las 00:00 (34 valores en la muestra real) se perdían unas 40 lecturas cada noche;
+  con los dos, 74. A esa hora el reporte de hoy vacío no es falla si el de ayer trae valores; si falla
+  el de ayer, sus lecturas van sin valor y suman en `sin_hora` con su aviso.
+- La lista y el reporte se calculan y guardan en caché por separado en el servidor (calcular el
+  reporte tarda 6 a 8 s; la caché dura 2 o 3 min) y pueden no ir a la par, **en los dos sentidos**:
+  a las 19:18 la lista ya decía que TICAPAMPA leyó a las 19:00 y el reporte de las 19:00 aún traía su
+  valor de las 18:00 (a las 20:05, lo mismo con CHOSICA); y entre las 20:05 y las 20:07 el reporte
+  cambió el valor de PUENTE DESAGUADERO (8.282 a 8.2831) con la misma `lastDate`. La tarea pide la lista
+  antes que el reporte y deja que el valor no nulo más nuevo reemplace al guardado: acepta las
+  correcciones de SENAMHI y arregla en la próxima corrida el primer caso en las convencionales (en
+  una automática horaria el valor anterior queda en el historial con la hora siguiente). No se puede
+  detectar: hay estaciones que repiten el valor de una hora a otra y las respuestas no traen hora de
+  cálculo ni cabeceras de caché.
+- El reporte vacío de un día sin lecturas igual sirve para el río, la cuenca y el departamento.
+
+**Niveles y nombres:** `alertLevel` -> `nivel_alerta` `normal`, `amarillo` (2), `naranja` (3), `rojo`
+(4), el mismo vocabulario que los avisos de SENAMHI (`senamhi_avisos.NIVEL_COLOR`); vacío o null = sin
+nivel. Un nivel desconocido deja **esa** estación sin nivel (no se lee mal un rojo), con su aviso y la
+falla `nivel` (latido `nivel_desconocido`; la tarea termina con excepción después de guardar todo lo
+demás); en más de la cuarta parte de la lista es que cambió el vocabulario y la lista entera falla. El
+río queda al estilo de `lectura_caudal.rio` de ANA: sin `RÍO`, `LAGO` o `QUEBRADA` delante, mayúscula
+inicial, tildes como vienen y sin guiones (`RÍO CHANCAY-HUARAL` -> `Chancay Huaral`, `LAGO TITICACA` ->
+`Titicaca`), y con el mapa `senamhi` de `backend/data/rios/cauces_alias.json` (el de los avisos):
+Biavo -> Biabo, Cajamarquino -> Cajamarca, con el nombre de la copia del cauce de ANA. El literal va en
+`rio_crudo`. Tres ríos se escriben distinto que en ANA y no están en ese mapa: Maure (ANA: Mauri),
+Callacame (Callaccame) y Quilviri (Quilvire).
+
+**Departamento:** el del reporte; para las 69 que no están en él, el de nuestra tabla `estacion` (el
+inventario de SENAMHI): la fila con el mismo código o, si no hay, la estación más cercana a menos de
+11 km (más lejos no se adivina: un río suele ser el límite entre dos departamentos). Con el
+inventario del 18-12-2026 quedan 66 con departamento derivado y 3 sin él (Yurimaguas DHN, Lagarto IRD
+y Santa Rosa Chapimarca); en las del reporte el método acierta en 74 de 75.
+
+**Tablas** (migración `20261218200000_hidrometria_senamhi`, aditiva; RLS con lectura pública y
+escritura solo del worker, como `lluvia_senamhi`):
+- `hidro_senamhi_estacion`: catálogo, una fila por estación de la lista (`codigo`, `nombre`, `rio`,
+  `rio_crudo`, `cuenca`, `departamento`, `zona`, `sector`, `variable`, `lat`, `lon`, `detalle_en`,
+  `actualizado_en`). Una corrida sin el dato no borra lo que ya se sabía.
+- `hidro_senamhi_lectura`: una fila por (`codigo`, `fecha_hora` = `lastDate`) con `valor`, `unidad`,
+  `umbral_rojo`, `tendencia`, `anomalia_pct`, `nivel_alerta` y `ts_captura`. Un null nunca pisa un
+  valor guardado. Se purgan las de más de 30 días (solo en corridas en que la lista respondió).
+- Vista **`hidro_senamhi_actual`** (`security_invoker`), la que deben leer la web y la app: una fila
+  por estación con alguna lectura **de las últimas 48 h**, con su catálogo. Columnas: `codigo, estacion,
+  rio, cuenca, departamento, lat, lon, fecha_hora, valor, unidad, umbral_rojo, tendencia, anomalia_pct,
+  nivel_alerta, variable`. `nivel_alerta` es el de la **última** lectura; `valor` (y unidad, umbral,
+  tendencia y anomalía) el de la lectura con valor **más nueva de hasta 6 h antes** que la última, y
+  `fecha_hora` la hora de ese valor (o, si `valor` es null, la de la última lectura). Así una corrida
+  con el reporte caído no deja a la web una hora sin el valor anterior. 48 h porque las convencionales
+  se leen una vez al día y a veces la lectura del día no llega (como `caudal_actual`, que mira ayer y
+  hoy); una estación caída hace días sale sola. `valor` null = solo hay nivel de alerta (hoy, las 69
+  que no están en el reporte): hay que mostrar `fecha_hora` junto al valor y la leyenda de SENAMHI
+  (`ATRIBUCION`, también en el latido). La tarea no crea filas en `alerta` ni toca `caudal_actual`.
+
+Claves del latido `hidrometria`:
+
+| Clave | Qué es |
+|---|---|
+| `estaciones` | estaciones válidas de la lista (null: no se pudo leer) |
+| `en_reporte`, `reporte` | filas y hora (`AAAA-MM-DD HH:00`) del reporte de la hora en curso (null: no respondió) |
+| `reporte_anterior` | el de las 23:00 de ayer, si se pidió (00:00 a 02:59) y respondió |
+| `con_valor`, `sin_hora` | lecturas con un valor fechado; lecturas de estaciones del reporte que quedaron sin valor (`lastDate` más nueva que el reporte de su día, o falló el de las 23:00 de ayer) |
+| `sobre_umbral`, `alertas` | estaciones en amarillo, naranja o rojo, y por nivel |
+| `hora` | `lastDate` más reciente de la lista |
+| `con_rio`, `sin_rio`, `sin_departamento`, `detalles` | estaciones con y sin río conocido, sin departamento; códigos cuyo detalle se leyó |
+| `solo_en_reporte` | códigos del reporte que no están en la lista (hoy TAMSHIYACU, sin aviso; uno nuevo sí avisa) |
+| `viejas` | estaciones cuya última lectura es de hace más de 30 días (no se guarda; sin aviso) |
+| `nivel_desconocido` | estaciones con un `alertLevel` desconocido (quedan sin nivel) |
+| `escritas`, `purgadas` | lecturas insertadas o cambiadas; borradas por antigüedad |
+| `atribucion`, `fallas`, `avisos` | leyenda de SENAMHI; `migracion`, `estaciones`, `reporte`, `nivel` o `detalle`; detalle |
+
+Con la falla `migracion` (faltan las tablas) no se consulta a SENAMHI; con `estaciones` no se escribe
+nada; con `reporte` (el de la hora en curso caído, o ningún reporte con valores) se guardan solo los
+niveles; con `nivel` se guarda todo y esa estación queda sin nivel. En esos cuatro casos la tarea
+termina con excepción después del latido; `detalle` solo avisa.
+
+**Cobertura** (en vivo el 18-12-2026 a las 19:43 y a las 21:02, solo lectura): 144 estaciones, 74 con
+valor (61 en m3/s, 10 en m, 3 en m s. n. m.), 2 en amarillo (Puerto Inca, río Pachitea, y Requena, río
+Ucayali); con los 69 detalles, las 144 con río; 141 con departamento. El reporte de las 23:00 del 17
+traía 74 valores (lo que se pide de madrugada). 88 de los 105 ríos con trazo de ANA
+(`backend/data/cauces`) ganan al menos una estación (52 con valor; la web los empareja por nombre sin
+tildes: los 88, Biabo incluido), y el Mashcón (`220213`, río vigilado) tiene valor y umbral rojo (18 m3/s).
+Probado además contra un PostgreSQL 18 local con la migración: la corrida de medianoche, una idéntica
+(0 escritas), una con el reporte caído (la vista sigue con el valor de la hora anterior y el nivel
+nuevo), la corrección de un valor, el corte de 6 h y los permisos de `anon` (solo lectura).
+
+**Despliegue:** 1) aplicar la migración; 2) reconstruir el worker (§8; antes de la migración la tarea
+deja el latido con `migracion` y no consulta nada); 3) la web y la app pueden leer la vista. Control:
+```sql
+select ts, resumen->'estaciones', resumen->'con_valor', resumen->'alertas', resumen->'fallas', resumen->'avisos'
+from latido where servicio = 'hidrometria';
+select nivel_alerta, count(*), count(valor) from hidro_senamhi_actual group by 1;
+```
+Corrida suelta: `docker compose run --rm worker python -m backend.ingesta.hidrometria`.
 
 ### 5.7. IDESEP (SENAMHI) — mapas históricos de eventos El Niño
 

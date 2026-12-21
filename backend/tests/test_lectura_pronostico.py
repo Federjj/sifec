@@ -1,20 +1,21 @@
 """
 Lectura del pronóstico de SENAMHI por localidad (backend/ingesta/lectura_pronostico.py): los
-casos de la referencia verificada, los conteos reales de la emisión del 22-09-2026 y los
-nombres legibles. Sin red: solo librería estándar.
+casos de la referencia verificada, los conteos reales de la emisión del 17-12-2026 (leída de la
+API del observatorio) y los nombres legibles. Sin red: solo librería estándar.
 """
-import gzip
 import unittest
 from collections import Counter
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from backend.connectors import senamhi_pronostico as sp
 from backend.ingesta.lectura_pronostico import clasificar, intensidad, nombre_legible, plano
 
 MUESTRAS = Path(__file__).parent / "muestras"
-# Página completa del país, tal como llegó (22-09-2026 23:26, hora de Perú).
-PAIS = MUESTRAS / "pronostico_pais_20260922_completa.html.gz"
+# Respuesta de la API del 18-12-2026 (19:09, hora de Perú) con 114 de las 277 zonas, sin otros
+# cambios: todas las de Cajamarca (ver test_pronostico.py).
+NACIONAL = MUESTRAS / "senamhi_api_pronostico_nacional_20261218.json"
 
 # (ícono, texto) -> (tipo, posible, por, lluvia_segura, granizo, intensidad, momento, cielo).
 # Los 13 casos de la referencia, con el resultado que imprimió.
@@ -78,33 +79,60 @@ class TestClasificar(unittest.TestCase):
 
 
 class TestConteosReales(unittest.TestCase):
-    """Emisión del martes 22-09-2026: lo que la especificación y la revisión contaron a mano."""
+    """
+    Emisión del jueves 17-12-2026, leída de la API el 18. Cajamarca el 18-12 revisada a mano (los
+    17 textos): llueve en Chota, Contumazá y Granja Porcón; no en Celendín, Chirinos, Jaén y San
+    Ignacio; las otras 10, "con tendencia a lluvia".
+    """
 
     @classmethod
     def setUpClass(cls):
-        pagina = sp.decodificar(gzip.decompress(PAIS.read_bytes()))
-        cls.pron = sp.parse_pagina(pagina, date(2026, 9, 23))
+        with mock.patch.object(sp, "MIN_LOCALIDADES", 1):   # la muestra trae 114 de las 277 zonas
+            cls.pron = sp.parsear(NACIONAL.read_bytes(), date(2026, 12, 18))
 
     def _conteo(self, dia: date, dp: str | None = None) -> dict:
         return dict(Counter(_categoria(clasificar(d.icono, d.texto))
                             for loc in self.pron.localidades if dp is None or loc.dp == dp
                             for d in loc.dias if d.fecha == dia))
 
+    def _dia(self, codigo: str, dia: date) -> sp.Dia:
+        return next(d for loc in self.pron.localidades if loc.codigo == codigo for d in loc.dias if d.fecha == dia)
+
     def test_cajamarca(self):
-        self.assertEqual(self._conteo(date(2026, 9, 23), "06"), {"lluvia": 7, "lluvia_posible": 6, "sin_lluvia": 4})
-        self.assertEqual(self._conteo(date(2026, 9, 24), "06"), {"lluvia": 6, "lluvia_posible": 8, "sin_lluvia": 3})
-        self.assertEqual(self._conteo(date(2026, 9, 25), "06"), {"lluvia": 6, "lluvia_posible": 1, "sin_lluvia": 10})
+        self.assertEqual(self._conteo(date(2026, 12, 18), "06"), {"lluvia": 3, "lluvia_posible": 10, "sin_lluvia": 4})
+        self.assertEqual(self._conteo(date(2026, 12, 19), "06"), {"lluvia": 8, "lluvia_posible": 8, "sin_lluvia": 1})
+        self.assertEqual(self._conteo(date(2026, 12, 20), "06"), {"lluvia": 6, "lluvia_posible": 11})
 
-    def test_pais(self):
-        self.assertEqual(self._conteo(date(2026, 9, 23)),
-                         {"lluvia": 57, "lluvia_posible": 42, "tormenta_posible": 4, "sin_lluvia": 174})
+    def test_muestra(self):
+        # las 114 zonas de la muestra (el país entero, ese día: 68 / 73 / 4 tormenta posible / 132)
+        self.assertEqual(self._conteo(date(2026, 12, 18)),
+                         {"lluvia": 29, "lluvia_posible": 32, "tormenta_posible": 4, "sin_lluvia": 49})
 
-    def test_moyobamba_icono_de_tormenta_con_texto_de_lluvia(self):
-        [moyo] = [loc for loc in self.pron.localidades if loc.codigo == "22-0059"]
-        d = moyo.dias[0]
-        self.assertEqual((d.fecha, d.icono), (date(2026, 9, 23), "011"))
+    def test_icono_de_tormenta_con_texto_de_lluvia(self):
+        d = self._dia("17-0027", date(2026, 12, 18))   # Puerto Maldonado
+        self.assertEqual((d.icono, d.texto), ("010", "Cielo cubierto variando a cielo nublado durante el día con lluvia."))
         r = clasificar(d.icono, d.texto)
         self.assertEqual((r["tipo"], r["posible"], r["por"], r["lluvia_segura"]), ("tormenta", True, "icono", True))
+
+    def test_icono_de_lluvia_con_texto_seco(self):
+        d = self._dia("16-0058", date(2026, 12, 18))   # Caballococha
+        self.assertEqual((d.icono, d.texto), ("006", "Cielo nublado variando a cielo nublado parcial durante el día."))
+        r = clasificar(d.icono, d.texto)
+        self.assertEqual((r["tipo"], r["posible"], r["por"]), ("lluvia", True, "icono"))
+
+    def test_icono_021_no_suma_ni_quita(self):
+        # el 021 (no está en la leyenda vieja) va con "incremento de temperatura diurna": manda el texto
+        abancay = self._dia("03-0031", date(2026, 12, 18))
+        self.assertEqual(abancay.icono, "021")
+        r = clasificar(abancay.icono, abancay.texto)
+        self.assertEqual((r["tipo"], r["posible"], r["por"], r["intensidad"], r["momento"]),
+                         ("lluvia", True, "texto", "ligera", "al atardecer"))
+        self.assertEqual(r, clasificar(None, abancay.texto))
+        pauza = self._dia("05-0235", date(2026, 12, 18))
+        self.assertEqual((pauza.icono, pauza.texto), ("021", "Cielo despejado durante el día con incremento de "
+                                                             "temperatura diurna."))
+        r = clasificar(pauza.icono, pauza.texto)
+        self.assertEqual((r["tipo"], r["cielo"], r["por"]), ("sin_lluvia", "despejado", "texto"))
 
 
 class TestNombreLegible(unittest.TestCase):
@@ -120,6 +148,10 @@ class TestNombreLegible(unittest.TestCase):
             "LA UNION - HUANUCO": "La Union",          # la primera palabra siempre con mayúscula
             "PUERTO MALDONADO - MADRE DE DIOS": "Puerto Maldonado",
             "SAN VICENTE DE CA&Ntilde;ETE - LIMA": "San Vicente de Cañete",
+            # como los arma el conector con la API (zoneName con tildes)
+            "MAZÁN - LORETO": "Mazán",
+            "HIDROELÉCTRICA - CUSCO": "Hidroeléctrica",
+            "STA. RITA DE CASTILLA - LORETO": "Sta. Rita de Castilla",
         }
         for senamhi, legible in casos.items():
             self.assertEqual(nombre_legible(senamhi), legible, senamhi)

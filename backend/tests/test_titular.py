@@ -13,9 +13,12 @@ import types
 import unittest
 import urllib.error
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
+from backend.connectors.senamhi_avisos_hidro import FilaAviso
+from backend.ingesta import push
+from backend.ingesta import rios as tarea_rios
 from backend.ingesta import titular as tarea
 from backend.ingesta.guardar import SQL_LATIDO
 
@@ -67,6 +70,10 @@ AVISOS = [{"id": 1, "tipo": "meteorologico", "numero": 377, "nivel": 3, "titulo"
 ENFEN = {"anio": 2026, "numero": 17, "extraordinario": False, "fecha": date(2026, 10, 9),
          "estado": "Alerta de El Niño Costero", "proximo": date(2026, 10, 23)}
 ENFEN_NO_ACTIVO = {**ENFEN, "estado": "No activo"}
+# lectura_caudal de los últimos 14 días: la lectura con nivel de alerta más nueva por departamento
+ANA = [{"departamento": "CAJAMARCA", "ultima": "2026-10-14 06:00", "captura": TS},
+       {"departamento": "PIURA", "ultima": "2026-10-14 06:00", "captura": TS}]
+LATIDOS = [{"servicio": s, "ts": TS, "resumen": {"fallas": []}} for s in ("ingesta", "avisos", "rios", "lluvia_nacional")]
 RIOS = [{"id": "mashcon", "nombre": "Río Mashcón", "departamento": "Cajamarca", "estacion_ana": "Mashcón",
          "rio_ana": "Mashcon",
          "avisos_lluvia": [{"id": 1, "numero": 377, "nivel": 3, "en_curso": True}],
@@ -75,10 +82,14 @@ RIOS = [{"id": "mashcon", "nombre": "Río Mashcón", "departamento": "Cajamarca"
 
 
 def _crudo(alertas=(AVISO, CAUDAL_ALERTA, LLUVIA), caudales=CAUDALES, lluvia=LLUVIA_ESTACIONES, avisos=AVISOS,
-           rios=RIOS, enfen=ENFEN, previos=None):
+           rios=RIOS, enfen=ENFEN, previos=None, ana=ANA, latidos=LATIDOS, hidro=None, proximas=()):
     return {"alertas": [dict(a) for a in alertas], "caudales": [dict(c) for c in caudales],
             "lluvia": [dict(e) for e in lluvia], "avisos": [dict(a) for a in avisos], "rios": [dict(r) for r in rios],
-            "enfen": dict(enfen) if enfen else None, "previos": dict(previos or {})}
+            "enfen": dict(enfen) if enfen else None, "previos": dict(previos or {}),
+            "ana": [dict(f) for f in ana] if ana is not None else None,
+            "latidos": [dict(l) for l in latidos] if latidos is not None else None,
+            "hidro": [dict(h) for h in hidro] if hidro is not None else None,
+            "proximas": [dict(p) for p in proximas], "leido_en": AHORA}
 
 
 def _insumos(depto="Cajamarca", **kw):
@@ -171,7 +182,7 @@ class _Cursor:
 
     def fetchone(self):
         assert self.ultima == tarea.SQL_HAY_TABLA, self.ultima
-        return (self.conn.migrada,)
+        return (self.conn.migrada, self.conn.hay_hidro, AHORA)
 
     def fetchall(self):
         filas = self.conn.tablas[self.ultima]
@@ -184,11 +195,14 @@ class _Conexion:
     def __init__(self, crudo=None, migrada=True):
         self.migrada, self.registro = migrada, []
         crudo = crudo or _crudo()
+        self.hay_hidro = crudo.get("hidro") is not None
         self.tablas = {
             tarea.SQL_ALERTAS: crudo["alertas"], tarea.SQL_CAUDAL: crudo["caudales"], tarea.SQL_LLUVIA: crudo["lluvia"],
             tarea.SQL_AVISOS: crudo["avisos"], tarea.SQL_RIOS_VIGILADOS: crudo["rios"],
             tarea.SQL_ENFEN: [crudo["enfen"]] if crudo.get("enfen") else [],
             tarea.SQL_PREVIOS: list(crudo.get("previos", {}).values()),
+            tarea.SQL_PROXIMAS: crudo["proximas"], tarea.SQL_LATIDOS: crudo["latidos"] or [],
+            tarea.SQL_ANA: crudo["ana"] or [], tarea.SQL_HIDRO: crudo["hidro"] or [],
         }
 
     def cursor(self):
@@ -213,7 +227,7 @@ class TestInsumos(unittest.TestCase):
         self.assertEqual(i["rios"], {"estaciones": 2, "con_nivel_de_alerta": 2, "pasan_su_nivel": 1,
                                      "cerca_de_su_nivel": 0, "muy_bajos": 0})
         self.assertEqual(i["lluvia"], {"estaciones": 2, "con_lluvia": 1, "max_mm_hora": 12.4,
-                                       "estacion_max": "CHOTA GORE", "sobre_referencia": 1})
+                                       "estacion_max": "CHOTA GORE", "sobre_referencia": 1, "pasan_referencia": 1})
         # el río vigilado: aviso naranja sobre su cuenca = atentos (su estación está tranquila)
         rio = i["rio_vigilado"]
         self.assertEqual((rio["nombre"], rio["nivel"], rio["medicion_ana"]), ("Río Mashcón", "atentos", True))
@@ -295,11 +309,11 @@ class TestReglas(unittest.TestCase):
     def test_cajamarca(self):
         i = _insumos()
         titular, detalle = tarea.titular_reglas(i)
-        self.assertTrue(titular.startswith("Cajamarca: aviso naranja de SENAMHI por lluvias, vigente o por empezar, "
-                                           "1 río en alerta según ANA y lluvia por encima de la referencia de SENAMHI "
-                                           "en 1 estación."), titular)
+        # sin "vigente o por empezar": alerta_actual ya no muestra los días que todavía no empiezan
+        self.assertTrue(titular.startswith("Cajamarca: aviso naranja de SENAMHI por lluvias, 1 río en alerta según ANA y "
+                                           "lluvia por encima de la referencia de SENAMHI en 1 estación."), titular)
         self.assertLessEqual(len(titular), tarea.MAX_CARACTERES)
-        self.assertIn("Río Mashcón: hay aviso naranja de SENAMHI por lluvias sobre su cuenca.", detalle)
+        self.assertIn("Río Mashcón: tiene aviso naranja de SENAMHI por lluvias sobre su cuenca.", detalle)
         self.assertIn("En la última hora llovió en 1 de sus 2 estaciones de SENAMHI (lo más: 12,4 mm en CHOTA GORE).", detalle)
         self.assertIn("El Niño costero: alerta según el ENFEN (comunicado).", detalle)
         self.assertIn("Fuentes (hora de Perú): avisos de SENAMHI leídos el 14 oct 06:30; caudales de ANA del 14 oct 06:00; "
@@ -530,16 +544,32 @@ class TestRedactar(unittest.TestCase):
         self.assertEqual(self.estado["fallas_seguidas"], 1)
         self.assertIn("HTTP 500", self.estado["avisos"][0])
 
-    def test_api_caida_sin_cambio_conserva_el_anterior(self):
+    def test_api_caida_sin_cambio_conserva_el_anterior_y_refresca_la_fila(self):
+        # el titular guardado se queda (SQL_SIN_CAMBIO no toca titular ni origen), pero revisado_en, detalle e
+        # insumos se refrescan: si no, con la API caída la fila envejece y el avisador deja de leerla
         previo = {"departamento": "Cajamarca", "origen": "reglas", "huella": self.h, "llm_descartado": None}
         r = self.redactar(previo=previo, api=_Api(falla=OSError("sin red")))
-        self.assertIsNone(r)
+        self.assertEqual(set(r), {"departamento", "titular_corto", "detalle", "insumos", "huella", "sin_cambio", "conservado"})
+        self.assertEqual((r["huella"], r["sin_cambio"], r["conservado"]), (self.h, True, True))
+        self.assertEqual(len(self.api.pedidos), 1)
         self.assertEqual(self.estado["fallas_seguidas"], 1)
+
+    def test_el_descarte_se_conserva_con_los_mismos_insumos(self):
+        # sin esto, SQL_SIN_CAMBIO borraba llm_descartado y la corrida siguiente volvía a pedir el mismo texto
+        previo = {"departamento": "Cajamarca", "origen": "reglas", "huella": self.h, "llm_descartado": "trae una URL"}
+        r = self.redactar(previo=previo)
+        self.assertEqual(self.api.pedidos, [])
+        self.assertTrue(r["sin_cambio"])
+        self.assertNotIn("conservado", r)
+        insumos = json.loads(r["insumos"])
+        self.assertEqual((insumos["llm_descartado"], insumos["huella"]), ("trae una URL", self.h))
 
     def test_sin_cambio_con_titular_del_modelo_no_llama(self):
         previo = {"departamento": "Cajamarca", "origen": "llm", "huella": self.h, "llm_descartado": None}
         r = self.redactar(previo=previo)
-        self.assertEqual(set(r), {"departamento", "titular_corto", "detalle", "insumos", "sin_cambio"})
+        # la huella va para SQL_SIN_CAMBIO: solo refresca la fila si sigue siendo la de esos insumos
+        self.assertEqual(set(r), {"departamento", "titular_corto", "detalle", "insumos", "huella", "sin_cambio"})
+        self.assertEqual(r["huella"], self.h)
         self.assertLessEqual(len(r["titular_corto"]), tarea.MAX_CORTO)
         self.assertEqual(self.api.pedidos, [])
 
@@ -667,6 +697,933 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(len(resumen["descartados"]), 25)
         self.assertEqual(resumen["descartados"][0]["departamento"], "Amazonas")
         self.assertEqual(resumen["fallas"], [])   # descartar no es una falla de la API
+
+    def test_con_la_api_caida_todas_las_filas_se_refrescan(self):
+        # corrida 1 con la API caída: los 25 por reglas. Corrida 2, misma lectura y API caída: los 3 primeros de ZONAS
+        # reintentan (origen 'reglas') y fallan, el resto ya no insiste; los 25 refrescan revisado_en
+        caida = urllib.error.URLError("sin red")
+        conn, r1 = self.correr(clave="sk", api=_Api(falla=caida))
+        [filas] = conn.params(tarea.SQL_TITULAR)
+        self.assertEqual((len(filas), r1["reglas"], r1["fallas"]), (25, 25, ["llm"]))
+        previos = {f["departamento"]: {"departamento": f["departamento"], "titular": f["titular"], "origen": f["origen"],
+                                       "huella": json.loads(f["insumos"])["huella"], "llm_descartado": None} for f in filas}
+        conn2 = _Conexion(_crudo(previos=previos))
+        _, r2 = self.correr(conn2, clave="sk", api=_Api(falla=caida))
+        self.assertEqual(conn2.params(tarea.SQL_TITULAR), [])
+        [refrescadas] = conn2.params(tarea.SQL_SIN_CAMBIO)
+        self.assertEqual(sorted(f["departamento"] for f in refrescadas), sorted(tarea.ZONAS))
+        self.assertTrue(all(f["leido_en"] == AHORA for f in refrescadas))
+        self.assertEqual((r2["sin_cambio"], r2["conservados"], r2["fallas"]), (22, 3, ["llm"]))
+        self.assertEqual([f["departamento"] for f in refrescadas if f.get("conservado")], list(tarea.ZONAS[:3]))
+
+
+
+# ---------------------------------------------------------------------------------------
+# Contrato de niveles por departamento: llega o no a la ciudad de referencia
+# ---------------------------------------------------------------------------------------
+def _area(nivel, cobertura=None, en_capital=None, zona="Arequipa", referencia="SENAMHI aviso 528"):
+    return {"tipo": "aviso", "referencia": referencia, "zona": zona, "nivel": nivel,
+            "detalle": "Lluvias de fuerte intensidad en la sierra sur, del 14 al 15 oct", "valor": None, "umbral": None,
+            "ventana_h": None, "ts": TS, "lat": None, "lon": None, "hasta": None, "cobertura": cobertura,
+            "en_capital": en_capital}
+
+
+# Atalaya (Ucayali): a unos 275 km de Pucallpa, la ciudad de referencia
+ATALAYA = {"tipo": "caudal", "referencia": "Atalaya (Ucayali)", "zona": "Ucayali", "nivel": "alerta",
+           "detalle": "Nivel 8.2 m, subiendo (nivel de alerta de ANA: 8 m)", "valor": 8.2, "umbral": 8.0, "ventana_h": None,
+           "ts": TS, "lat": -10.7300, "lon": -73.7550, "hasta": None, "cobertura": None, "en_capital": False}
+
+
+class TestContratoNiveles(unittest.TestCase):
+    def assertValida(self, i):
+        titular, _ = tarea.titular_reglas(i)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(tarea.validar(titular, i), titular)
+        self.assertEqual(tarea.validar(corto, i), corto)
+        self.assertLessEqual(len(corto), tarea.MAX_CORTO, corto)
+        return titular, corto
+
+    def test_aviso_rojo_que_no_llega_a_la_ciudad_cuenta_como_aviso(self):
+        i = _insumos("Arequipa", alertas=[_area("emergencia", cobertura=0.1, en_capital=False)])
+        self.assertEqual((i["nivel"], i["etiqueta"]), ("aviso", "Aviso rojo en parte"))
+        [a] = i["avisos_senamhi"]
+        self.assertEqual((a["nivel"], a["nivel_efectivo"], a["color"], a["parcial"]), ("emergencia", "aviso", "rojo", True))
+        titular, corto = self.assertValida(i)
+        self.assertTrue(titular.startswith("Arequipa: aviso rojo de SENAMHI por lluvias en parte de Arequipa."), titular)
+        self.assertEqual(corto, "Arequipa: aviso rojo de SENAMHI por lluvias en parte de Arequipa.")
+        self.assertIn("llega solo a una parte de Arequipa (en el departamento cuenta como aviso)", tarea.hechos(i))
+
+    def test_aviso_que_cubre_un_cuarto_o_llega_a_la_ciudad_cuenta_entero(self):
+        for kw in ({"cobertura": 0.25, "en_capital": False}, {"cobertura": 0.05, "en_capital": True},
+                   {"cobertura": None, "en_capital": True}):
+            i = _insumos("Arequipa", alertas=[_area("emergencia", **kw)])
+            self.assertEqual((i["nivel"], i["etiqueta"]), ("emergencia", "Aviso rojo"), kw)
+            self.assertTrue(tarea.titular_reglas(i)[0].startswith("Arequipa: aviso rojo de SENAMHI por lluvias."), kw)
+
+    def test_sin_en_capital_ni_cobertura_es_como_antes(self):
+        i = _insumos("Arequipa", alertas=[_area("emergencia")])
+        self.assertEqual((i["nivel"], i["avisos_senamhi"][0]["parcial"]), ("emergencia", False))
+
+    def test_filas_por_nivel_del_mismo_aviso(self):
+        # el mapa del día: amarillo en todo el departamento, rojo solo en una provincia lejos de la ciudad
+        alertas = [_area("aviso", cobertura=0.9, en_capital=True), _area("emergencia", cobertura=0.08, en_capital=False)]
+        i = _insumos("Arequipa", alertas=alertas)
+        self.assertEqual(i["nivel"], "aviso")
+        self.assertEqual((len(i["avisos_senamhi"]), i["alertas_oficiales"]), (1, 1))
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith("Arequipa: aviso rojo de SENAMHI por lluvias en parte de Arequipa."))
+        # naranja en todo el departamento y rojo solo en una parte: cuenta naranja y se dice el rojo
+        alertas = [_area("alerta", cobertura=0.6, en_capital=True), _area("emergencia", cobertura=0.08, en_capital=False)]
+        i = _insumos("Arequipa", alertas=alertas)
+        self.assertEqual((i["nivel"], i["etiqueta"]), ("alerta", "Aviso naranja"))
+        titular, corto = self.assertValida(i)
+        self.assertTrue(titular.startswith("Arequipa: aviso naranja de SENAMHI por lluvias (rojo en parte de Arequipa)."), titular)
+
+    def test_varios_avisos_con_el_mas_alto_en_parte(self):
+        alertas = [_area("aviso", cobertura=0.9, en_capital=True, referencia="SENAMHI aviso 527"),
+                   _area("emergencia", cobertura=0.1, en_capital=False)]
+        i = _insumos("Arequipa", alertas=alertas)
+        self.assertEqual(i["nivel"], "aviso")
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith(
+            "Arequipa: 2 avisos de SENAMHI por lluvias (el más alto, rojo, en parte de Arequipa)."))
+
+    def test_rio_en_alerta_lejos_de_la_ciudad(self):
+        i = _insumos("Ucayali", alertas=[ATALAYA])
+        km = round(tarea._km_a_la_ciudad("Ucayali", ATALAYA["lat"], ATALAYA["lon"]))
+        self.assertGreater(km, 100)
+        self.assertEqual((i["nivel"], i["alertas_oficiales"]), ("aviso", 1))
+        [r] = i["rios_crecida"]
+        self.assertEqual((r["parcial"], r["estacion"], r["rio"], r["km"], r["ciudad"]), (True, "Atalaya", "Ucayali", km, "Pucallpa"))
+        titular, corto = self.assertValida(i)
+        self.assertTrue(titular.startswith(f"Ucayali: río Ucayali en alerta según ANA en Atalaya, a {km} km de Pucallpa."), titular)
+        self.assertEqual(corto, f"Ucayali: río Ucayali en alerta según ANA, a {km} km de Pucallpa.")
+        # ANA lo publica en emergencia: se puede decir (es el dato de la fuente) aunque el semáforo diga aviso
+        i = _insumos("Ucayali", alertas=[{**ATALAYA, "nivel": "emergencia"}])
+        self.assertEqual(i["nivel"], "aviso")
+        self.assertValida(i)
+        # dos lejos: se cuentan sin nombrarlos
+        i = _insumos("Ucayali", alertas=[ATALAYA, {**ATALAYA, "referencia": "Puerto Breu (Yurúa)"}])
+        self.assertIn("2 ríos en alerta según ANA en otras partes de Ucayali", tarea.titular_reglas(i)[0])
+
+    def test_rio_que_llega_a_la_ciudad_cuenta_entero(self):
+        i = _insumos("Ucayali", alertas=[{**ATALAYA, "en_capital": True}])
+        self.assertEqual(i["nivel"], "alerta")
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith("Ucayali: 1 río en alerta según ANA."))
+
+    def test_rio_muy_bajo_sigue_en_aviso(self):
+        self.assertEqual(_insumos("Loreto", alertas=[{**NIVEL_BAJO, "en_capital": True}])["nivel"], "aviso")
+
+
+# ---------------------------------------------------------------------------------------
+# Avisos hidrológicos de SENAMHI (alerta tipo 'aviso_hidro')
+# ---------------------------------------------------------------------------------------
+HIDRO = {"tipo": "aviso_hidro", "referencia": "SENAMHI hidro N.º 1935", "zona": "Huánuco", "nivel": "alerta",
+         "detalle": "INCREMENTO DEL NIVEL DEL RÍO PACHITEA - ESTACIÓN PUERTO INCA, hasta el 16 oct", "valor": None,
+         "umbral": None, "ventana_h": None, "ts": TS, "lat": -9.3790, "lon": -74.9670,
+         "hasta": datetime(2026, 10, 16, 5, 0, tzinfo=timezone.utc), "cobertura": None, "en_capital": True}
+
+
+class TestAvisoHidrologico(unittest.TestCase):
+    def test_es_un_aviso_oficial_de_senamhi_sobre_un_rio(self):
+        i = _insumos("Huánuco", alertas=[HIDRO])
+        self.assertEqual((i["nivel"], i["etiqueta"], i["alertas_oficiales"]), ("alerta", "Alerta", 1))
+        [h] = i["avisos_hidro"]
+        self.assertEqual((h["rio"], h["color"], h["parcial"]), ("Pachitea", "naranja", False))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Huánuco: aviso hidrológico naranja de SENAMHI por el río Pachitea."), titular)
+        self.assertNotIn("ANA", titular.split(".")[0])          # no es un caudal de ANA
+        self.assertEqual(tarea.titular_corto(i), "Huánuco: aviso hidrológico naranja de SENAMHI por el río Pachitea.")
+        self.assertIn("Aviso hidrológico de SENAMHI (SENAMHI hidro N.º 1935), color naranja por el río Pachitea",
+                      tarea.hechos(i))
+        self.assertEqual(tarea.validar(titular, i), titular)
+
+    def test_lejos_de_la_ciudad_cuenta_como_aviso(self):
+        i = _insumos("Huánuco", alertas=[{**HIDRO, "en_capital": False}])
+        km = round(tarea._km_a_la_ciudad("Huánuco", HIDRO["lat"], HIDRO["lon"]))
+        self.assertEqual((i["nivel"], i["etiqueta"]), ("aviso", "Aviso"))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith(f"Huánuco: aviso hidrológico naranja de SENAMHI por el río Pachitea, a {km} km "
+                                           "de Huánuco."), titular)
+        self.assertEqual(tarea.validar(titular, i), titular)
+
+    def test_sin_rio_reconocible(self):
+        i = _insumos("Huánuco", alertas=[{**HIDRO, "detalle": "Aviso hidrológico vigente"}])
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith("Huánuco: aviso hidrológico naranja de SENAMHI."))
+        self.assertEqual(tarea._nombre_rio({"detalle": "Crecida del río Marañón en la estación Borja"}), "Marañón")
+        self.assertEqual(tarea._nombre_rio({"detalle": "INCREMENTO DEL NIVEL DEL RIO MADRE DE DIOS - ESTACIÓN X"}),
+                         "Madre de Dios")
+
+    def test_el_mismo_aviso_no_se_cuenta_dos_veces_con_el_rio_vigilado(self):
+        # el aviso 1935 sobre el Mashcón ya es una alerta (lejos de la ciudad: cuenta como aviso); el río vigilado
+        # lo trae también en rio_senal: no vuelve a subir el nivel a emergencia ni se repite en el texto
+        mashcon = {**HIDRO, "zona": "Cajamarca", "nivel": "emergencia", "en_capital": False,
+                   "detalle": "Incremento del nivel del río Mashcón - estación Mashcón", "lat": -7.10, "lon": -78.40}
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 1935, "nivel": 4, "sentido": "crecida", "fin": None}]}]
+        i = _insumos(alertas=[mashcon], rios=rios)
+        self.assertEqual(i["nivel"], "aviso")
+        self.assertEqual(i["rio_vigilado"]["nivel"], "sin_senales")
+        self.assertNotIn("N.º 1935", tarea.titular_reglas(i)[1])
+        # por número aunque el río no se reconozca en el texto del aviso
+        sin_rio = {**mashcon, "detalle": "Aviso hidrológico vigente"}
+        self.assertEqual(_insumos(alertas=[sin_rio], rios=rios)["rio_vigilado"]["nivel"], "sin_senales")
+
+    def test_el_rio_vigilado_sube_el_nivel_del_departamento(self):
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 1940, "nivel": 3, "sentido": "crecida", "fin": None}]}]
+        i = _insumos(alertas=[], rios=rios)
+        self.assertEqual((i["nivel"], i["rio_vigilado"]["nivel"]), ("alerta", "alerta"))
+        titular, detalle = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Cajamarca: Río Mashcón tiene aviso hidrológico naranja de SENAMHI (N.º 1940)."),
+                        titular)
+        self.assertEqual(detalle.count("N.º 1940"), 1)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Cajamarca: Río Mashcón tiene aviso hidrológico naranja de SENAMHI.")
+        self.assertEqual(tarea.validar(titular, i), titular)
+        self.assertEqual(tarea.validar(corto, i), corto)
+
+    def test_sin_sentido_conocido_es_atentos_y_el_descenso_no_cuenta(self):
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 70615, "nivel": 3, "sentido": "indeterminado"}]}]
+        i = _insumos(alertas=[], rios=rios)
+        self.assertEqual((i["rio_vigilado"]["nivel"], i["nivel"]), ("atentos", "aviso"))
+        self.assertIn("que no dice si el río crece o baja", i["rio_vigilado"]["senales"][0])
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 70483, "nivel": 4, "sentido": "descenso"}]}]
+        self.assertEqual(_insumos(alertas=[], rios=rios)["rio_vigilado"]["nivel"], "sin_senales")
+
+    def test_un_aviso_que_todavia_no_empieza_no_cuenta_en_el_rio_vigilado(self):
+        # rio_senal trae el aviso desde que se emite; su alerta (desde = inicio) no se ve en alerta_actual hasta
+        # que empieza, y el nivel es el de ahora: no sube a emergencia por un aviso de mañana
+        futuro = {"numero": 1990, "nivel": 4, "sentido": "crecida", "inicio": (AHORA + timedelta(days=1)).isoformat(),
+                  "fin": None}
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [futuro]}]
+        i = _insumos(alertas=[], rios=rios, caudales=CAUDALES_BAJOS, lluvia=LLUVIA_SECA)
+        self.assertEqual((i["rio_vigilado"]["nivel"], i["nivel"]), ("sin_senales", "normal"))
+        self.assertNotIn("N.º 1990", tarea.titular_reglas(i)[1])
+        # ya empezado, sí
+        empezado = {**futuro, "inicio": (AHORA - timedelta(hours=1)).isoformat()}
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [empezado]}]
+        self.assertEqual(_insumos(alertas=[], rios=rios)["nivel"], "emergencia")
+
+    def test_indeterminado_con_su_color_oficial(self):
+        # rios.py escribe con nivel 'aviso' un aviso rojo que no dice si el río crece o baja: el color es el oficial
+        f = FilaAviso(ca=70615, ce="230715", ce_api="230715", numero=1935, titulo="AVISO HIDROLÓGICO", vigente=True,
+                      inicio_dia=HOY, fin_dia=HOY + timedelta(days=2), duracion_h=None, nivel=4, sentido="indeterminado",
+                      rio="UCAYALI", estacion="REQUENA")
+        alerta = {**HIDRO, "zona": "Loreto", "nivel": "aviso", "detalle": tarea_rios.detalle_alerta(f, {}, 4, "indeterminado"),
+                  "en_capital": False, "lat": -5.06, "lon": -73.85}
+        i = _insumos("Loreto", alertas=[alerta], rios=[])
+        self.assertEqual((i["nivel"], i["etiqueta"]), ("aviso", "Aviso"))
+        [h] = i["avisos_hidro"]
+        self.assertEqual((h["color"], h["rio"], h.get("sin_sentido"), h["parcial"]), ("rojo", "Ucayali", True, False))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Loreto: aviso hidrológico rojo de SENAMHI por el río Ucayali, que no dice si el "
+                                           "río crece o baja."), titular)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Loreto: aviso hidrológico rojo de SENAMHI por el río Ucayali (no dice si crece o baja).")
+        self.assertIn("color rojo por el río Ucayali, no dice si el río crece o baja: en el departamento cuenta como aviso",
+                      tarea.hechos(i))
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+        # el de crecida, con el detalle de rios.py: su color y su río
+        crecida = {**alerta, "nivel": "alerta", "en_capital": True, "detalle": tarea_rios.detalle_alerta(f, {}, 3, "crecida")}
+        [h] = _insumos("Loreto", alertas=[crecida], rios=[])["avisos_hidro"]
+        self.assertEqual((h["color"], h["rio"], h.get("sin_sentido")), ("naranja", "Ucayali", None))
+        # dos avisos y el más alto sin sentido conocido
+        otro = {**crecida, "referencia": "SENAMHI hidro N.º 1936", "nivel": "aviso", "en_capital": True,
+                "detalle": tarea_rios.detalle_alerta(f, {}, 2, "crecida")}
+        i = _insumos("Loreto", alertas=[alerta, otro], rios=[])
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith(
+            "Loreto: 2 avisos hidrológicos de SENAMHI (el más alto, rojo, sin decir si el río crece o baja)."))
+
+    def test_sin_rio_en_el_detalle_de_rios_py(self):
+        f = FilaAviso(ca=67552, ce="220213", ce_api="220213", numero=12, titulo="AVISO", vigente=True, inicio_dia=HOY,
+                      fin_dia=HOY, duracion_h=None, nivel=3, sentido="crecida", estacion="MASHCON")
+        self.assertIsNone(tarea._nombre_rio({"detalle": tarea_rios.detalle_alerta(f, {}, 3, "crecida"),
+                                             "referencia": "SENAMHI hidro N.º 12"}))
+        self.assertIsNone(tarea._nombre_rio({"detalle": tarea_rios.detalle_alerta(f, {}, 3, "indeterminado")}))
+
+    def test_numero_con_el_anio(self):
+        # rios.py agrega el año cuando dos avisos en curso comparten número
+        self.assertEqual(tarea._numero("SENAMHI hidro N.º 12 de 2026"), 12)
+        self.assertEqual(tarea._numero("SENAMHI hidro N° 7"), 7)
+        self.assertEqual((tarea._numero(1935), tarea._numero("1935"), tarea._numero(None)), (1935, 1935, None))
+        # el mismo aviso no se cuenta dos veces: como alerta (lejos de la ciudad: aviso) y por el río vigilado
+        sin_rio = {**HIDRO, "zona": "Cajamarca", "referencia": "SENAMHI hidro N.º 12 de 2026", "nivel": "emergencia",
+                   "en_capital": False, "detalle": "SENAMHI emitió un aviso hidrológico rojo por crecida de un río.",
+                   "lat": -7.10, "lon": -78.40}
+        rios_ = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 12, "nivel": 4, "sentido": "crecida", "fin": None}]}]
+        i = _insumos(alertas=[sin_rio], rios=rios_)
+        self.assertEqual((i["nivel"], i["rio_vigilado"]["nivel"]), ("aviso", "sin_senales"))
+
+    def test_si_el_nivel_sale_del_rio_vigilado_el_corto_lo_dice(self):
+        # el push manda el corto de cuerpo: "EMERGENCIA en Cajamarca" tiene que decir de dónde sale
+        rios_ = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 1990, "nivel": 4, "sentido": "crecida", "fin": None}]}]
+        i = _insumos(alertas=[AVISO_AMARILLO], rios=rios_)
+        self.assertEqual((i["nivel"], i["etiqueta"]), ("emergencia", "Emergencia"))
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Cajamarca: Río Mashcón tiene aviso hidrológico rojo de SENAMHI y aviso amarillo de SENAMHI "
+                                "por lluvias.")
+        titular, detalle = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Cajamarca: aviso amarillo de SENAMHI por lluvias. Río Mashcón: tiene aviso "
+                                           "hidrológico rojo de SENAMHI (N.º 1990)."), titular)
+        self.assertEqual(detalle.count("N.º 1990"), 1)
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+        mensaje = push.armar_mensaje("Cajamarca", i["nivel"], corto, AHORA, "alerta")
+        self.assertEqual(mensaje["notification"]["title"], "SIFEC: EMERGENCIA en Cajamarca")
+        self.assertIn("Río Mashcón", mensaje["notification"]["body"])
+        # con una fuente caída la frase del río se queda en el titular (no es de las que se quitan)
+        con_falta = _insumos(alertas=[AVISO_AMARILLO], rios=rios_, caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA,
+                             latidos=_latidos(ingesta=LATIDO_ANA_CAIDA))
+        self.assertIn("Río Mashcón: tiene aviso hidrológico rojo de SENAMHI (N.º 1990).", tarea.titular_reglas(con_falta)[0])
+        self.assertTrue(tarea.titular_corto(con_falta).startswith("Cajamarca: Río Mashcón tiene aviso hidrológico rojo"))
+        # si el río no cuenta más que las alertas, el corto no lo nombra (como antes)
+        self.assertNotIn("Mashcón", tarea.titular_corto(_insumos()))
+
+
+# ---------------------------------------------------------------------------------------
+# Fuentes que no respondieron: nunca son calma
+# ---------------------------------------------------------------------------------------
+def _latidos(**cambios):
+    """LATIDOS con los cambios por servicio: _latidos(avisos={'ts': ..., 'resumen': {...}})."""
+    return [{**l, **cambios.get(l["servicio"], {})} for l in LATIDOS]
+
+
+def _hidro(estacion, rio, depto, nivel, hace_min=60):
+    """Una fila de hidro_senamhi_actual (SQL_HIDRO): la estación de SENAMHI con su lectura de hace `hace_min`."""
+    return {"estacion": estacion, "rio": rio, "departamento": depto, "fecha_hora": AHORA - timedelta(minutes=hace_min),
+            "nivel_alerta": nivel}
+
+
+CAPTURA_VIEJA = datetime(2026, 10, 14, 8, 40, tzinfo=timezone.utc)          # 03:40 en Lima
+ANA_CAIDA = [{"departamento": "CAJAMARCA", "ultima": "2026-10-14 03:00", "captura": CAPTURA_VIEJA},
+             {"departamento": "PIURA", "ultima": "2026-10-14 03:00", "captura": CAPTURA_VIEJA}]
+CAUDALES_VIEJOS = [{**c, "hora": "03:00"} for c in CAUDALES]
+LATIDO_ANA_CAIDA = {"resumen": {"fallas": ["ana:2026-10-14"], "caudal": None}}
+# la ingesta que no consultó a ANA porque el relevo de ANA estaba fresco (guardar.guardar con Pasada.ana_relevo)
+LATIDO_INGESTA_SIN_ANA = {"fallas": [], "caudal": None, "alertas": None,
+                          "ana": {"relevo": "sifec-worker@pc-lima", "ts": "2026-10-14T11:00:00+00:00"}}
+
+
+def _latido_relevo(hace_min=30, **cambios):
+    """Fila del latido 'ana' (relevo_ana.actualizar) escrita hace `hace_min` minutos."""
+    resumen = {"caudal": 140, "alertas": 1, "fechas": {"2026-10-13": "completo", "2026-10-14": "completo"},
+               "fallas": [], "avisos": [], **cambios}
+    return {"servicio": "ana", "ts": AHORA - timedelta(minutes=hace_min), "resumen": resumen}
+
+
+class TestFuentes(unittest.TestCase):
+    def test_ana_caida_no_es_normal(self):
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=_latidos(ingesta=LATIDO_ANA_CAIDA))
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertEqual([(f["fuente"], f["afecta_nivel"]) for f in i["faltan"]], [("ana", True)])
+        self.assertEqual(i["rios"]["con_nivel_de_alerta"], 0)       # la lectura de las 03:00 ya no vale
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Piura: sin avisos de SENAMHI; su estación de lluvia con dato reciente no pasa la "
+                                           "referencia de SENAMHI. No sabemos cómo están los ríos: ANA no responde desde las "
+                                           "03:40."), titular)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:40; sin avisos de SENAMHI vigentes.")
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+            self.assertNotIn("normal", texto.lower())
+
+    def test_sin_falla_en_el_latido_dice_que_no_llegan_datos(self):
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA)
+        self.assertIn("No sabemos cómo están los ríos: no llegan datos nuevos de ANA desde las 03:40.", tarea.titular_reglas(i)[0])
+
+    def test_con_alertas_el_nivel_se_queda_y_se_agrega_la_nota(self):
+        i = _insumos(caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=_latidos(ingesta=LATIDO_ANA_CAIDA))
+        self.assertEqual(i["nivel"], "alerta")
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Cajamarca: aviso naranja de SENAMHI por lluvias, 1 río en alerta según ANA y lluvia "
+                                           "por encima de la referencia de SENAMHI en 1 estación. No sabemos cómo están los "
+                                           "ríos: ANA no responde desde las 03:40."), titular)
+        self.assertIn("ríos sin datos de ANA desde las 03:40", tarea.titular_corto(i))
+        # con una fuente caída el modelo tampoco puede decir que algo está normal
+        with self.assertRaises(tarea.RespuestaInvalida):
+            tarea.validar("Cajamarca: aviso naranja de SENAMHI; los ríos están normales según ANA.", i)
+
+    def test_la_cobertura_sale_de_las_lecturas_guardadas_no_de_caudal_actual(self):
+        # ANA dejó de responder hace horas: caudal_actual ya no trae nada de Cajamarca, pero sus ríos siguen ahí
+        i = _insumos(alertas=[], caudales=[], lluvia=[], rios=[], ana=ANA_CAIDA)
+        self.assertEqual((i["nivel"], i["sin_cobertura"]), ("sin_dato", False))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertNotIn("SIFEC no tiene aquí ríos", titular)
+        self.assertTrue(titular.startswith("Cajamarca: sin avisos de SENAMHI vigentes. No sabemos cómo están los ríos"), titular)
+
+    def test_estacion_que_reporta_una_vez_al_dia_sigue_valiendo(self):
+        # Pucallpa reporta a las 07:00: con ANA respondiendo, la lectura de ayer todavía es la del río
+        pucallpa = {**_caudal("Pucallpa", "Ucayali", "UCAYALI", 140.5, 143.0, 145.0, unidad="m.s.n.m", hora="07:00"),
+                    "fecha": date(2026, 10, 13)}
+        ana = [*ANA, {"departamento": "UCAYALI", "ultima": "2026-10-13 07:00", "captura": TS}]
+        i = _insumos("Ucayali", alertas=[], caudales=[pucallpa], ana=ana)
+        self.assertEqual((i["nivel"], i["faltan"], i["rios"]["con_nivel_de_alerta"]), ("normal", [], 1))
+
+    def test_departamento_sin_lecturas_de_ana_desde_hace_dias(self):
+        ana = [*ANA, {"departamento": "UCAYALI", "ultima": "2026-10-12 07:00", "captura": TS}]
+        i = _insumos("Ucayali", alertas=[], caudales=[], ana=ana)
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertIn("No sabemos cómo están los ríos: ANA no publica datos de sus estaciones en Ucayali desde las 07:00 "
+                      "del 12 oct.", tarea.titular_reglas(i)[0])
+
+    def test_una_lectura_reciente_de_senamhi_en_normal_basta(self):
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, hidro=[_hidro("SAUZAL", "Piura", "Piura", "normal")])
+        self.assertEqual((i["nivel"], i["faltan"]), ("normal", []))
+        self.assertIn("nivel_alerta", tarea.SQL_HIDRO)
+
+    def test_senamhi_en_rojo_no_reemplaza_a_ana(self):
+        # ANA no responde y la única estación de SENAMHI con lectura reciente marca rojo: eso no es una alerta en
+        # ningún lado (hidrometria.py no las crea), así que tampoco se puede decir que los ríos están bien
+        hidro = [_hidro("PTE. SANCHEZ CERRO", "Piura", "Piura", "rojo"), _hidro("SAUZAL", "Piura", "PIURA", "normal")]
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, hidro=hidro,
+                     latidos=_latidos(ingesta=LATIDO_ANA_CAIDA))
+        self.assertEqual(i["nivel"], "sin_dato")
+        [falta] = i["faltan"]
+        self.assertEqual((falta["fuente"], falta["afecta_nivel"]), ("ana", True))
+        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: ANA no responde desde las 03:40. SENAMHI marca en "
+                                         "rojo su estación Pte. Sanchez Cerro, del río Piura.")
+        self.assertEqual(falta["senamhi"], [{"estacion": "PTE. SANCHEZ CERRO", "rio": "Piura", "nivel": "rojo"}])
+        titular, _ = tarea.titular_reglas(i)
+        self.assertIn("SENAMHI marca en rojo su estación Pte. Sanchez Cerro, del río Piura.", titular)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:40; SENAMHI marca en rojo el río Piura.")
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+            self.assertNotIn("normal", texto.lower())
+        # una alerta que caducó en push_estado no vuelve a la calma por esto
+        fila = {"nivel": i["nivel"], "faltan": i["faltan"]}
+        self.assertIsNone(push.decidir("alerta", fila["nivel"], push.confiable(fila)))
+
+    def test_senamhi_en_amarillo_tampoco_y_se_cuentan_las_demas(self):
+        hidro = [_hidro("SAUZAL", "Piura", "Piura", "amarillo"), _hidro("ARDILLA", None, "Piura", "naranja"),
+                 _hidro("MONTERRICO", "Chira", "Piura", "amarillo"), _hidro("PARAJE GRANDE", "Chira", "Piura", "normal")]
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, hidro=hidro)
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertTrue(i["faltan"][0]["texto"].endswith(
+            "SENAMHI marca en naranja su estación Ardilla (y 2 estaciones más en amarillo)."), i["faltan"][0]["texto"])
+        self.assertIn("SENAMHI marca en naranja su estación Ardilla", tarea.titular_corto(i))
+        self.assertEqual([e["estacion"] for e in i["faltan"][0]["senamhi"]], ["ARDILLA", "MONTERRICO", "SAUZAL"])
+        # la BD no ordena las filas: otro orden da los mismos insumos (y la misma huella)
+        self.assertEqual(_insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, hidro=hidro[::-1])["huella"], i["huella"])
+
+    def test_senamhi_viejo_o_sin_nivel_no_cuenta(self):
+        vieja = [_hidro("SAUZAL", "Piura", "Piura", "normal", hace_min=4 * 60)]       # más de FRESCO_H
+        sin_nivel = [_hidro("SAUZAL", "Piura", "Piura", None)]                       # nivel que el conector no conoce
+        for hidro in (vieja, sin_nivel):
+            i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, hidro=hidro)
+            self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["ana"]))
+            self.assertNotIn("SENAMHI marca", i["faltan"][0]["texto"])
+        # con ANA al día la hidrometría no se mira: el río de ANA manda
+        self.assertEqual(_insumos("Piura", hidro=[_hidro("SAUZAL", "Piura", "Piura", "rojo")])["faltan"], [])
+
+    def test_un_corte_largo_de_ana_no_vacia_la_cobertura(self):
+        # del 2 al 16 dic de 2026 no llegó ninguna lectura de ANA y el 17 solo de 4 departamentos: Piura tiene su
+        # última lectura de hace 17 días y sigue siendo un departamento con ríos de ANA (sin_dato, nunca normal)
+        self.assertNotIn("fecha >=", tarea.SQL_ANA)
+        self.assertNotIn("interval", tarea.SQL_ANA)
+        ana = [{"departamento": "CAJAMARCA", "ultima": "2026-10-14 06:00", "captura": TS},
+               {"departamento": "PIURA", "ultima": "2026-09-27 07:00", "captura": datetime(2026, 9, 27, 13, 0, tzinfo=timezone.utc)}]
+        caudales = [c for c in CAUDALES if c["departamento"] != "PIURA"]       # caudal_actual ya no trae a Piura
+        i = _insumos("Piura", alertas=[], caudales=caudales, ana=ana)
+        self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["ana"]))
+        self.assertIn("No sabemos cómo están los ríos: ANA no publica datos de sus estaciones en Piura desde las 07:00 "
+                      "del 27 set.", tarea.titular_reglas(i)[0])
+        # todo el país sin lecturas nuevas desde hace 16 días: ANA no llega a ninguno de sus departamentos
+        viejas = [{**f, "ultima": "2026-09-28 06:00", "captura": datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc)} for f in ana]
+        for depto in ("Piura", "Cajamarca"):
+            i = _insumos(depto, alertas=[], caudales=[], ana=viejas, rios=[])
+            self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["ana"]), depto)
+            self.assertIn("no llegan datos nuevos de ANA desde las 07:00 del 28 set", i["faltan"][0]["texto"])
+
+    def test_desde_cuando_con_otra_falla_en_la_misma_corrida(self):
+        # fallando_desde cuenta la racha de cualquier falla: 'aviso 377' falla hace 3 días y 'tabla' desde esta corrida
+        hace_dias = (AHORA - timedelta(days=3)).isoformat()
+        mezcla = {"resumen": {"fallas": ["aviso 377", "tabla"], "fallando_desde": hace_dias, "ok_en": hace_dias}}
+        i = _insumos("Piura", latidos=_latidos(avisos=mezcla))
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertIn("No pudimos leer los avisos de SENAMHI en la última consulta (las 06:30).", tarea.titular_reglas(i)[0])
+        self.assertEqual(tarea.titular_corto(i), "Piura: avisos de SENAMHI sin leer en la última consulta (las 06:30).")
+        # solo la falla que tumba la lista: su racha es la de la lista
+        sola = {"resumen": {"fallas": ["tabla"], "fallando_desde": hace_dias, "ok_en": hace_dias}}
+        self.assertIn("No pudimos leer los avisos de SENAMHI desde las 07:00 del 11 oct.",
+                      tarea.titular_reglas(_insumos("Piura", latidos=_latidos(avisos=sola)))[0])
+        # el aviso de 24 h con otra falla al lado tampoco dice desde cuándo
+        con_24h = {"resumen": {"fallas": ["lluvia24h", "aviso 377"], "fallando_desde": hace_dias}}
+        detalle = tarea.titular_reglas(_insumos("Piura", latidos=_latidos(avisos=con_24h)))[1]
+        self.assertIn("No pudimos leer el aviso de lluvia de 24 horas de SENAMHI en la última consulta (las 06:30).", detalle)
+
+    def test_avisos_sin_leer(self):
+        # el latido de avisos tiene 3 h (la tarea corre cada hora): la lista no se está leyendo
+        viejo = {"ts": datetime(2026, 10, 14, 9, 0, tzinfo=timezone.utc), "resumen": {"fallas": []}}
+        i = _insumos("Piura", latidos=_latidos(avisos=viejo))
+        self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["avisos"]))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Piura: su río con nivel de alerta de ANA no lo pasa, y su estación de lluvia con "
+                                           "dato reciente no pasa la referencia de SENAMHI. No pudimos leer los avisos de "
+                                           "SENAMHI desde las 04:00."), titular)
+        self.assertNotIn("sin avisos", titular)        # no se sabe si hay avisos
+        self.assertEqual(tarea.titular_corto(i), "Piura: avisos de SENAMHI sin leer desde las 04:00.")
+        # vale para todos los departamentos, también para los que no tienen nada más que revisar
+        loreto = _insumos("Loreto", latidos=_latidos(avisos=viejo))
+        self.assertTrue(tarea.titular_reglas(loreto)[0].startswith("Loreto: no pudimos leer los avisos de SENAMHI desde las "
+                                                                   "04:00. SIFEC no tiene aquí ríos"))
+        # con avisos vigentes leídos antes, el nivel se queda (alerta_actual sigue mostrándolos) y se agrega la nota
+        self.assertEqual(_insumos(latidos=_latidos(avisos=viejo))["nivel"], "alerta")
+
+    def test_desde_cuando_no_se_leen_los_avisos(self):
+        con_desde = {"resumen": {"fallas": ["tabla"], "fallando_desde": "2026-10-14T09:10:00.123456+00:00",
+                                 "ok_en": "2026-10-14T08:00:00+00:00"}}
+        self.assertIn("No pudimos leer los avisos de SENAMHI desde las 04:10.",
+                      tarea.titular_reglas(_insumos("Piura", latidos=_latidos(avisos=con_desde)))[0])
+        solo_ok = {"resumen": {"fallas": ["tabla incompleta"], "ok_en": "2026-10-13T20:00:00+00:00"}}
+        self.assertIn("No pudimos leer los avisos de SENAMHI desde las 15:00 del 13 oct.",
+                      tarea.titular_reglas(_insumos("Piura", latidos=_latidos(avisos=solo_ok)))[0])
+        nada = {"resumen": {"fallas": ["tabla"]}}
+        self.assertIn("No pudimos leer los avisos de SENAMHI en la última consulta (las 06:30).",
+                      tarea.titular_reglas(_insumos("Piura", latidos=_latidos(avisos=nada)))[0])
+        nunca = [l for l in LATIDOS if l["servicio"] != "avisos"]
+        self.assertIn("No pudimos leer los avisos de SENAMHI.", tarea.titular_reglas(_insumos("Piura", latidos=nunca))[0])
+
+    def test_fallas_que_no_tumban_la_lista(self):
+        un_aviso = {"resumen": {"fallas": ["aviso 377"]}}
+        self.assertEqual(_insumos("Piura", latidos=_latidos(avisos=un_aviso))["nivel"], "normal")
+
+    def test_aviso_de_24_horas_sin_leer_solo_se_anota(self):
+        i = _insumos("Piura", latidos=_latidos(avisos={"resumen": {"fallas": ["lluvia24h"]}}))
+        self.assertEqual(i["nivel"], "normal")
+        titular, detalle = tarea.titular_reglas(i)
+        self.assertNotIn("24 horas", titular)
+        self.assertIn("No pudimos leer el aviso de lluvia de 24 horas de SENAMHI en la última consulta (las 06:30).", detalle)
+        self.assertEqual(tarea.validar(titular, i), titular)
+
+    def test_avisos_hidrologicos_sin_leer_donde_hay_rios(self):
+        lista = {"resumen": {"fallas": ["lista"], "fallando_desde": "2026-10-14T10:00:00+00:00"}}
+        i = _insumos("Piura", latidos=_latidos(rios=lista))
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertIn("No pudimos leer los avisos hidrológicos de SENAMHI desde las 05:00.", tarea.titular_reglas(i)[0])
+        # donde no hay ríos que mirar no cambia nada
+        self.assertEqual(_insumos("Loreto", latidos=_latidos(rios=lista))["faltan"], [])
+
+    def test_sin_latidos_leidos_no_se_inventa_una_falla(self):
+        self.assertEqual(_insumos("Piura", latidos=None)["faltan"], [])
+
+    def test_la_lluvia_sin_leer_va_en_el_detalle(self):
+        umbrales = {"resumen": {"fallas": ["umbrales"], "fallando_desde": "2026-10-14T10:00:00+00:00"}}
+        i = _insumos("Piura", latidos=_latidos(lluvia_nacional=umbrales))
+        self.assertEqual(i["nivel"], "normal")
+        self.assertIn("No pudimos leer la lluvia de las estaciones de SENAMHI desde las 05:00.", tarea.titular_reglas(i)[1])
+
+
+class TestAnaRespondio(unittest.TestCase):
+    """
+    Por qué faltan los ríos de ANA (Piura sin lecturas nuevas desde las 03:40): ANA respondió si el latido
+    'ingesta' de las últimas LATIDO_VIEJO_H horas trae caudal o el relevo de ANA (latido 'ana') está fresco con
+    esa misma ventana. Si no, se dice que no pudimos leer los datos de ANA (el relevo dejó de escribir: la falla es
+    nuestra) o que ANA no responde.
+    """
+    NO_LLEGAN = "No sabemos cómo están los ríos: no llegan datos nuevos de ANA desde las 03:40."
+    NO_RESPONDE = "No sabemos cómo están los ríos: ANA no responde desde las 03:40."
+    # el relevo se detuvo: el texto no dice "relevo" ni culpa a ANA, y la hora es la de lo último que llegó de ANA
+    RELEVO_PARADO = "No sabemos cómo están los ríos: no pudimos leer los datos de ANA desde las 03:40."
+
+    def texto(self, ingesta=None, relevo=None):
+        """El texto de la falta de ANA en Piura con el latido 'ingesta' (cambios) y el del relevo (fila o None)."""
+        latidos = _latidos(ingesta=ingesta or {})
+        if relevo is not None:
+            latidos.append(relevo)
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=latidos)
+        self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["ana"]))
+        return i["faltan"][0]["texto"]
+
+    def test_el_latido_del_relevo_se_lee_con_los_demas(self):
+        self.assertIn("'ana'", tarea.SQL_LATIDOS)
+        self.assertEqual(tarea.LATIDO_VIEJO_H, 2)
+
+    def test_ingesta_al_dia_con_caudal(self):
+        # el pedido de ayer falló pero el de hoy llegó completo: ANA respondió (antes se decía que no)
+        al_dia = {"resumen": {"fallas": ["ana:2026-10-13"], "caudal": 140}}
+        self.assertEqual(self.texto(al_dia), self.NO_LLEGAN)
+        self.assertEqual(self.texto(al_dia, _latido_relevo(hace_min=3 * 60)), self.NO_LLEGAN)
+        self.assertEqual(self.texto(al_dia, _latido_relevo(caudal=None, fallas=["ana:2026-10-14"])), self.NO_LLEGAN)
+
+    def test_relevo_fresco(self):
+        # la ingesta no consultó a ANA (caudal null con la marca 'ana'): lo dice el relevo
+        for hace_min in (30, 100):      # 100 min: viejo para la ingesta (90) pero no para el titular (2 h)
+            with self.subTest(hace_min=hace_min):
+                self.assertEqual(self.texto({"resumen": LATIDO_INGESTA_SIN_ANA}, _latido_relevo(hace_min)),
+                                 self.NO_LLEGAN)
+        # con el relevo fresco no importa lo que diga la ingesta, ni que esté detenida
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_relevo()), self.NO_LLEGAN)
+        self.assertEqual(self.texto({"ts": AHORA - timedelta(hours=5)}, _latido_relevo()), self.NO_LLEGAN)
+        # el resumen puede llegar como texto
+        relevo = _latido_relevo()
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, {**relevo, "resumen": json.dumps(relevo["resumen"])}),
+                         self.NO_LLEGAN)
+
+    def test_ingesta_sin_ana_y_sin_latido_del_relevo(self):
+        # la marca 'ana' sola no dice que ANA no respondió; sin el latido del relevo no se sabe
+        self.assertEqual(self.texto({"resumen": LATIDO_INGESTA_SIN_ANA}), self.NO_LLEGAN)
+
+    def test_relevo_y_ingesta_detenidos(self):
+        viejos = {"ts": AHORA - timedelta(hours=3), **LATIDO_ANA_CAIDA}
+        self.assertEqual(self.texto(viejos, _latido_relevo(hace_min=3 * 60)), self.RELEVO_PARADO)
+        self.assertEqual(self.texto({"ts": AHORA - timedelta(hours=3)}, _latido_relevo(hace_min=3 * 60)),
+                         self.RELEVO_PARADO)
+
+    def test_relevo_detenido_e_ingesta_sin_respuesta(self):
+        # 3 h sin latido del relevo; la ingesta volvió a consultar a ANA y no le respondió (Railway, fuera de Perú)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_relevo(hace_min=3 * 60)), self.RELEVO_PARADO)
+        # justo pasadas las 2 h también
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_relevo(hace_min=121)), self.RELEVO_PARADO)
+
+    def test_relevo_con_fallas(self):
+        # el relevo corrió hace poco y ANA no le respondió
+        caido = _latido_relevo(hace_min=20, caudal=None, alertas=None, fallas=["ana:2026-10-13", "ana:2026-10-14"],
+                               fechas={"2026-10-13": "error", "2026-10-14": "error"})
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, caido), self.NO_RESPONDE)
+        self.assertEqual(self.texto({"ts": AHORA - timedelta(hours=3)}, caido), self.NO_RESPONDE)
+        self.assertEqual(self.texto({}, caido), self.NO_RESPONDE)
+        # escribió pero con una fecha caída: no está fresco y dice que ANA falló
+        a_medias = _latido_relevo(hace_min=20, fallas=["ana:2026-10-13"])
+        self.assertEqual(self.texto({}, a_medias), self.NO_RESPONDE)
+
+    def test_relevo_retirado_hace_tiempo_no_cuenta(self):
+        # su último latido es de hace 3 días, mucho antes de lo último que llegó de ANA (03:40): ya no se usaba
+        retirado = _latido_relevo(hace_min=3 * 24 * 60)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, retirado), self.NO_RESPONDE)
+        self.assertEqual(self.texto({}, retirado), self.NO_LLEGAN)
+        self.assertEqual(self.texto({"ts": AHORA - timedelta(hours=3), **LATIDO_ANA_CAIDA}, retirado), self.NO_LLEGAN)
+
+    def test_relevo_que_paro_poco_antes_de_lo_ultimo_de_ana(self):
+        # lo último de ANA llegó a las 03:40. Un relevo que escribió hasta 2 h antes todavía la leía: se detuvo él.
+        # Uno que paró antes ya no se usaba, y manda lo que dice la ingesta (aquí, que ANA no le respondió).
+        for hace_min, esperado in ((260, self.RELEVO_PARADO),    # 02:40 en Lima, 1 h antes
+                                   (320, self.RELEVO_PARADO),    # 01:40, justo 2 h antes
+                                   (321, self.NO_RESPONDE),      # 01:39
+                                   (330, self.NO_RESPONDE)):     # 01:30
+            with self.subTest(hace_min=hace_min):
+                self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_relevo(hace_min=hace_min)), esperado)
+
+    def test_relevo_con_fallas_hasta_2_h(self):
+        # el relevo corrió hace 100 min (más que los 90 de la ingesta, menos que las 2 h del titular) o justo 2 h y
+        # ANA no le respondió: ANA no responde. Sin otra corrida pasadas las 2 h, el que se detuvo es el relevo.
+        for hace_min, esperado in ((100, self.NO_RESPONDE), (120, self.NO_RESPONDE), (121, self.RELEVO_PARADO)):
+            with self.subTest(hace_min=hace_min):
+                caido = _latido_relevo(hace_min=hace_min, caudal=None, alertas=None, fallas=["ana:2026-10-14"])
+                self.assertEqual(self.texto({}, caido), esperado)
+
+    def test_ingesta_detenida_con_caudal_no_cuenta(self):
+        # el caudal de la ingesta dice que ANA respondió solo si su latido es de las últimas 2 h: el de una ingesta
+        # detenida hace 3 h no tapa al relevo detenido ni al relevo al que ANA no le responde
+        vieja = {"ts": AHORA - timedelta(hours=3), "resumen": {"fallas": [], "caudal": 140}}
+        self.assertEqual(self.texto(vieja, _latido_relevo(hace_min=3 * 60)), self.RELEVO_PARADO)
+        caido = _latido_relevo(hace_min=20, caudal=None, alertas=None, fallas=["ana:2026-10-14"])
+        self.assertEqual(self.texto(vieja, caido), self.NO_RESPONDE)
+        # justo 2 h todavía cuenta; 2 h y 1 min ya no
+        for hace_min, esperado in ((120, self.NO_LLEGAN), (121, self.RELEVO_PARADO)):
+            with self.subTest(hace_min=hace_min):
+                ingesta = {"ts": AHORA - timedelta(minutes=hace_min), "resumen": {"fallas": [], "caudal": 140}}
+                self.assertEqual(self.texto(ingesta, _latido_relevo(hace_min=3 * 60)), esperado)
+
+    def test_relevo_detenido_en_el_titular(self):
+        # el relevo es nuestro worker en el Perú: el titular no dice "relevo" ni culpa a ANA, y su hora es la de lo
+        # último que llegó de ANA (03:40), no la del último latido del relevo (04:00)
+        latidos = _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_relevo(hace_min=3 * 60)]
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=latidos)
+        titular, detalle = tarea.titular_reglas(i)
+        self.assertIn(self.RELEVO_PARADO, titular)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:40; sin avisos de SENAMHI vigentes.")
+        for texto in (titular, detalle, corto):
+            self.assertNotIn("relevo", texto.lower())
+            self.assertNotIn("04:00", texto)
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+
+    def test_sin_relevo_como_antes(self):
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA), self.NO_RESPONDE)
+        self.assertEqual(self.texto({}), self.NO_LLEGAN)
+        self.assertEqual(self.texto({"ts": AHORA - timedelta(hours=3), **LATIDO_ANA_CAIDA}), self.NO_LLEGAN)
+
+    def test_huella_estable(self):
+        # el latido del relevo solo cambia los insumos si cambia lo que dice el texto
+        base = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA)
+        for relevo in (_latido_relevo(), _latido_relevo(hace_min=100), _latido_relevo(hace_min=3 * 24 * 60)):
+            con = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=_latidos() + [relevo])
+            self.assertEqual(con["huella"], base["huella"])
+        # con ANA al día el latido del relevo no se mira
+        self.assertEqual(_insumos("Piura", latidos=_latidos() + [_latido_relevo(hace_min=3 * 60)])["huella"],
+                         _insumos("Piura")["huella"])
+        # el texto de la falta va en los insumos: con el relevo detenido cambia, y con él la huella, así el titular se
+        # reescribe solo cuando cambia ese texto (sin subir VERSION_PLANTILLAS)
+        parado = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA,
+                          latidos=_latidos() + [_latido_relevo(hace_min=3 * 60)])
+        self.assertEqual(parado["faltan"][0]["texto"], self.RELEVO_PARADO)
+        self.assertNotEqual(parado["huella"], base["huella"])
+
+# ---------------------------------------------------------------------------------------
+# El Callao: la lluvia medida cerca, en Lima
+# ---------------------------------------------------------------------------------------
+LLUVIA_CAMPO_DE_MARTE = {"tipo": "lluvia", "referencia": "CAMPO DE MARTE@-12.0706,-77.0433", "zona": "Lima", "nivel": "aviso",
+                         "detalle": "En Campo de Marte llovió 3.2 mm en la hora que terminó a las 06:00 (referencia de "
+                                    "SENAMHI: 2 mm)", "valor": 3.2, "umbral": 2.0, "ventana_h": 1, "ts": TS,
+                         "lat": -12.0706, "lon": -77.0433, "hasta": None, "cobertura": None, "en_capital": None}
+
+
+class TestLoRevisado(unittest.TestCase):
+    def test_no_dice_que_nada_pasa_si_una_lectura_pasa_sin_alerta(self):
+        # Chilete en 80 m³/s (alerta de ANA: 70) y Chota GORE con 12.4 mm (referencia: 10) sin alerta vigente
+        # (por ejemplo, alerts.py tomó la lluvia por dudosa): no se dice que nada pasa su nivel o su referencia
+        i = _insumos(alertas=[], rios=[])
+        self.assertEqual((i["rios"]["pasan_su_nivel"], i["lluvia"]["pasan_referencia"]), (1, 1))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Cajamarca: sin avisos de SENAMHI vigentes."), titular)
+        self.assertNotIn("lo pasa", titular)
+        self.assertNotIn("no pasa", titular)
+        self.assertEqual(tarea.titular_corto(i), "Cajamarca: sin avisos de SENAMHI vigentes.")
+
+    def test_sin_nada_que_pase_lo_dice(self):
+        i = _insumos(alertas=[], rios=[], caudales=CAUDALES_BAJOS, lluvia=LLUVIA_SECA)
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith(
+            "Cajamarca: sin avisos de SENAMHI; ninguno de sus 2 ríos con nivel de alerta de ANA lo pasa, y ninguna de sus "
+            "2 estaciones de lluvia con dato reciente pasa la referencia de SENAMHI."))
+        self.assertEqual(tarea.titular_corto(i), "Cajamarca: sin avisos de SENAMHI; 2 ríos de ANA y 2 estaciones de lluvia "
+                                                 "sin pasar su nivel.")
+
+
+class TestCallao(unittest.TestCase):
+    def test_lluvia_medida_cerca_del_callao(self):
+        i = _insumos("Callao", alertas=[LLUVIA_CAMPO_DE_MARTE])
+        self.assertEqual((i["nivel"], i["etiqueta"]), ("aviso", "Atentos a la lluvia"))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Callao: lluvia por encima de la referencia de SENAMHI en 1 estación cerca del "
+                                           "Callao."), titular)
+        self.assertEqual(tarea.validar(titular, i), titular)
+        self.assertIn("Estación de SENAMHI cerca del Callao que midió más lluvia que su referencia", tarea.hechos(i))
+        # Lima la cuenta como propia, sin "cerca del Callao"
+        lima = _insumos("Lima", alertas=[LLUVIA_CAMPO_DE_MARTE])
+        self.assertEqual(lima["nivel"], "aviso")
+        self.assertNotIn("Callao", tarea.titular_reglas(lima)[0])
+
+    def test_lluvia_lejos_del_callao_no_cuenta(self):
+        chosica = {**LLUVIA_CAMPO_DE_MARTE, "referencia": "CHOSICA@-11.93,-76.69", "lat": -11.9300, "lon": -76.6900}
+        self.assertEqual(_insumos("Callao", alertas=[chosica])["nivel"], "sin_dato")
+
+    def test_estaciones_de_lluvia_cercanas(self):
+        cerca = {**_lluvia("CAMPO DE MARTE", "LIMA", 0.0), "lat": -12.0706, "lon": -77.0433}
+        lejos = {**_lluvia("CHOSICA", "LIMA", 0.0), "lat": -11.9300, "lon": -76.6900}
+        i = _insumos("Callao", alertas=[], lluvia=[cerca, lejos])
+        self.assertEqual((i["nivel"], i["lluvia"]["estaciones"], i["lluvia"].get("cercanas")), ("normal", 1, True))
+        titular, detalle = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Callao: sin avisos de SENAMHI; la estación de lluvia cercana con dato reciente "
+                                           "no pasa la referencia de SENAMHI."), titular)
+        self.assertEqual(tarea.titular_corto(i), "Callao: sin avisos de SENAMHI; la estación de lluvia cercana no pasa la "
+                                                 "referencia de SENAMHI.")
+        self.assertIn("En la última hora no llovió en la estación de SENAMHI cercana con dato.", detalle)
+        self.assertIn("estaciones de Lima a menos de 15 km del Callao", tarea.hechos(i))
+        # una estación a más de 15 km no es del Callao
+        self.assertEqual(_insumos("Callao", alertas=[], lluvia=[lejos])["nivel"], "sin_dato")
+
+
+# ---------------------------------------------------------------------------------------
+# Previsión: los días que vienen de un aviso no cuentan para el nivel de ahora
+# ---------------------------------------------------------------------------------------
+DOMINGO = datetime(2026, 10, 18, 5, 0, tzinfo=timezone.utc)       # 00:00 del domingo 18 en Lima
+
+
+def _proxima(nivel="emergencia", desde=DOMINGO, cobertura=0.1, en_capital=False, referencia="SENAMHI aviso 522"):
+    return {"tipo": "aviso", "referencia": referencia, "zona": "Cajamarca", "nivel": nivel,
+            "detalle": "Lluvias de fuerte intensidad en la sierra norte, del 16 al 18 oct", "desde": desde,
+            "hasta": desde + timedelta(days=1), "cobertura": cobertura, "en_capital": en_capital}
+
+
+# Cajamarca sin nada vigente: sus ríos y estaciones de lluvia están por debajo de su nivel y su referencia
+CAUDALES_BAJOS = [_caudal("Chilete", "Jequetepeque", "CAJAMARCA", 30.0, 70.0, 120.0),
+                  _caudal("Mashcón", "Mashcon", "Cajamarca", 0.13, 1.5, 2.0, unidad="m", hora="05:00")]
+LLUVIA_SECA = [_lluvia("CHOTA GORE", "CAJAMARCA", 0.0), _lluvia("WEBERBAUER", "Cajamarca", 0.0)]
+
+
+class TestPrevision(unittest.TestCase):
+    def test_un_dia_que_viene_se_dice_con_su_dia(self):
+        i = _insumos(alertas=[], rios=[], caudales=CAUDALES_BAJOS, lluvia=LLUVIA_SECA, proximas=[_proxima()])
+        self.assertEqual(i["nivel"], "normal")                          # el nivel es el de ahora
+        p = i["prevision"]
+        self.assertEqual((p["texto"], p["nivel"], p["nivel_oficial"], p["clave"], p["dia_texto"]),
+                         ("SENAMHI prevé lluvias de nivel rojo el domingo 18 en parte de Cajamarca", "aviso", "emergencia",
+                          "SENAMHI aviso 522|2026-10-18|aviso", "domingo 18"))
+        titular, detalle = tarea.titular_reglas(i)
+        # sin alertas, lo revisado sin novedad cede su lugar a la previsión (sigue en el detalle)
+        self.assertTrue(titular.startswith("Cajamarca: sin avisos de SENAMHI vigentes ahora. SENAMHI prevé lluvias de nivel "
+                                           "rojo el domingo 18 en parte de Cajamarca."), titular)
+        self.assertIn("ninguno de sus 2 ríos con nivel de alerta de ANA lo pasa", detalle)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Cajamarca: SENAMHI prevé lluvias de nivel rojo el domingo 18 en parte de Cajamarca.")
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+        self.assertIn("Previsión de SENAMHI para un día que viene (todavía no vale): SENAMHI prevé lluvias de nivel rojo el "
+                      "domingo 18 en parte de Cajamarca", tarea.hechos(i))
+
+    def test_que_sube_a_alerta_o_emergencia(self):
+        i = _insumos(alertas=[AVISO_AMARILLO], rios=[], proximas=[_proxima(en_capital=True)])
+        self.assertEqual(i["nivel"], "aviso")
+        p = i["prevision"]
+        self.assertEqual((p["nivel"], p["color"], p["parcial"], p["texto"]),
+                         ("emergencia", "rojo", False, "SENAMHI prevé lluvias de nivel rojo el domingo 18"))
+        titular, _ = tarea.titular_reglas(i)
+        self.assertTrue(titular.startswith("Cajamarca: aviso amarillo de SENAMHI por lluvias. SENAMHI prevé lluvias de nivel "
+                                           "rojo el domingo 18."), titular)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(corto, "Cajamarca: aviso amarillo de SENAMHI por lluvias; SENAMHI prevé lluvias de nivel rojo el "
+                                "domingo 18.")
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+
+    def test_naranja_entero_con_rojo_en_parte(self):
+        filas = [_proxima("alerta", en_capital=True), _proxima("emergencia", cobertura=0.1, en_capital=False)]
+        p = _insumos(alertas=[], rios=[], proximas=filas)["prevision"]
+        self.assertEqual((p["nivel"], p["texto"]),
+                         ("alerta", "SENAMHI prevé lluvias de nivel naranja el domingo 18 (rojo en parte de Cajamarca)"))
+
+    def test_no_si_no_sube_el_nivel(self):
+        self.assertIsNone(_insumos(rios=[], proximas=[_proxima("alerta", en_capital=True)])["prevision"])   # ya en alerta
+        self.assertIsNone(_insumos(alertas=[AVISO_AMARILLO], rios=[], proximas=[_proxima()])["prevision"])  # rojo en parte = aviso
+        otra_zona = {**_proxima(en_capital=True), "zona": "Piura"}
+        self.assertIsNone(_insumos(alertas=[], rios=[], proximas=[otra_zona])["prevision"])
+
+    def test_el_mas_alto_y_el_mas_cercano(self):
+        proximas = [_proxima("alerta", en_capital=True, referencia="SENAMHI aviso 530"),
+                    _proxima(desde=DOMINGO + timedelta(days=1), en_capital=True),
+                    _proxima(desde=DOMINGO - timedelta(days=1), en_capital=True)]
+        p = _insumos(alertas=[], rios=[], proximas=proximas)["prevision"]
+        self.assertEqual((p["dia_texto"], p["nivel"], p["clave"]),
+                         ("sábado 17", "emergencia", "SENAMHI aviso 522|2026-10-17|emergencia"))
+
+    def test_la_primera_subida_puede_no_ser_la_mas_alta(self):
+        # naranja el sábado y rojo el domingo: se anuncia el rojo y push.py retiene la bajada con el naranja
+        sabado = DOMINGO - timedelta(days=1)
+        p = _insumos(alertas=[], rios=[], proximas=[
+            _proxima(en_capital=True), _proxima("alerta", desde=sabado, en_capital=True)])["prevision"]
+        self.assertEqual((p["dia"], p["nivel"]), ("2026-10-18", "emergencia"))
+        self.assertEqual(p["primera_subida"], {"dia": "2026-10-17", "nivel": "alerta", "desde": sabado.isoformat()})
+        # el mismo día gana el más alto; con un solo día es la previsión misma
+        p = _insumos(alertas=[], rios=[], proximas=[
+            _proxima("alerta", en_capital=True, referencia="SENAMHI aviso 530"), _proxima(en_capital=True)])["prevision"]
+        self.assertEqual((p["primera_subida"]["dia"], p["primera_subida"]["nivel"]), ("2026-10-18", "emergencia"))
+
+    def test_sin_subida_a_alerta_no_hay_primera_subida(self):
+        # un rojo en parte del departamento cuenta como aviso: hay previsión, pero no retiene nada
+        p = _insumos(alertas=[], rios=[], proximas=[_proxima()])["prevision"]
+        self.assertEqual((p["nivel"], p["primera_subida"]), ("aviso", None))
+
+    def test_lo_que_ya_empezo_no_es_prevision(self):
+        self.assertIsNone(_insumos(alertas=[], rios=[], proximas=[_proxima(desde=AHORA - timedelta(hours=1))])["prevision"])
+
+    def test_cambia_la_huella(self):
+        a = _insumos(alertas=[], rios=[])
+        b = _insumos(alertas=[], rios=[], proximas=[_proxima()])
+        self.assertNotEqual(a["huella"], b["huella"])
+
+    def test_la_lectura_trae_solo_dias_que_vienen(self):
+        for parte in ("from alerta where vigente and tipo = 'aviso'", "desde > now()", "desde <= now() + interval '3 days'"):
+            self.assertIn(parte, tarea.SQL_PROXIMAS)
+        for columna in ("hasta", "cobertura", "en_capital", "lat", "lon"):
+            self.assertIn(columna, tarea.SQL_ALERTAS)
+
+
+# ---------------------------------------------------------------------------------------
+# Plantillas, carrera entre workers y lecturas
+# ---------------------------------------------------------------------------------------
+class TestHuellaYCarrera(unittest.TestCase):
+    def test_la_version_de_las_plantillas_entra_en_la_huella(self):
+        a = tarea.armar_insumos("Cajamarca", _crudo(), AHORA)
+        with mock.patch.object(tarea, "VERSION_PLANTILLAS", tarea.VERSION_PLANTILLAS + 1):
+            b = tarea.armar_insumos("Cajamarca", _crudo(), AHORA)
+        self.assertNotEqual(tarea.huella(a), tarea.huella(b))
+        # un titular guardado sin la versión (los que todavía dicen SIMPAC) se vuelve a escribir
+        viejo = {k: v for k, v in a.items() if k != "plantillas"}
+        self.assertNotEqual(tarea.huella(viejo), tarea.huella(a))
+
+    def test_una_lectura_vieja_no_pisa_una_nueva(self):
+        self.assertIn("where titular_zona.revisado_en <= excluded.revisado_en", tarea.SQL_TITULAR)
+        self.assertNotIn("now()", tarea.SQL_TITULAR)
+        self.assertIn("revisado_en = %(leido_en)s", tarea.SQL_SIN_CAMBIO)
+        self.assertIn("and revisado_en <= %(leido_en)s and insumos->>'huella' = %(huella)s", tarea.SQL_SIN_CAMBIO)
+
+    def test_lee_la_vista_de_hidrometria_solo_si_existe(self):
+        for hidro, esperado in ((None, False), ([], True)):
+            conn = _Conexion(_crudo(hidro=hidro))
+
+            @contextmanager
+            def falso_conectar():
+                yield conn
+
+            with mock.patch.object(tarea, "conectar", falso_conectar):
+                crudo = tarea.leer_crudo()
+            self.assertEqual(tarea.SQL_HIDRO in [s for s, _ in conn.registro], esperado)
+            self.assertEqual(crudo["leido_en"], AHORA)
+            for clave in ("latidos", "ana", "proximas"):
+                self.assertIn(clave, crudo)
+
+
+class TestTareaCarrera(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.ERROR)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def test_revisado_en_es_la_hora_de_la_lectura_y_no_hay_candado_durante_el_modelo(self):
+        conn = _Conexion()
+        api = _Api()
+
+        def abrir(pedido, timeout=None):
+            conn.registro.append(("API", None))
+            return api(pedido, timeout)
+
+        @contextmanager
+        def falso_conectar():
+            yield conn
+
+        ajustes = types.SimpleNamespace(llm_key="sk", llm_modelo=MODELO)
+        with mock.patch.object(tarea, "conectar", falso_conectar), mock.patch.object(tarea, "ajustes", lambda: ajustes):
+            resumen = tarea.actualizar(AHORA + timedelta(minutes=2), abrir=abrir)
+        [filas] = conn.params(tarea.SQL_TITULAR)
+        self.assertEqual(len(filas), 25)
+        self.assertTrue(all(f["leido_en"] == AHORA for f in filas))      # now() de la lectura, no la hora de escribir
+        sentencias = [s for s, _ in conn.registro]
+        ultima_llamada = max(k for k, s in enumerate(sentencias) if s == "API")
+        self.assertLess(ultima_llamada, sentencias.index(tarea.SQL_CANDADO))
+        self.assertEqual(resumen["faltan"], [])
+
+    def test_el_relevo_de_ana_en_la_corrida_completa(self):
+        # la ingesta no consultó a ANA porque el relevo está fresco: el latido 'ana' se lee con los demás y el
+        # titular no dice que ANA no responde (antes, caudal null en la ingesta bastaba para decirlo)
+        latidos = _latidos(ingesta={"resumen": LATIDO_INGESTA_SIN_ANA}) + [_latido_relevo(hace_min=30)]
+        conn = _Conexion(_crudo(caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=latidos))
+
+        @contextmanager
+        def falso_conectar():
+            yield conn
+
+        ajustes = types.SimpleNamespace(llm_key="", llm_modelo=MODELO)
+        with mock.patch.object(tarea, "conectar", falso_conectar), mock.patch.object(tarea, "ajustes", lambda: ajustes):
+            tarea.actualizar(AHORA)
+        [filas] = conn.params(tarea.SQL_TITULAR)
+        piura = next(f for f in filas if f["departamento"] == "Piura")
+        [falta] = json.loads(piura["insumos"])["faltan"]
+        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: no llegan datos nuevos de ANA desde las 03:40.")
+
+    def test_fuentes_que_faltan_en_el_latido(self):
+        conn = _Conexion(_crudo(caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA))
+
+        @contextmanager
+        def falso_conectar():
+            yield conn
+
+        ajustes = types.SimpleNamespace(llm_key="", llm_modelo=MODELO)
+        with mock.patch.object(tarea, "conectar", falso_conectar), mock.patch.object(tarea, "ajustes", lambda: ajustes):
+            resumen = tarea.actualizar(AHORA)
+        self.assertEqual(resumen["faltan"], ["ana"])
+        [filas] = conn.params(tarea.SQL_TITULAR)
+        piura = next(f for f in filas if f["departamento"] == "Piura")
+        self.assertEqual(piura["nivel"], "sin_dato")
+        self.assertEqual([f["fuente"] for f in json.loads(piura["insumos"])["faltan"]], ["ana"])
 
 
 if __name__ == "__main__":

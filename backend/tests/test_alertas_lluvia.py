@@ -1,7 +1,8 @@
 """
 Alertas de lluvia con la referencia de SENAMHI por estación (backend/alerts.py): cuándo pasa,
-qué ventana manda, nivel siempre 'aviso' y los textos exactos que ve la gente. También la
-restricción alerta_lluvia_referencia_check de la BD, probada de verdad sobre sqlite3.
+qué ventana manda, nivel siempre 'aviso', los textos exactos que ve la gente y cuándo una lectura
+es dudosa (serie_desmiente, lluvia_dudosa). También la restricción alerta_lluvia_referencia_check de la BD,
+probada de verdad sobre sqlite3.
 """
 import re
 import sqlite3
@@ -21,7 +22,10 @@ PROHIBIDAS = ("fuerte", "intensa", "alerta", "emergencia", "peligro", "extrema")
 
 def _evaluar(pp_1h, umbral_1h, pp_6h=0.0, umbral_6h="3x", nombre="CHOTA GORE", provincia="CHOTA",
              zona="Cajamarca", clave=CLAVE, medido_en=MEDIDO):
-    """Por defecto umbral_6h = 3 x umbral_1h, como en las 216 estaciones de la capa."""
+    """
+    Por defecto umbral_6h = 3 x umbral_1h, como en las 219 estaciones de la capa. pp_6h es lluvia de 6
+    horas de verdad (la suma completa de la serie que da lluvia_nacional), nunca lo del día.
+    """
     if umbral_6h == "3x":
         umbral_6h = None if umbral_1h is None else umbral_1h * 3
     return alerts.evaluar_lluvia_referencia(clave, nombre, provincia, zona, pp_1h, umbral_1h,
@@ -147,7 +151,8 @@ class TestTextosLluvia(unittest.TestCase):
 
 class TestOficialYRetirados(unittest.TestCase):
     def test_es_oficial(self):
-        for tipo in ("aviso", "caudal", "nivel_bajo"):
+        # aviso_hidro: el aviso hidrológico de SENAMHI que escribe rios.py (snapshot.py lo cuenta como oficial)
+        for tipo in ("aviso", "aviso_hidro", "caudal", "nivel_bajo"):
             self.assertTrue(alerts.es_oficial(tipo), tipo)
         for tipo in ("lluvia", "otro", None):
             self.assertFalse(alerts.es_oficial(tipo), tipo)
@@ -157,6 +162,80 @@ class TestOficialYRetirados(unittest.TestCase):
         for nombre in ("LLUVIA_24H_ALERTA", "LLUVIA_24H_EMERGENCIA", "LLUVIA_1H_ALERTA", "evaluar_lluvia",
                        "referencia_lluvia"):
             self.assertFalse(hasattr(alerts, nombre), nombre)
+
+
+class TestLluviaDudosa(unittest.TestCase):
+    """alerts.lluvia_dudosa (las vecinas) y alerts.serie_desmiente (la serie frente a lo del día de la capa)."""
+
+    def _sjl(self, pp_6h=89.7):
+        # SAN JUAN DE LURIGANCHO (ref. 3 en 6 h) si su serie sumara 89.7 mm en 6 h con 0 en la última hora
+        # (el 18-12-2026 esos 89.7 eran su acumulado del día y su serie tenía 0 en cada hora guardada)
+        a = _evaluar(0.0, 1, pp_6h=pp_6h, nombre="SAN JUAN DE LURIGANCHO", provincia="LIMA", zona="Lima")
+        self.assertEqual((a["ventana_h"], a["valor"], a["umbral"]), (6, pp_6h, 3))
+        return a
+
+    def test_caso_san_juan_de_lurigancho(self):
+        self.assertEqual(alerts.lluvia_dudosa(self._sjl(), [0.0] * 6),
+                         "89.7 mm en la ventana de 6 h, 29.9 veces su referencia (3 mm), y sus 6 vecinas a "
+                         "25 km o menos midieron menos de 1 mm")
+        self.assertEqual(alerts.lluvia_dudosa(self._sjl(), [0.4]),
+                         "89.7 mm en la ventana de 6 h, 29.9 veces su referencia (3 mm), y su vecina a 25 km "
+                         "o menos midieron menos de 1 mm")
+
+    def test_una_vecina_con_lluvia_la_sostiene(self):
+        self.assertIsNone(alerts.lluvia_dudosa(self._sjl(), [0.0, 0.0, 1.0]))
+
+    def test_sin_vecinas_no_hay_con_que_contrastar(self):
+        self.assertIsNone(alerts.lluvia_dudosa(self._sjl(), []))
+
+    def test_desde_diez_veces_la_referencia(self):
+        self.assertIsNone(alerts.lluvia_dudosa(self._sjl(29.9), [0.0]))
+        self.assertIsNotNone(alerts.lluvia_dudosa(self._sjl(30.0), [0.0]))
+
+    def test_lluvia_real_no_es_dudosa(self):
+        # SAN JOSE DE UZUNA 18-12-2026 a las 22:00: 28.9 mm en sus últimas 6 h (todo lo del día cayó en
+        # ellas), referencia de 15
+        a = _evaluar(0.0, 5, pp_6h=28.9, nombre="SAN JOSE DE UZUNA", provincia="AREQUIPA", zona="Arequipa")
+        self.assertIsNone(alerts.lluvia_dudosa(a, [6.2, 0.4]))
+        self.assertIsNone(alerts.lluvia_dudosa(a, [0.0]))   # 1,9 veces la referencia: no se discute
+
+    def test_la_de_una_hora_se_contrasta_con_las_vecinas(self):
+        a = _evaluar(12.0, 1)   # 12 veces su referencia en la hora
+        self.assertEqual(a["ventana_h"], 1)
+        self.assertEqual(alerts.lluvia_dudosa(a, [0.2, 0.0]),
+                         "12 mm en la ventana de 1 h, 12 veces su referencia (1 mm), y sus 2 vecinas a 25 km "
+                         "o menos midieron menos de 1 mm")
+        self.assertIsNone(alerts.lluvia_dudosa(a, [3.5]))
+        self.assertIsNone(alerts.lluvia_dudosa(_evaluar(9.9, 1), [0.0]))
+
+    def test_la_serie_no_puede_pasar_de_lo_del_dia(self):
+        self.assertEqual(alerts.HORAS_SERIE, 6)
+        # las horas de la serie del mismo día (de las 13:00 a las 18:00) suman 40.2 mm, pero SENAMHI
+        # acumula 12 mm en todo el día con esas mismas horas
+        self.assertEqual(alerts.serie_desmiente(12.0, 40.2, MEDIDO.replace(hour=18), MEDIDO),
+                         "sus lecturas de las 13:00 a las 18:00 suman 40.2 mm, pero la capa acumula 12 mm en "
+                         "todo el día")
+        # a las 00:00 del día solo cuenta la lectura de las 00:00
+        cero = datetime(2026, 9, 23, 5, tzinfo=timezone.utc)
+        self.assertEqual(alerts.serie_desmiente(0.0, 3.0, cero, cero),
+                         "su lectura de las 00:00 trae 3 mm, pero la capa acumula 0 mm en todo el día")
+        # 1 mm de tolerancia (redondeos de SENAMHI)
+        self.assertIsNone(alerts.serie_desmiente(39.2, 40.2, MEDIDO, MEDIDO))
+        self.assertIsNotNone(alerts.serie_desmiente(39.1, 40.2, MEDIDO, MEDIDO))
+
+    def test_lo_del_dia_mayor_que_la_serie_no_se_discute(self):
+        # SAN JUAN DE LURIGANCHO 18-12-2026: 89.7 mm en el día de la capa y 0 en su serie; CAÑAVERAL a las
+        # 22:00: 52.1 en el día y 0.1 en sus últimas 6 h. La alerta sale de la serie: no hay nada que descartar
+        self.assertIsNone(alerts.serie_desmiente(89.7, 0.0, MEDIDO, MEDIDO))
+        self.assertIsNone(alerts.serie_desmiente(52.1, 0.1, MEDIDO, MEDIDO))
+        # sin uno de los dos no hay con qué comparar
+        for pp_dia, suma in ((None, 50.0), (10.0, None)):
+            self.assertIsNone(alerts.serie_desmiente(pp_dia, suma, MEDIDO, MEDIDO), (pp_dia, suma))
+
+    def test_motivo_sin_palabras_alarmantes(self):
+        for motivo in (alerts.lluvia_dudosa(self._sjl(), [0.0]), alerts.serie_desmiente(0.0, 89.7, MEDIDO, MEDIDO)):
+            for palabra in PROHIBIDAS:
+                self.assertNotIn(palabra, motivo.lower())
 
 
 @unittest.skipUnless(SUPABASE.is_dir(), "sin la carpeta supabase/")

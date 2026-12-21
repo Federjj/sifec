@@ -1,8 +1,10 @@
 """
 Cargador del trazo (cauce) de los ríos con estación de caudal de ANA (vista caudal_actual) y de los
 ríos con avisos hidrológicos de SENAMHI, a la tabla rio_cauce: la web los resalta como ya hace con
-el Mashcón (rio_vigilado). Fuente: ANA - GeoSNIRH (backend/connectors/ana_rios.py), dos capas:
-RJ056 (red hidrográfica oficial de 2018, línea central por tramo) e IGN (Carta Nacional 1:100 000).
+el Mashcón (rio_vigilado). También unos pocos ríos sin estación junto a una ciudad (solo_trazo, paso
+6), solo para decir a qué distancia queda el río. Fuente: ANA - GeoSNIRH (backend/connectors/ana_rios.py),
+dos capas: RJ056 (red hidrográfica oficial de 2018, línea central por tramo) e IGN (Carta Nacional
+1:100 000).
 
 Carga ÚNICA, a mano (como cargar_rios.py y cargar_fen.py): la capa RJ056 es de 2018 y la IGN
 cambió por última vez en abril de 2026; la web nunca consulta a ANA en vivo. Se repite cuando
@@ -22,16 +24,40 @@ Emparejamiento (regla verificada en vivo el 14-10-2026, docs/README-tecnico.md):
      cualquier río que ya esté en rio_vigilado (OSM curado a mano) no se carga aquí.
   5. Los 15 casos que no coinciden por nombre están en backend/data/rios/cauces_alias.json (nombre
      en la capa, capa forzada, radio mayor cuando la coordenada de la estación de ANA está
-     desplazada, o 'sin_trazo' para el lago Titicaca y el canal Canopampa).
+     desplazada, o 'sin_trazo' para el lago Titicaca y el canal Canopampa). Sus bloques 'ana' y
+     'senamhi' juntan bajo un mismo rio_ana el río que ANA o SENAMHI escriben distinto (ANA 'Biavo'
+     y el trazo 'biabo'), para que no queden dos filas del mismo río.
+  6. Ríos sin estación (bloque 'solo_trazo' de cauces_alias.json): Trujillo (Moche), Chiclayo (Reque)
+     y Cusco (Huatanay) no tenían ningún río trazado porque ni caudal_actual (ANA) ni los avisos de
+     SENAMHI traen esos ríos (revisado el 18-12-2026).
+     Cada entrada trae el nombre en la capa, un punto [lat, lon] sobre el río junto a la ciudad, la
+     ciudad y el departamento. Se busca igual que con una estación (el nombre a 2000 m del punto,
+     RJ056 y luego IGN, el río completo con los tramos conectados) y la fila queda con estaciones = []
+     y estaciones_senamhi = []: es solo el cauce, para decir a qué distancia queda el río. Si ANA o
+     SENAMHI empiezan a publicar ese río, manda la estación y la entrada no se usa (la prueba en seco
+     lo dice).
+  7. Un trazo que repite otro río (opción 'excluir_cerca_de' de una entrada de 'rios' o 'solo_trazo',
+     p. ej. {"rio": "cajamarca", "m": 300}): se quita del trazo lo que pasa a menos de m metros de la
+     copia de ese otro río (backend/data/cauces/cajamarca.geojson) y, de lo que queda, los pedazos
+     sueltos que no pasan a 2000 m de ninguna estación del río (o del punto de un río sin estación):
+     son la cuenca del otro río aguas arriba del tramo repetido. La línea 'Río Crisnejas' de RJ056 es
+     el eje de toda la cuenca: sube por el Cajamarca de la Carta Nacional desde su unión con el
+     Condebamba hasta Jesús y sigue por Llacanora y Baños del Inca hasta las nacientes del Chonta, así
+     que en esos lugares el río más cercano salía "río Crisnejas". El corte se guarda en la copia y se
+     vuelve a aplicar al leerla (--desde-copia: no se pierde al recargar). Si falta la copia del otro
+     río, el río no se carga.
   Se guarda el río completo: las capas no traen el sentido del flujo ni tramos anclados a la
   estación, así que no se recorta aguas arriba/abajo por defecto. --recorte KM deja solo lo que
-  está a menos de KM km (en línea recta) de alguna estación del río.
+  está a menos de KM km (en línea recta) de alguna estación del río (o del punto de un solo_trazo).
 
 Validación (la prueba en seco la muestra por río; nada se escribe si falla):
   - alguna estación a menos de 300 m del trazo (si no: alias con radio_m o --forzar; las demás
     estaciones lejos se avisan, p. ej. Jesús Túnel a 865 m: coordenada del túnel, no del cauce);
+  - un río sin estación (solo_trazo), en vez de eso, debe pasar a menos de 2000 m de su punto (o del
+    radio_m de su entrada); su nota empieza diciendo que es un trazo sin estación de medición;
   - km del trazo entre el 50 % y el 150 % de lo declarado por la capa (más del 150 %: la capa IGN
-    dibujó las dos orillas, no se guarda);
+    dibujó las dos orillas, no se guarda; con excluir_cerca_de quedar por debajo es lo esperado y la
+    nota dice cuántos km quedan);
   - ninguna coordenada fuera del Perú.
   Un río sin trazo no se inventa: la fila no se crea y la web sigue dibujando la estación como disco.
 
@@ -39,13 +65,19 @@ Se corre dentro del contenedor worker (tiene SUPABASE_DB_URL) o con la variable 
     docker compose run --rm worker python -m backend.mapas.cargar_cauces              # prueba en seco
     docker compose run --rm worker python -m backend.mapas.cargar_cauces --aplicar    # escribe
 Opciones:
-    --rio NOMBRE      solo ese río (rio_ana o el nombre literal de caudal_actual)
+    --rio NOMBRE      solo ese río (rio_ana o el nombre literal de caudal_actual; también uno de solo_trazo)
     --forzar          guarda también los ríos con estación a más de 300 m o km fuera de rango
     --recorte KM      recorta el trazo a KM km de las estaciones (por defecto, el río completo)
     --desde-copia     lee las copias de backend/data/cauces/ en vez de consultar a GeoSNIRH
     --sin-copia       no guarda copias en backend/data/cauces/
     --podar           con --aplicar, borra de rio_cauce los ríos que ya no están en caudal_actual
-                      ni en los avisos (sin esto nada se borra: un río que no se pudo bajar se queda)
+                      ni en los avisos ni en solo_trazo (sin esto nada se borra: un río que no se
+                      pudo bajar se queda)
+    --reemplazar-estaciones
+                      con --aplicar, las listas estaciones y estaciones_senamhi de cada fila quedan
+                      solo con las de hoy. Sin esto se SUMAN a las que ya tenía: caudal_actual solo
+                      guarda ayer y hoy, y una estación que no reportó esos dos días (Socsi, Antapucro
+                      el 18-12) no debe salirse de su río.
 """
 from __future__ import annotations
 
@@ -57,7 +89,7 @@ import re
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -76,6 +108,8 @@ COPIAS = RAIZ / "data" / "cauces"
 
 RADIO_M = 2000          # a qué distancia de la estación debe pasar el río para darlo por encontrado
 DIST_OK_M = 300         # alguna estación debe quedar a menos de esto del trazo elegido
+DIST_PUNTO_M = 2000     # un río sin estación (solo_trazo) debe pasar a menos de esto de su punto
+DIST_EXCLUIR_M = 300    # excluir_cerca_de sin 'm': se quita lo que pasa a menos de esto del otro río
 DIST_SENAMHI_M = 5000   # una estación SENAMHI emparejada solo por nombre debe pasar a menos de esto
 TOL_CONEXION_M = 200    # dos tramos se consideran unidos si un extremo queda a menos de esto del otro
 KM_MIN, KM_MAX = 0.5, 1.5   # km del trazo frente a lo declarado por la capa
@@ -163,6 +197,83 @@ def recortar(lineas: list[list[list[float]]], anclas: list[tuple[float, float]],
     return salida
 
 
+def _caja(lineas: list[list[list[float]]]) -> tuple[float, float, float, float]:
+    """(oeste, sur, este, norte) de las líneas [lon, lat]."""
+    xs = [p[0] for l in lineas for p in l]
+    ys = [p[1] for l in lineas for p in l]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def quitar_cerca(lineas: list[list[list[float]]], otras: list[list[list[float]]], m: float) -> list[list[list[float]]]:
+    """
+    Las partes de las líneas que quedan a más de m metros de las otras, partiéndolas donde se acercan
+    (vértice a vértice, como recortar). Una caja con margen descarta rápido los vértices lejanos.
+    Aplicarla dos veces da lo mismo: lo que queda ya está lejos.
+    """
+    if not otras:
+        return [list(l) for l in lineas if len(l) >= 2]
+    o, s, e, n = _caja(otras)
+    dlat = m / 111_320.0
+
+    def cerca(p: list[float]) -> bool:
+        dlon = m / max(1.0, 111_320.0 * math.cos(math.radians(p[1])))
+        if not (o - dlon <= p[0] <= e + dlon and s - dlat <= p[1] <= n + dlat):
+            return False
+        return distancia_m(p[1], p[0], otras) <= m
+
+    salida: list[list[list[float]]] = []
+    for l in lineas:
+        actual: list[list[float]] = []
+        for p in l:
+            if not cerca(p):
+                actual.append(p)
+                continue
+            if len(actual) >= 2:
+                salida.append(actual)
+            actual = []
+        if len(actual) >= 2:
+            salida.append(actual)
+    return salida
+
+
+def grupos_unidos(lineas: list[list[list[float]]], tol_m: float = TOL_CONEXION_M) -> list[list[int]]:
+    """
+    Índices de las líneas agrupados por conexión: dos líneas van juntas si un extremo de una queda a
+    menos de tol_m de la otra, directa o indirectamente (la misma regla de unir_tramos).
+    """
+    grupo = list(range(len(lineas)))
+
+    def raiz(i: int) -> int:
+        while grupo[i] != i:
+            grupo[i] = grupo[grupo[i]]
+            i = grupo[i]
+        return i
+
+    def toca(a: list[list[float]], b: list[list[float]]) -> bool:
+        return any(distancia_m(p[1], p[0], [b]) <= tol_m for p in (a[0], a[-1]))
+
+    for i in range(len(lineas)):
+        for j in range(i + 1, len(lineas)):
+            if raiz(i) != raiz(j) and (toca(lineas[i], lineas[j]) or toca(lineas[j], lineas[i])):
+                grupo[raiz(j)] = raiz(i)
+    grupos: dict[int, list[int]] = {}
+    for i in range(len(lineas)):
+        grupos.setdefault(raiz(i), []).append(i)
+    return list(grupos.values())
+
+
+def lineas_de_copia(fc: dict) -> list[list[list[float]]]:
+    """Todas las líneas [lon, lat] de una copia de backend/data/cauces (FeatureCollection)."""
+    lineas: list[list[list[float]]] = []
+    for f in fc.get("features", []):
+        g = f.get("geometry") or {}
+        if g.get("type") == "MultiLineString":
+            lineas.extend(g["coordinates"])
+        elif g.get("type") == "LineString":
+            lineas.append(g["coordinates"])
+    return [l for l in lineas if len(l) >= 2]
+
+
 # ----------------------------------------------------------------------------- qué ríos buscar
 def slug(rio: str) -> str:
     """'Chancay Lambayeque' -> 'chancay_lambayeque'; 'Río Santiago' -> 'santiago'."""
@@ -186,6 +297,8 @@ class Objetivo:
     anclas: list[Ancla] = field(default_factory=list)
     ces: list[str] = field(default_factory=list)
     solo_senamhi: bool = False
+    punto: tuple[float, float] | None = None   # río sin estación (solo_trazo): (lat, lon) del río junto a la ciudad
+    ciudad: str = ""                            # río sin estación: la ciudad junto a la que pasa
 
     @property
     def estaciones(self) -> list[str]:
@@ -195,10 +308,48 @@ class Objetivo:
     def con_coordenada(self) -> list[Ancla]:
         return [a for a in self.anclas if a.lat is not None and a.lon is not None]
 
+    @property
+    def solo_trazo(self) -> bool:
+        """Río sin estación de ANA ni de SENAMHI que se carga solo por su trazo (bloque solo_trazo)."""
+        return self.punto is not None
+
+    @property
+    def puntos_ancla(self) -> list[tuple[float, float]]:
+        """(lat, lon) de lo que ancla el trazo: sus estaciones con coordenada o, sin estación, su punto."""
+        return [(a.lat, a.lon) for a in self.con_coordenada] + ([self.punto] if self.punto else [])
+
 
 def leer_alias(ruta: Path = ALIAS_ARCHIVO) -> dict:
     datos = json.loads(ruta.read_text(encoding="utf-8")) if ruta.is_file() else {}
-    return {"rios": datos.get("rios", {}), "senamhi": datos.get("senamhi", {})}
+    return {"rios": datos.get("rios", {}), "senamhi": datos.get("senamhi", {}), "ana": datos.get("ana", {}),
+            "solo_trazo": datos.get("solo_trazo", {})}
+
+
+def objetivo_solo_trazo(clave: str, a: dict) -> Objetivo | None:
+    """
+    El Objetivo de una entrada de solo_trazo ({nombre, punto: [lat, lon], ciudad, departamento, rio?}):
+    sin anclas ni ces (estaciones = [] y estaciones_senamhi = []). rio, si no viene, es el nombre sin
+    'Río' delante ('Río Moche' -> 'Moche', como escribe ANA). None si falta el nombre o el punto.
+    """
+    punto = a.get("punto")
+    if not a.get("nombre") or not isinstance(punto, (list, tuple)) or len(punto) != 2:
+        return None
+    try:
+        lat, lon = float(punto[0]), float(punto[1])
+    except (TypeError, ValueError):
+        return None
+    rio = a.get("rio") or re.sub(r"^(R[íi]o|Quebrada)\s+", "", str(a["nombre"]).strip(), flags=re.IGNORECASE)
+    return Objetivo(rio_ana=clave, rio=rio, departamentos={a["departamento"]} if a.get("departamento") else set(),
+                    punto=(lat, lon), ciudad=a.get("ciudad") or "")
+
+
+def alias_por_rio(objetivos: list[Objetivo], alias: dict) -> dict:
+    """rio_ana -> su entrada de cauces_alias.json: la de 'solo_trazo' para un río sin estación, la de 'rios' si no."""
+    salida = dict(alias.get("rios", {}))
+    for o in objetivos:
+        if o.solo_trazo:
+            salida[o.rio_ana] = alias.get("solo_trazo", {}).get(o.rio_ana, {})
+    return salida
 
 
 def titulo_aviso(titulo: str) -> tuple[str, str] | None:
@@ -213,12 +364,18 @@ def armar_objetivos(caudal: list[dict], avisos: list[dict], vigilados: list[dict
     departamento, lat, lon} (una por ce y título); vigilados: rio_vigilado {rio_ana, estacion_ana}.
     Devuelve (objetivos, avisos de texto). Un ce de SENAMHI se une al río por el nombre de su estación
     (igual a una de ANA) o, si no, por el nombre del río del título; si no hay río de ANA, es un
-    objetivo solo de SENAMHI (necesita la coordenada de la estación en la tabla estacion).
+    objetivo solo de SENAMHI (necesita la coordenada de la estación en la tabla estacion). Las entradas
+    del bloque solo_trazo del alias suman los ríos sin ninguna estación (solo el punto junto a su
+    ciudad), salvo que ese río ya tenga estación de ANA o aviso de SENAMHI: entonces manda la estación.
     """
     notas: list[str] = []
     por_rio: dict[str, Objetivo] = {}
+    alias_ana = alias.get("ana", {})          # slug de ANA -> rio_ana del trazo ('biavo' -> 'biabo')
     for f in caudal:
-        o = por_rio.setdefault(slug(f["rio"]), Objetivo(rio_ana=slug(f["rio"]), rio=f["rio"]))
+        clave = alias_ana.get(slug(f["rio"]), slug(f["rio"]))
+        # con alias, la fila conserva el nombre del trazo ('Biabo'); la estación de ANA entra por su nombre
+        rio = f["rio"] if clave == slug(f["rio"]) else clave.replace("_", " ").title()
+        o = por_rio.setdefault(clave, Objetivo(rio_ana=clave, rio=rio))
         if f.get("departamento"):
             o.departamentos.add(f["departamento"])
         o.anclas.append(Ancla(f["estacion"], f.get("lat"), f.get("lon"), "ana"))
@@ -251,6 +408,18 @@ def armar_objetivos(caudal: list[dict], avisos: list[dict], vigilados: list[dict
         o.ces.append(ce)
         o.anclas.append(ancla)
 
+    # ríos sin estación de ANA ni aviso de SENAMHI que se cargan solo por su trazo (bloque solo_trazo)
+    for clave, a in sorted(alias.get("solo_trazo", {}).items()):
+        if clave in por_rio:
+            notas.append(f"{clave}: ya tiene estación de ANA o aviso de SENAMHI: se busca desde sus estaciones "
+                         "(su entrada de solo_trazo no se usa)")
+            continue
+        o = objetivo_solo_trazo(clave, a)
+        if o is None:
+            notas.append(f"solo_trazo {clave}: le falta 'nombre' o 'punto' [lat, lon]: no se busca")
+            continue
+        por_rio[clave] = o
+
     # el Mashcón (y cualquier río vigilado) ya tiene su trazo revisado a mano: no se duplica
     ya = {slug(v["rio_ana"]) for v in vigilados if v.get("rio_ana")}
     ya |= {o.rio_ana for o in por_rio.values()
@@ -275,6 +444,7 @@ class Resultado:
     km: float = 0.0
     km_declarado: float | None = None
     distancias: list[dict] = field(default_factory=list)   # [{estacion, origen, m}]
+    dist_punto_m: float | None = None                       # río sin estación: de su punto al trazo
     avisos: list[str] = field(default_factory=list)
     motivo: str | None = None                               # por qué queda sin trazo
     alias: dict = field(default_factory=dict)
@@ -305,22 +475,34 @@ def _capas_para(alias: dict) -> list[Capa]:
     return [ana_rios.RJ056, ana_rios.IGN]
 
 
-def emparejar(o: Objetivo, alias_rios: dict, descargar=ana_rios._bajar, pausa: float = ana_rios.PAUSA_S,
-              recorte_km: float | None = None, forzar: bool = False) -> Resultado:
-    """Busca el río en las capas (RJ056 y luego IGN) a partir de sus estaciones y baja el río completo."""
+def radio_de(o: Objetivo, alias: dict) -> int:
+    """Radio de búsqueda: el radio_m del alias o, si no, 2000 m de la estación (o del punto de un solo_trazo)."""
+    return int(alias.get("radio_m") or (DIST_PUNTO_M if o.solo_trazo else RADIO_M))
+
+
+def emparejar(o: Objetivo, alias_rios: dict, descargar=None, pausa: float = ana_rios.PAUSA_S,
+              recorte_km: float | None = None, forzar: bool = False, copias: Path = COPIAS) -> Resultado:
+    """
+    Busca el río en las capas (RJ056 y luego IGN) a partir de sus estaciones (o, sin estación, de su
+    punto de solo_trazo) y baja el río completo. descargar(url) -> bytes: por defecto ana_rios._bajar,
+    tomado al llamar (no al importar) para que las pruebas lo reemplacen sin red. copias: carpeta de
+    las copias de los otros ríos que pide excluir_cerca_de.
+    """
+    descargar = descargar or ana_rios._bajar
     r = Resultado(objetivo=o, alias=alias_rios.get(o.rio_ana, {}))
     if r.alias.get("sin_trazo"):
         r.motivo = r.alias["sin_trazo"]
         return r
     anclas = sorted(o.con_coordenada, key=lambda a: a.origen != "ana")   # primero las de ANA
-    if not anclas:
+    puntos = [(a.lat, a.lon) for a in anclas] + ([o.punto] if o.punto else [])
+    if not puntos:
         r.motivo = "ninguna estación con coordenada: no hay dónde buscar"
         return r
     nombre = r.alias.get("nombre") or o.rio
-    radio = int(r.alias.get("radio_m") or RADIO_M)
+    radio = radio_de(o, r.alias)
     for capa in _capas_para(r.alias):
-        for a in anclas:
-            semillas, url, nbytes = ana_rios.buscar_cerca(capa, nombre, (a.lat, a.lon), radio, descargar=descargar)
+        for lat, lon in puntos:
+            semillas, url, nbytes = ana_rios.buscar_cerca(capa, nombre, (lat, lon), radio, descargar=descargar)
             r.bytes += nbytes
             time.sleep(pausa)
             if not semillas:
@@ -330,55 +512,137 @@ def emparejar(o: Objetivo, alias_rios: dict, descargar=ana_rios._bajar, pausa: f
             r.capa, r.url_consulta = capa, url
             r.tramos = unir_tramos(todos, semillas)
             time.sleep(pausa)
-            return completar(r, nombre, radio, recorte_km, forzar)
-    r.motivo = (f"sin línea llamada '{nombre}' a {radio} m de sus estaciones en RJ056 ni en IGN "
+            return completar(r, nombre, radio, recorte_km, forzar, copias)
+    donde = f"de su punto ({o.ciudad or 'solo_trazo'})" if o.solo_trazo else "de sus estaciones"
+    r.motivo = (f"sin línea llamada '{nombre}' a {radio} m {donde} en RJ056 ni en IGN "
                 "(revisa backend/data/rios/cauces_alias.json)")
     return r
 
 
-def completar(r: Resultado, nombre: str, radio: int, recorte_km: float | None = None, forzar: bool = False) -> Resultado:
-    """Une los tramos, mide, calcula distancias a las estaciones y valida. Deja motivo si no pasa."""
+def excluir_cerca(r: Resultado, radio: float, carpeta: Path = COPIAS) -> str | None:
+    """
+    Opción excluir_cerca_de del alias ({"rio": slug, "m": metros} o una lista de ellos): quita de los
+    tramos de r lo que pasa a menos de m metros (DIST_EXCLUIR_M si no viene) de la copia de cada río y,
+    de lo que queda, los pedazos sueltos que no pasan a radio metros de ninguna estación del río (o de su
+    punto): con la regla de tramos unidos de unir_tramos, son la cuenca del otro río aguas arriba del
+    tramo repetido. Si ningún pedazo pasa cerca se dejan todos (la validación de distancia lo rechaza).
+    Cambia r.tramos, así la copia se guarda ya cortada; volver a cortar una copia cortada no le quita
+    nada. Devuelve el motivo para no cargar el río si falta la copia de un río a excluir.
+    """
+    pedidos = r.alias.get("excluir_cerca_de") or []
+    pedidos = [pedidos] if isinstance(pedidos, dict) else list(pedidos)
+    if not pedidos:
+        return None
     o = r.objetivo
+    antes = longitud_km([l for t in r.tramos for l in t.lineas])
+    nombres = []
+    for p in pedidos:
+        otro, m = slug(str(p.get("rio") or "")), float(p.get("m") or DIST_EXCLUIR_M)
+        ruta = carpeta / f"{otro}.geojson"
+        if not otro or otro == o.rio_ana:
+            return f"excluir_cerca_de: '{p.get('rio')}' no es otro río (revisa cauces_alias.json)"
+        if not ruta.is_file():
+            return (f"excluir_cerca_de: falta la copia de '{otro}' ({ruta.name}); sin ella el trazo repetiría ese "
+                    "río: carga antes ese río o quita la opción")
+        fc = json.loads(ruta.read_text(encoding="utf-8"))
+        otras = lineas_de_copia(fc)
+        r.tramos = [replace(t, lineas=quitar_cerca(t.lineas, otras, m)) for t in r.tramos]
+        nombres.append(f"el río {fc.get('rio') or otro} (a menos de {m:.0f} m de su copia)")
+    # los pedazos que quedaron: se guardan los grupos unidos que pasan cerca de una estación o del punto
+    pares = [(i, l) for i, t in enumerate(r.tramos) for l in t.lineas]
+    lineas = [l for _, l in pares]
+    grupos = grupos_unidos(lineas)
+    cerca = [g for g in grupos
+             if any(distancia_m(lat, lon, [lineas[k] for k in g]) <= radio for lat, lon in o.puntos_ancla)]
+    if cerca and len(cerca) < len(grupos):
+        quedan = {k for g in cerca for k in g}
+        por_tramo: dict[int, list] = {}
+        for k, (i, l) in enumerate(pares):
+            if k in quedan:
+                por_tramo.setdefault(i, []).append(l)
+        r.tramos = [replace(t, lineas=por_tramo[i]) for i, t in enumerate(r.tramos) if i in por_tramo]
+    r.tramos = [t for t in r.tramos if t.lineas]
+    despues = longitud_km([l for t in r.tramos for l in t.lineas])
+    if antes - despues > 0.005:
+        log.info("%s: excluir_cerca_de quitó %.2f km (de %.2f a %.2f km)", o.rio_ana, antes - despues, antes, despues)
+    declarados = sum(t.km_declarado for t in r.tramos if t.km_declarado)
+    r.avisos.append(f"trazo sin lo que repite {' ni '.join(nombres)} ni los pedazos que quedan sueltos de "
+                    f"{'su punto' if o.solo_trazo else 'sus estaciones'}: {despues:.2f} km"
+                    + (f" de {declarados:.2f} km declarados" if declarados else ""))
+    if not cerca:
+        r.avisos.append(f"excluir_cerca_de: ningún pedazo pasa a {radio:.0f} m de "
+                        f"{'su punto' if o.solo_trazo else 'sus estaciones'}: se dejan todos")
+    return None
+
+
+def completar(r: Resultado, nombre: str, radio: int, recorte_km: float | None = None, forzar: bool = False,
+              copias: Path = COPIAS) -> Resultado:
+    """
+    Corta lo que pide excluir_cerca_de, une los tramos, mide, calcula distancias a las estaciones (o al
+    punto de un río sin estación) y valida. Deja motivo si no pasa.
+    """
+    o = r.objetivo
+    motivo = excluir_cerca(r, radio, copias)
+    if motivo:
+        r.motivo = motivo
+        return r
     r.lineas = [l for t in r.tramos for l in t.lineas]
     if recorte_km:
-        r.lineas = recortar(r.lineas, [(a.lat, a.lon) for a in o.con_coordenada], recorte_km)
+        r.lineas = recortar(r.lineas, o.puntos_ancla, recorte_km)
     r.km = round(longitud_km(r.lineas), 2)
     declarados = [t.km_declarado for t in r.tramos if t.km_declarado]
     r.km_declarado = round(sum(declarados), 2) if declarados else None
     r.distancias = [{"estacion": a.nombre, "origen": a.origen, "codigo": a.codigo,
                      "m": round(distancia_m(a.lat, a.lon, r.lineas), 1)} for a in o.con_coordenada] if r.lineas else []
+    if o.solo_trazo and r.lineas:
+        r.dist_punto_m = round(distancia_m(o.punto[0], o.punto[1], r.lineas), 1)
+        # primero en la nota: así se lee que la fila no tiene estación
+        r.avisos.insert(0, f"trazo sin estación de medición: solo el cauce, cerca de {o.ciudad or o.rio} "
+                           f"(su punto queda a {r.dist_punto_m:.0f} m)")
     if nombre_normalizado(nombre) != nombre_normalizado(o.rio):
-        r.avisos.append(f"alias: ANA lo llama '{o.rio}', en la capa es '{r.nombre_capa}'")
+        r.avisos.append(f"alias: {'se buscó' if o.solo_trazo else 'ANA lo llama'} '{o.rio}', "
+                        f"en la capa es '{r.nombre_capa}'")
     if not r.lineas:
-        r.motivo = "sin geometría" + (" a esa distancia de las estaciones (--recorte)" if recorte_km else " en la capa")
+        donde = "de su punto" if o.solo_trazo else "de las estaciones"
+        r.motivo = "sin geometría" + (f" a esa distancia {donde} (--recorte)" if recorte_km else " en la capa")
         return r
     if not en_peru(r.lineas):
         r.motivo = "coordenadas fuera del Perú (¿lat y lon invertidas?)"
         return r
     if r.capa is ana_rios.IGN and len(r.tramos) > 1:
         r.avisos.append(f"IGN con {len(r.tramos)} registros unidos (en ríos anchos puede ser la otra orilla)")
-    # estaciones de ANA que quedan lejos: se avisa (la coordenada de ANA puede ser la del túnel o la bocatoma)
-    for d in r.distancias:
-        if d["origen"] == "ana" and d["m"] > DIST_OK_M:
-            r.avisos.append(f"estación {d['estacion']} a {d['m']:.0f} m del trazo")
-    # una estación SENAMHI unida solo por el nombre del río no puede estar a 5 km: es otro río homónimo
-    for d in list(r.distancias):
-        if d["origen"] == "senamhi" and d["m"] > DIST_SENAMHI_M and d["codigo"] in o.ces:
-            r.avisos.append(f"SENAMHI {d['codigo']} ({d['estacion']}) a {d['m'] / 1000:.1f} km: no se une a este río")
-            o.ces.remove(d["codigo"])
-            r.distancias.remove(d)
-    dmin = r.dist_min_m
-    if dmin is None or dmin > max(DIST_OK_M, radio if r.alias.get("radio_m") else 0):
-        msg = f"ninguna estación a menos de {DIST_OK_M} m del trazo (la más cercana a {dmin:.0f} m)"
-        if forzar:
-            r.avisos.append(msg + " [forzado]")
-        else:
-            r.motivo = msg + ": agrega radio_m en cauces_alias.json o usa --forzar"
-            return r
-    elif dmin > DIST_OK_M:          # aceptado por el radio_m del alias: queda dicho en la nota
-        cercana = min(r.distancias, key=lambda d: d["m"])
-        r.avisos.append(f"la estación más cercana ({cercana['estacion']}) queda a {dmin:.0f} m del trazo "
-                        f"(aceptado por radio_m del alias)")
+    if o.solo_trazo:
+        # sin estación: el trazo debe pasar junto a su punto (2000 m o el radio_m de su entrada)
+        if r.dist_punto_m > radio:
+            msg = f"el trazo pasa a {r.dist_punto_m:.0f} m de su punto (más de {radio} m)"
+            if forzar:
+                r.avisos.append(msg + " [forzado]")
+            else:
+                r.motivo = msg + ": revisa el punto en solo_trazo de cauces_alias.json o usa --forzar"
+                return r
+    else:
+        # estaciones de ANA que quedan lejos: se avisa (la coordenada de ANA puede ser la del túnel o la bocatoma)
+        for d in r.distancias:
+            if d["origen"] == "ana" and d["m"] > DIST_OK_M:
+                r.avisos.append(f"estación {d['estacion']} a {d['m']:.0f} m del trazo")
+        # una estación SENAMHI unida solo por el nombre del río no puede estar a 5 km: es otro río homónimo
+        for d in list(r.distancias):
+            if d["origen"] == "senamhi" and d["m"] > DIST_SENAMHI_M and d["codigo"] in o.ces:
+                r.avisos.append(f"SENAMHI {d['codigo']} ({d['estacion']}) a {d['m'] / 1000:.1f} km: no se une a este río")
+                o.ces.remove(d["codigo"])
+                r.distancias.remove(d)
+        dmin = r.dist_min_m
+        if dmin is None or dmin > max(DIST_OK_M, radio if r.alias.get("radio_m") else 0):
+            msg = f"ninguna estación a menos de {DIST_OK_M} m del trazo (la más cercana a {dmin:.0f} m)"
+            if forzar:
+                r.avisos.append(msg + " [forzado]")
+            else:
+                r.motivo = msg + ": agrega radio_m en cauces_alias.json o usa --forzar"
+                return r
+        elif dmin > DIST_OK_M:          # aceptado por el radio_m del alias: queda dicho en la nota
+            cercana = min(r.distancias, key=lambda d: d["m"])
+            r.avisos.append(f"la estación más cercana ({cercana['estacion']}) queda a {dmin:.0f} m del trazo "
+                            f"(aceptado por radio_m del alias)")
     if r.km_declarado:
         razon = r.km / r.km_declarado
         if razon > KM_MAX:
@@ -388,7 +652,8 @@ def completar(r: Resultado, nombre: str, radio: int, recorte_km: float | None = 
             else:
                 r.motivo = msg
                 return r
-        if razon < KM_MIN and not recorte_km:
+        # con excluir_cerca_de quedar corto es lo esperado: su aviso ya dice los km que quedan
+        if razon < KM_MIN and not recorte_km and not r.alias.get("excluir_cerca_de"):
             r.avisos.append(f"{r.km} km frente a {r.km_declarado} km declarados ({razon:.0%})")
     return r
 
@@ -452,8 +717,14 @@ values (%(rio_ana)s, %(rio)s, %(nombre)s, %(departamento)s, %(estaciones)s, %(es
         st_multi(st_simplifypreservetopology(st_setsrid(st_geomfromgeojson(%(geom)s), 4326), 0.00045)),
         %(fuente)s, %(fuente_url)s, %(licencia)s, %(atribucion)s, %(fecha_fuente)s, %(url_consulta)s, %(bytes)s)
 on conflict (rio_ana) do update set
-  rio = excluded.rio, nombre = excluded.nombre, departamento = excluded.departamento, estaciones = excluded.estaciones,
-  estaciones_senamhi = excluded.estaciones_senamhi, capa = excluded.capa, nombre_capa = excluded.nombre_capa,
+  rio = excluded.rio, nombre = excluded.nombre, departamento = excluded.departamento,
+  -- sin --reemplazar-estaciones las listas se suman a las que ya tenía (caudal_actual solo guarda ayer y hoy)
+  estaciones = case when %(reemplazar)s then excluded.estaciones else
+    array(select distinct e from unnest(coalesce(rio_cauce.estaciones, '{}') || excluded.estaciones) as t(e) order by e) end,
+  estaciones_senamhi = case when %(reemplazar)s then excluded.estaciones_senamhi else
+    array(select distinct e from unnest(coalesce(rio_cauce.estaciones_senamhi, '{}') || excluded.estaciones_senamhi)
+          as t(e) order by e) end,
+  capa = excluded.capa, nombre_capa = excluded.nombre_capa,
   codigos = excluded.codigos, tramos = excluded.tramos, km = excluded.km, km_declarado = excluded.km_declarado,
   dist_estacion_m = excluded.dist_estacion_m, distancias = excluded.distancias, alias = excluded.alias,
   nota = excluded.nota, geom = excluded.geom, geom_lejos = excluded.geom_lejos, fuente = excluded.fuente,
@@ -486,8 +757,15 @@ def leer_bd(conn) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
 
 
 def fila(r: Resultado) -> dict:
-    """La fila de rio_cauce (geometrías como GeoJSON para st_geomfromgeojson)."""
+    """
+    La fila de rio_cauce (geometrías como GeoJSON para st_geomfromgeojson). Un río sin estación
+    (solo_trazo) queda con estaciones y estaciones_senamhi vacías, distancias [] y dist_estacion_m nulo;
+    su alias solo si el nombre en la capa no es el mismo río ('Río Moche' para 'Moche' no lo es).
+    """
     o = r.objetivo
+    alias = r.alias.get("nombre")
+    if o.solo_trazo and alias and nombre_normalizado(alias) == nombre_normalizado(o.rio):
+        alias = None
     return {
         "rio_ana": o.rio_ana, "rio": o.rio, "nombre": r.nombre,
         "departamento": ", ".join(sorted(o.departamentos)) or "s.d.",
@@ -495,7 +773,7 @@ def fila(r: Resultado) -> dict:
         "capa": r.capa.clave, "nombre_capa": r.nombre_capa, "codigos": [t.codigo for t in r.tramos],
         "tramos": len(r.tramos), "km": r.km, "km_declarado": r.km_declarado, "dist_estacion_m": r.dist_min_m,
         "distancias": json.dumps(r.distancias, ensure_ascii=False),
-        "alias": r.alias.get("nombre"), "nota": "; ".join(r.avisos) or None,
+        "alias": alias, "nota": "; ".join(r.avisos) or None,
         "geom": json.dumps({"type": "MultiLineString", "coordinates": r.lineas}),
         "fuente": r.capa.fuente, "fuente_url": r.capa.fuente_url, "licencia": ana_rios.LICENCIA,
         "atribucion": r.capa.atribucion, "fecha_fuente": r.capa.fecha_fuente,
@@ -503,10 +781,15 @@ def fila(r: Resultado) -> dict:
     }
 
 
-def aplicar(conn, filas: list[dict], conservar: list[str], podar: bool = False) -> int:
-    """Upsert de las filas en la transacción de conn (sin commit). Con podar borra lo que no esté en conservar."""
+def aplicar(conn, filas: list[dict], conservar: list[str], podar: bool = False,
+            reemplazar_estaciones: bool = False) -> int:
+    """
+    Upsert de las filas en la transacción de conn (sin commit). Las listas de estaciones de una fila que
+    ya existe se suman a las nuevas, salvo con reemplazar_estaciones. Con podar borra lo que no esté en
+    conservar.
+    """
     with conn.cursor() as cur:
-        cur.executemany(SQL_UPSERT, filas)
+        cur.executemany(SQL_UPSERT, [{**f, "reemplazar": reemplazar_estaciones} for f in filas])
         borrados = 0
         if podar:
             cur.execute(SQL_PODAR, (conservar,))
@@ -520,8 +803,10 @@ def linea_resumen(r: Resultado) -> str:
     if r.motivo:
         return f"SIN TRAZO  {o.rio_ana:<22} {r.motivo}"
     dist = ", ".join(f"{d['estacion']} {d['m']:.0f} m" for d in sorted(r.distancias, key=lambda d: d["m"])[:3])
+    if o.solo_trazo and r.dist_punto_m is not None:
+        dist = f"punto de {o.ciudad or o.rio} {r.dist_punto_m:.0f} m"
     decl = f" (decl. {r.km_declarado})" if r.km_declarado else ""
-    estado = "AVISO" if r.avisos else "OK"
+    estado = "SOLO TRAZO" if o.solo_trazo else ("AVISO" if r.avisos else "OK")
     origen = " [copia]" if r.desde_copia else ""
     texto = (f"{estado:<10} {o.rio_ana:<22} {r.capa.clave:<9} '{r.nombre_capa}' {len(r.tramos)} tramos "
              f"{r.km} km{decl} | {dist}{origen}")
@@ -529,13 +814,15 @@ def linea_resumen(r: Resultado) -> str:
 
 
 def resumen(resultados: list[Resultado], existentes: list[dict]) -> str:
-    ok = [r for r in resultados if r.ok and not r.avisos]
-    con_aviso = [r for r in resultados if r.ok and r.avisos]
+    ok = [r for r in resultados if r.ok and not r.avisos and not r.objetivo.solo_trazo]
+    con_aviso = [r for r in resultados if r.ok and r.avisos and not r.objetivo.solo_trazo]
+    solo = [r for r in resultados if r.ok and r.objetivo.solo_trazo]
     sin = [r for r in resultados if not r.ok]
     en_bd = {e["rio_ana"] for e in existentes}
     nuevos = [r.objetivo.rio_ana for r in resultados if r.ok and r.objetivo.rio_ana not in en_bd]
     sobran = sorted(en_bd - {r.objetivo.rio_ana for r in resultados})
-    partes = [f"{len(resultados)} ríos buscados: {len(ok)} bien, {len(con_aviso)} con aviso, {len(sin)} sin trazo",
+    partes = [f"{len(resultados)} ríos buscados: {len(ok)} bien, {len(con_aviso)} con aviso, {len(sin)} sin trazo"
+              + (f", {len(solo)} solo trazo (sin estación: {', '.join(r.objetivo.rio_ana for r in solo)})" if solo else ""),
               f"km totales: {round(sum(r.km for r in resultados if r.ok), 1)}; "
               f"vértices: {sum(sum(len(l) for l in r.lineas) for r in resultados if r.ok)}"]
     if sin:
@@ -543,14 +830,15 @@ def resumen(resultados: list[Resultado], existentes: list[dict]) -> str:
     if nuevos:
         partes.append(f"sin fila todavía en rio_cauce ({len(nuevos)}): " + ", ".join(nuevos))
     if sobran:
-        partes.append(f"en rio_cauce pero ya sin estación ni aviso ({len(sobran)}; se borran solo con --podar): "
-                      + ", ".join(sobran))
+        partes.append(f"en rio_cauce pero ya sin estación ni aviso ni solo_trazo ({len(sobran)}; se borran solo con "
+                      "--podar): " + ", ".join(sobran))
     return "\n".join(partes)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Carga el trazo de los ríos con estación de ANA o aviso de SENAMHI (rio_cauce).")
-    ap.add_argument("--rio", default=None, help="solo ese río (rio_ana o nombre literal de caudal_actual)")
+    ap = argparse.ArgumentParser(description="Carga el trazo de los ríos con estación de ANA o aviso de SENAMHI "
+                                             "y de los de solo_trazo (rio_cauce).")
+    ap.add_argument("--rio", default=None, help="solo ese río (rio_ana, nombre literal de caudal_actual o uno de solo_trazo)")
     ap.add_argument("--aplicar", action="store_true", help="escribe en la BD (sin esto es prueba en seco)")
     ap.add_argument("--forzar", action="store_true", help="guarda también los ríos que no pasan la validación de distancia o km")
     ap.add_argument("--recorte", type=float, default=None, metavar="KM", help="recorta el trazo a KM km de las estaciones")
@@ -558,6 +846,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sin-copia", action="store_true", help="no guarda copias en backend/data/cauces/")
     ap.add_argument("--copias", type=Path, default=COPIAS, metavar="DIR", help="carpeta de las copias")
     ap.add_argument("--podar", action="store_true", help="con --aplicar, borra los ríos que ya no se buscan")
+    ap.add_argument("--reemplazar-estaciones", action="store_true",
+                    help="con --aplicar, las listas de estaciones quedan solo con las de hoy (sin esto se suman)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if hasattr(sys.stdout, "reconfigure"):          # nombres con tilde en la consola de Windows
@@ -580,26 +870,30 @@ def main(argv: list[str] | None = None) -> int:
         pedido = slug(args.rio)
         objetivos = [o for o in objetivos if o.rio_ana == pedido or o.rio == args.rio]
         if not objetivos:
-            log.error("No hay ningún río '%s' en caudal_actual ni en los avisos", args.rio)
+            log.error("No hay ningún río '%s' en caudal_actual, en los avisos ni en solo_trazo", args.rio)
             return 1
-    log.info("%d ríos por buscar (%d estaciones de ANA, %d de SENAMHI)", len(objetivos),
-             sum(len(o.estaciones) for o in objetivos), sum(len(o.ces) for o in objetivos))
+    log.info("%d ríos por buscar (%d estaciones de ANA, %d de SENAMHI, %d sin estación por solo_trazo)",
+             len(objetivos), sum(len(o.estaciones) for o in objetivos), sum(len(o.ces) for o in objetivos),
+             sum(1 for o in objetivos if o.solo_trazo))
+    alias_rios = alias_por_rio(objetivos, alias)
 
     resultados: list[Resultado] = []
     for o in objetivos:
-        r = leer_copia(o, alias["rios"], args.copias) if args.desde_copia else None
+        r = leer_copia(o, alias_rios, args.copias) if args.desde_copia else None
         if r is not None:
-            r = completar(r, r.alias.get("nombre") or o.rio, int(r.alias.get("radio_m") or RADIO_M),
-                          args.recorte, args.forzar)
+            r = completar(r, r.alias.get("nombre") or o.rio, radio_de(o, r.alias), args.recorte, args.forzar,
+                          args.copias)
         else:
             try:
-                r = emparejar(o, alias["rios"], recorte_km=args.recorte, forzar=args.forzar)
+                r = emparejar(o, alias_rios, recorte_km=args.recorte, forzar=args.forzar, copias=args.copias)
             except (OSError, ValueError) as e:
-                r = Resultado(objetivo=o, alias=alias["rios"].get(o.rio_ana, {}), motivo=f"GeoSNIRH falló: {e}")
+                r = Resultado(objetivo=o, alias=alias_rios.get(o.rio_ana, {}), motivo=f"GeoSNIRH falló: {e}")
             if r.ok and not args.sin_copia:
                 guardar_copia(r, args.copias)
         resultados.append(r)
         print(linea_resumen(r), flush=True)
+    if args.rio:     # con --rio se compara solo con ese río: las demás filas no "sobran"
+        existentes = [e for e in existentes if e["rio_ana"] in {o.rio_ana for o in objetivos}]
     print(resumen(resultados, existentes), flush=True)
     if not args.aplicar:
         log.info("Prueba en seco: no se escribió nada. Usa --aplicar para guardar.")
@@ -614,7 +908,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not cur.fetchone()[0]:
                     log.error("Falta la tabla rio_cauce: aplica antes la migración rio_cauce (supabase/migrations/).")
                     return 2
-            borrados = aplicar(conn, filas, conservar, podar=args.podar)
+            borrados = aplicar(conn, filas, conservar, podar=args.podar,
+                               reemplazar_estaciones=args.reemplazar_estaciones)
     except RuntimeError as e:
         log.error("%s", e)
         return 2

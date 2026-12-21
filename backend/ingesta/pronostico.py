@@ -3,39 +3,48 @@ Pronóstico oficial de SENAMHI por localidad -> tabla pronostico_localidad (vist
 pronostico_vigente para el frontend).
 
 La tarea 'pronostico' (cada hora) llama a actualizar(), que:
-  1. Baja la página del país (backend/connectors/senamhi_pronostico.py): ~277 localidades con
-     3 a 5 días cada una. SENAMHI la renueva una vez por día hábil, de noche, así que casi
-     todas las corridas reescriben lo mismo; cada hora basta para tomar la nueva a tiempo.
-  2. Ubica cada localidad con el catálogo revisado backend/data/localidades_senamhi.json (la
-     página no trae coordenadas; lo arma backend/mapas/semilla_localidades.py). Un punto
-     fuera del Perú se descarta con un aviso. La que no está en el catálogo se guarda con
-     lat/lon null: la vista no la muestra y el latido la lista en sin_ubicacion.
+  1. Baja el pronóstico del país de la API del observatorio de SENAMHI
+     (backend/connectors/senamhi_pronostico.py): ~277 localidades con los días que quedan de
+     su última emisión (hoy cada una cubre 3). SENAMHI lo renueva una vez por día hábil, de
+     noche, así que casi todas las corridas reescriben lo mismo; cada hora basta para tomar el
+     nuevo a tiempo.
+  2. Ubica cada localidad con el catálogo revisado backend/data/localidades_senamhi.json (lo
+     arma backend/mapas/semilla_localidades.py; la API trae un punto por zona, pero sin revisar,
+     y no se usa). Un punto fuera del Perú se descarta con un aviso. La que no está en el
+     catálogo se guarda con lat/lon null: la vista no la muestra y el latido la lista en
+     sin_ubicacion.
   3. Clasifica cada día con backend/ingesta/lectura_pronostico.py (el texto manda; el ícono
      de SENAMHI solo suma o pone en duda).
   4. En una transacción, con un candado: upsert por (codigo, fecha) desde hoy (hora de Perú)
-     y purga de las fechas pasadas. Una emisión más vieja (una copia atrasada de la página)
-     no pisa una más nueva; la misma sí se reescribe.
+     y purga de las fechas pasadas. Una emisión más vieja (una copia atrasada de la API) no
+     pisa una más nueva; la misma sí se reescribe.
 
-Regla de "no borrar lo que no se pudo consultar": con la página caída o ilegible, o con el
+Regla de "no borrar lo que no se pudo consultar": con la API caída o ilegible, o con el
 catálogo ilegible (una coma de más al revisarlo a mano: las filas irían sin punto y pisarían
 los guardados), no se escribe ni se borra nada (ni siquiera la purga); el latido lo registra y
-la tarea termina con excepción. La vista deja de mostrar una emisión de más de 5 días.
+la tarea termina con excepción. La vista deja de mostrar una emisión de más de 5 días. Cuenta
+como ilegible también una API sin días desde hoy en ninguna localidad (la descarta el conector
+con la pista "¿SENAMHI no publicó?"): pasa si SENAMHI no emite en más días de los que cubre su
+emisión, como el lunes de un fin de semana largo, hasta la emisión de esa noche.
 
 Resumen del latido 'pronostico':
-  emision        fecha de la emisión leída (None si la página falló)
-  localidades    localidades legibles de la página
+  emision        fecha de la emisión leída (None si la API falló)
+  localidades    localidades con días legibles
   filas          días enviados al upsert (desde hoy)
   escritas       filas insertadas o actualizadas (menos que filas si la BD ya tenía una
                  emisión más nueva)
   purgadas       filas de fechas pasadas borradas
   sin_ubicacion  localidades sin punto en el catálogo (se guardan, no se muestran)
-  problemas      bloques o días de la página que no se entendieron
+  problemas      zonas o días de la API que no se entendieron, y si la emisión no se pudo
+                 verificar con el testigo del conector
   cajamarca      {fecha: {lluvia, posible, tormenta, nieve, sin_lluvia}} del departamento foco
                  (posible = "puede llover"; tormenta y nieve cuentan también las posibles)
   pais           lo mismo, de todo el país
-  fallas         'pagina' (caída o ilegible), 'catalogo' (no se pudo leer; no se escribe
-                 nada), 'migracion' (falta la tabla)
-  avisos         detalle: errores, puntos descartados, emisión atrasada...
+  fallas         'pagina' (la API caída o ilegible), 'catalogo' (no se pudo leer; no se
+                 escribe nada), 'migracion' (falta la tabla)
+  avisos         detalle: errores, puntos descartados, emisión atrasada (más de DIAS_ATRASO
+                 días: solo si la emisión cubre 4 o más; con 3, al cuarto la API ya no trae
+                 ningún día y la corrida falla)...
 
 Corrida suelta, dentro del contenedor worker:
     docker compose run --rm worker python -m backend.ingesta.pronostico
@@ -146,7 +155,8 @@ def filas(pron: fuente.Pronostico, catalogo: dict[str, dict], hoy: date) -> tupl
     """
     Parámetros de SQL_PRONOSTICO (solo los días desde hoy), las localidades sin ubicar y los
     avisos de las que cambiaron de nombre respecto del catálogo (el punto se usa igual: el
-    código es el de SENAMHI; el aviso es para revisar el catálogo).
+    código es el de SENAMHI; el aviso es para revisar el catálogo). Solo puntos del catálogo:
+    el de la API (loc.lat/lon) no está revisado.
     """
     out: list[dict] = []
     sin_ubicacion: list[str] = []
@@ -164,7 +174,7 @@ def filas(pron: fuente.Pronostico, catalogo: dict[str, dict], hoy: date) -> tupl
                 "departamento": _departamento(loc.nombre_senamhi), "emision": pron.emision,
                 "lat": punto["lat"], "lon": punto["lon"], "ubicacion": punto["ubicacion"]}
         for d in loc.dias:
-            if d.fecha < hoy:   # la página a veces trae el día de la emisión, que ya pasó
+            if d.fecha < hoy:   # un día que ya pasó (la API suele descartarlos sola)
                 continue
             out.append({**base, "fecha": d.fecha, "icono_senamhi": d.icono, "tmax": d.tmax, "tmin": d.tmin,
                         "texto": d.texto, **clasificar(d.icono, d.texto)})
@@ -197,7 +207,7 @@ def actualizar(ahora: datetime | None = None) -> dict:
     try:
         pron = fuente.pronostico_pais(hoy)
     except Exception as e:
-        log.error("Pronóstico SENAMHI: no se pudo leer la página: %s", _error(e))
+        log.error("Pronóstico SENAMHI: no se pudo leer la API: %s", _error(e))
         fallas.append("pagina")
         avisos.append(f"página: {_error(e)}")
 
@@ -253,7 +263,7 @@ def actualizar(ahora: datetime | None = None) -> dict:
 
     if "pagina" in fallas or "catalogo" in fallas:
         # El latido ya lo registró; la excepción hace que Celery marque la tarea como fallida.
-        que = "la página de pronóstico" if "pagina" in fallas else "el catálogo de localidades"
+        que = "la API de pronóstico" if "pagina" in fallas else "el catálogo de localidades"
         raise RuntimeError(f"Pronóstico SENAMHI: no se pudo leer {que}; no se guardó nada: " + " | ".join(avisos))
     if fallas or avisos:
         log.warning("Pronóstico SENAMHI con fallas o avisos: %s", resumen)

@@ -8,9 +8,16 @@ Los conectores NO importan este módulo: siguen siendo independientes.
 """
 from __future__ import annotations
 
+import logging
+import math
 import os
+import re
+import socket
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -31,6 +38,22 @@ class Ajustes:
     cors_origenes: tuple[str, ...]   # SIMPAC_CORS_ORIGENES, separados por coma
 
 
+def slugs_senamhi(texto: str) -> tuple[str, ...]:
+    """
+    SIMPAC_LLUVIA_DEPTS como slugs de SENAMHI ("cajamarca", "la-libertad", "san-martin"):
+    sin tildes, en minúsculas y con guiones. "Cajamarca" o "San Martín" valen igual; antes
+    "Cajamarca" no coincidía con ningún slug y la ingesta guardaba 0 series sin avisar.
+    """
+    slugs = []
+    for parte in (texto or "").split(","):
+        sin_tildes = "".join(c for c in unicodedata.normalize("NFKD", parte)
+                             if not unicodedata.combining(c))
+        slug = re.sub(r"[\s_]+", "-", sin_tildes.strip().lower())
+        if slug and slug not in slugs:
+            slugs.append(slug)
+    return tuple(slugs)
+
+
 @lru_cache
 def ajustes() -> Ajustes:
     return Ajustes(
@@ -39,9 +62,7 @@ def ajustes() -> Ajustes:
         supabase_publishable_key=os.environ.get("SUPABASE_PUBLISHABLE_KEY", ""),
         supabase_db_url=os.environ.get("SUPABASE_DB_URL") or None,
         snapshot_ttl=int(os.environ.get("SNAPSHOT_TTL", "900")),
-        lluvia_deptos=tuple(
-            d.strip() for d in os.environ.get("SIMPAC_LLUVIA_DEPTS", "cajamarca").split(",") if d.strip()
-        ),
+        lluvia_deptos=slugs_senamhi(os.environ.get("SIMPAC_LLUVIA_DEPTS", "cajamarca")),
         llm_key=(os.environ.get("SIMPAC_LLM_KEY") or os.environ.get("ANTHROPIC_API_KEY") or "").strip(),
         llm_modelo=(os.environ.get("SIMPAC_LLM_MODELO") or "").strip() or LLM_MODELO_DEFECTO,
         cors_origenes=origenes_cors(os.environ.get("SIMPAC_CORS_ORIGENES")),
@@ -101,3 +122,70 @@ def ajustes_push() -> AjustesPush:
         credenciales=credenciales,
         proyecto=(os.environ.get("FIREBASE_PROYECTO") or "").strip(),
     )
+
+
+# ---------------------------------------------------------------------------------------
+# Worker: qué programa beat (backend/tareas.py) y cómo se conecta a la BD (backend/db.py).
+# Solo el worker y los cargadores las usan.
+# ---------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class AjustesWorker:
+    # SIMPAC_TAREAS tal cual (sin valor = 'todas'): la interpreta backend/tareas.py, donde está su sintaxis.
+    tareas: str
+    # SIMPAC_ESCRITOR: application_name de las conexiones a la BD. El latido de cada tarea lo guarda en
+    # resumen.escritor: con dos workers dice cuál escribió. Por defecto 'sifec-worker@<hostname>'.
+    escritor: str
+    # SIMPAC_DB_STATEMENT_TIMEOUT_S: tope de cada sentencia, en segundos (0 = sin tope).
+    limite_sentencia_s: float
+    # SIMPAC_DB_LOCK_TIMEOUT_S: espera máxima por un candado, también por el pg_advisory_xact_lock con
+    # que empieza cada tarea (0 = sin tope).
+    limite_candado_s: float
+
+
+TAREAS_DEFECTO = "todas"
+LIMITE_SENTENCIA_DEFECTO_S = 300.0
+LIMITE_CANDADO_DEFECTO_S = 120.0
+APPLICATION_NAME_MAX = 63   # Postgres guarda hasta 63 bytes (NAMEDATALEN - 1) y corta el resto
+
+
+@lru_cache
+def ajustes_worker() -> AjustesWorker:
+    return AjustesWorker(
+        tareas=(os.environ.get("SIMPAC_TAREAS") or "").strip() or TAREAS_DEFECTO,
+        escritor=nombre_escritor(os.environ.get("SIMPAC_ESCRITOR")),
+        limite_sentencia_s=segundos(os.environ.get("SIMPAC_DB_STATEMENT_TIMEOUT_S"),
+                                    LIMITE_SENTENCIA_DEFECTO_S, "SIMPAC_DB_STATEMENT_TIMEOUT_S"),
+        limite_candado_s=segundos(os.environ.get("SIMPAC_DB_LOCK_TIMEOUT_S"),
+                                  LIMITE_CANDADO_DEFECTO_S, "SIMPAC_DB_LOCK_TIMEOUT_S"),
+    )
+
+
+def nombre_escritor(texto: str | None, host: str | None = None) -> str:
+    """
+    SIMPAC_ESCRITOR como application_name: solo ASCII imprimible (Postgres cambia lo demás por '?' o por
+    códigos) y hasta 63 caracteres. Vacío: 'sifec-worker@<hostname>' (en Docker el hostname es el id del
+    contenedor; docker-compose.yml pone 'sifec-local' y en Railway va 'sifec-railway').
+    """
+    def limpio(s: str) -> str:
+        return "".join(c for c in s if " " <= c <= "~").strip()[:APPLICATION_NAME_MAX].strip()
+
+    return (limpio(texto or "")
+            or limpio(f"sifec-worker@{socket.gethostname() if host is None else host}")
+            or "sifec-worker")
+
+
+def segundos(texto: str | None, defecto: float, variable: str) -> float:
+    """
+    '300' o '2.5' -> segundos; vacío -> `defecto`; 0 = sin tope. Un valor ilegible, negativo o infinito
+    vale `defecto` y queda en el log: una variable mal escrita no debe tumbar todas las tareas.
+    """
+    if texto is None or not texto.strip():
+        return defecto
+    try:
+        valor = float(texto.strip())
+    except ValueError:
+        valor = math.nan
+    if not math.isfinite(valor) or valor < 0:
+        log.warning("%s=%r no es una cantidad de segundos (0 o más): se usa %g", variable, texto, defecto)
+        return defecto
+    return valor
