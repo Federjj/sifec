@@ -118,6 +118,14 @@ test("solo aviso amarillo de lluvia o aviso naranja de mañana: no sube, se menc
   assert.equal(notaZonas([{ rio: RIO, estado: e }]), "Ningún río vigilado tiene señales ahora. Toca una zona para ver qué pasó antes.");
 });
 
+test("notaZonas: con más de un río con señales dice cuántos más, con el plural bien escrito", () => {
+  const rojo = { ca: 1, numero: 1700, sentido: "crecida", nivel: 4, valor: 30.17, unidad: "m3/s", fin: "2026-10-03T21:00:00Z", url: "https://www.senamhi.gob.pe/?p=x" };
+  const e = estadoZona({ caudal: CAUDAL, senal: senal({ avisos_hidro: [rojo] }), ahora: AHORA });
+  const otro = (id) => ({ rio: { ...RIO, id, nombre: `Río ${id}` }, estado: e });
+  assert.equal(notaZonas([{ rio: RIO, estado: e }, otro("A")]), "Río Mashcón: aviso hidrológico rojo de SENAMHI. Y 1 río más con señales.");
+  assert.equal(notaZonas([{ rio: RIO, estado: e }, otro("A"), otro("B")]), "Río Mashcón: aviso hidrológico rojo de SENAMHI. Y 2 ríos más con señales.");
+});
+
 test("lluvia medida sobre la referencia en la cuenca = atentos (no es aviso oficial)", () => {
   const e = estadoZona({ caudal: CAUDAL, senal: senal({ lluvia_cuenca: [{ ...GORE_SECO, pp_1h: 7.2, pp_6h: 7.2 }] }), ahora: AHORA });
   assert.equal(e.nivel, "atentos");

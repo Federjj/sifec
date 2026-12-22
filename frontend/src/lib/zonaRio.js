@@ -455,7 +455,8 @@ export function notaZonas(rios) {
     return `${sinMedir.length === 1 ? `${sinMedir[0].rio.nombre} no tiene` : `${sinMedir.length} ríos vigilados no tienen`} medición reciente de ANA: no se puede decir si tiene${sinMedir.length === 1 ? "" : "n"} señales. Toca una zona para ver qué pasó antes.`;
   if (!activos.length) return "Ningún río vigilado tiene señales ahora. Toca una zona para ver qué pasó antes.";
   const { texto } = fraseCorta(activos[0].rio, activos[0].estado);
-  return activos.length > 1 ? `${texto} Y ${activos.length - 1} río más con señales.` : texto;
+  const mas = activos.length - 1;
+  return mas > 0 ? `${texto} Y ${mas} ${mas === 1 ? "río" : "ríos"} más con señales.` : texto;
 }
 
 // "’14" (año corto) de un incidente
