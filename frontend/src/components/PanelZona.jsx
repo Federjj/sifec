@@ -32,7 +32,7 @@ import { useQuebrada } from "@/hooks/useQuebrada";
 import { ENLACES_SENAMHI } from "@/map/enlacesSenamhi";
 import { ATRIBUCION_SENAMHI } from "@/map/senamhi";
 import { botonAlertas } from "@/lib/botonAlertas";
-import { FRASES_RIO_PAIS } from "@/lib/lenguaje";
+import { FRASES_RIO_PAIS, cerrarFrase } from "@/lib/lenguaje";
 import { cn } from "@/lib/utils";
 import { LEJOS_M, TONOS, resumenServidor } from "@/lib/zonaAhora";
 import { fraseCorta } from "@/lib/zonaRio";
@@ -305,7 +305,7 @@ export default function PanelZona({
           {/* los avisos, con su nombre oficial y el color con el que cuentan para tu zona */}
           {avisosZona.map((a) => (
             <Dice key={a.referencia} Icono={Megaphone} tinta={TONOS[a.nivelEfectivo ?? a.nivel]?.tinta}>
-              <span className="font-medium">{a.etiqueta} (según SENAMHI):</span> {a.detalle}.{" "}
+              <span className="font-medium">{a.etiqueta} (según SENAMHI):</span> {cerrarFrase(a.detalle)}{" "}
               <a href={urlAviso(a.referencia)} target="_blank" rel="noopener noreferrer" className="enlace whitespace-nowrap">
                 Ver el aviso oficial
               </a>
@@ -317,7 +317,7 @@ export default function PanelZona({
                 {h.etiqueta}
                 {h.rio ? ` por el río ${h.rio}` : ""}:
               </span>{" "}
-              {h.detalle}.{" "}
+              {cerrarFrase(h.detalle)}{" "}
               <a href={ENLACES_SENAMHI.hidrologicos} target="_blank" rel="noopener noreferrer" className="enlace whitespace-nowrap">
                 Ver el aviso oficial
               </a>

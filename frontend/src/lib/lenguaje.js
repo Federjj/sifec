@@ -167,6 +167,14 @@ export const nombreRioAna = (rio) =>
 // Cierra una frase con un punto, sin duplicarlo: la unidad "m s. n. m." ya termina en punto.
 const conPunto = (t) => (t.endsWith(".") ? t : `${t}.`);
 
+// Lo mismo para un texto que llega de afuera (el detalle de un aviso): sin espacios a los lados, sin
+// un segundo punto si ya cierra con ".", "!", "?" o "…" ("…(estación Cacao)." queda igual; "…del 22
+// al 23 dic" pasa a "…del 22 al 23 dic.") y vacío si no hay texto.
+export const cerrarFrase = (t) => {
+  const s = String(t ?? "").trim();
+  return !s || /[.!?…]$/.test(s) ? s : `${s}.`;
+};
+
 // Todo lo que el mapa dice de una estación de río. `estado` decide el color.
 export function textoRio(c) {
   const unidad = unidadRio(c.unidad);

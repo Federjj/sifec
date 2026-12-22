@@ -2,8 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
-  FRASES_RIO_PAIS, desdeLectura, estadoConFrase, resumenLluvia, resumenSinRepetir, sinDatosEstacion, textoRio, textosSinMedicion,
+  FRASES_RIO_PAIS, cerrarFrase, desdeLectura, estadoConFrase, resumenLluvia, resumenSinRepetir, sinDatosEstacion, textoRio, textosSinMedicion,
 } from "./lenguaje.js";
+
+test("cerrarFrase: un solo punto al final del detalle de un aviso", () => {
+  // el detalle del aviso hidrológico ya trae su punto: antes salía "(estación Cacao).. Ver el aviso oficial"
+  assert.equal(
+    cerrarFrase("SENAMHI emitió un aviso hidrológico amarillo por crecida del río Chunchuca (estación Cacao)."),
+    "SENAMHI emitió un aviso hidrológico amarillo por crecida del río Chunchuca (estación Cacao).",
+  );
+  assert.equal(cerrarFrase("Lluvias de ligera a moderada intensidad, del 22 al 23 dic"), "Lluvias de ligera a moderada intensidad, del 22 al 23 dic.");
+  assert.equal(cerrarFrase("  ¿Llueve?  "), "¿Llueve?");
+  assert.equal(cerrarFrase("Sigue lloviendo…"), "Sigue lloviendo…");
+  assert.equal(cerrarFrase(null), "");
+  assert.equal(cerrarFrase("   "), "");
+});
 
 const MASHCON = { estacion: "Mashcón", rio: "Mashcon", unidad: "m³/s", umbral_alerta: 14, umbral_emergencia: 18, tendencia: "Ascendente" };
 
