@@ -152,6 +152,11 @@ test("aviso hidrológico de SENAMHI: amarillo atentos, naranja alerta, rojo emer
   assert.equal(estadoZona({ senal: senal({ avisos_hidro: [{ ...h, nivel: 2 }] }), ahora: AHORA }).nivel, "atentos");
   assert.equal(estadoZona({ senal: senal({ avisos_hidro: [{ ...h, sentido: "descenso" }] }), ahora: AHORA }).nivel, "sin_senales");
   assert.equal(estadoZona({ senal: senal({ avisos_hidro: [{ ...h, fin: "2026-10-03T01:00:00Z" }] }), ahora: AHORA }).nivel, "sin_senales");
+  // una cota llega como "m.s.n.m" y se escribe "m s. n. m.": sin un segundo punto al final; sin unidad no dice "null"
+  const cota = estadoZona({ senal: senal({ avisos_hidro: [{ ...h, valor: 3812.456, unidad: "m.s.n.m" }] }), ahora: AHORA });
+  assert.match(cota.senales[0].texto, /La estación registró 3812,46 m s\. n\. m\.$/);
+  const sinUnidad = estadoZona({ senal: senal({ avisos_hidro: [{ ...h, unidad: null }] }), ahora: AHORA });
+  assert.match(sinUnidad.senales[0].texto, /La estación registró 30,17\.$/);
 });
 
 test("sin caudal ni señales: sin_senales y se dice que ANA no tiene medición", () => {

@@ -207,7 +207,8 @@ export function estadoZona({
   if (hidro) {
     const indeterminado = hidro.sentido !== "crecida";
     const color = COLOR[hidro.nivel];
-    const valor = hidro.valor != null ? ` La estación registró ${num(hidro.valor)} ${unidadRio(hidro.unidad)}.` : "";
+    // la cota se escribe "m s. n. m.": la frase no lleva un segundo punto; sin unidad no se dice "null"
+    const valor = hidro.valor != null ? ` ${conPunto(`La estación registró ${[num(hidro.valor), unidadRio(hidro.unidad)].filter(Boolean).join(" ")}`)}` : "";
     const vigencia = conPunto(`Aviso N.º ${hidro.numero}${hidro.fin ? `, vigente hasta el ${diaHora(hidro.fin)}` : ""}`);
     senales.push({ clave: "hidro", nivel: nivelDeAvisoHidro(hidro), titulo: `Aviso hidrológico ${color} de SENAMHI para el río`,
       texto: indeterminado ? `${FRASE_INDETERMINADO(color)} ${vigencia}${valor}` : `${vigencia}${valor}`, url: hidro.url, color, indeterminado });
