@@ -501,7 +501,8 @@ export function frasePrevision({ efectivo, oficial, dia }, depto) {
 //                   sola vez la tarjeta de la zona o la nota de la página Alertas, con la fecha del país). El
 //                   de un solo departamento (ANA llega al resto del país y sus estaciones no publican hace más
 //                   de 30 h: lib/salud.js corteLargoZona), tampoco: lo dicen ellas con la fecha del departamento
-//   avisosCaidos    SIFEC no pudo leer los avisos de SENAMHI (no se afirma "no hay avisos")
+//   avisosCaidos    SIFEC no pudo leer los avisos de SENAMHI (no se afirma "no hay avisos" y la zona no
+//                   queda en "normal": "sin_dato", motivo "avisos_sin_leer")
 //   avisosSinConfirmar  no se sabe si SIFEC los pudo leer (sin latido de la tarea de avisos: aún no
 //                   llegó o no se pudo consultar; lib/salud.js lectorSinConfirmar): tampoco se afirma
 //                   "no hay avisos", pero sin decir que fallaron
@@ -509,7 +510,8 @@ export function frasePrevision({ efectivo, oficial, dia }, depto) {
 //                   hora y referencia, de la zona y del resto, y si esas lecturas ya pasaron por la regla
 // `opciones`: { hoy, ahora } para las fechas de los textos (pruebas).
 // Además de los textos y niveles, devuelve motivoSinDato (por qué la zona quedó "Sin datos": null |
-// "cargando" | "error" | "sin_zona" | "rios_cargando" | "rios_error" | "rios_sin_medicion" |
+// "cargando" | "error" | "sin_zona" | "avisos_sin_leer" (lo medido diría "normal", pero los avisos de
+// SENAMHI no se pudieron leer: avisosCaidos) | "rios_cargando" | "rios_error" | "rios_sin_medicion" |
 // "solo_bajas" (ANA solo midió estaciones de nivel bajo; la lluvia, en lluviaZona) | "sin_cobertura" |
 // "lluvia_sin_revisar"), anaDesde (ISO de la última medición de ANA de la zona
 // cuando sus ríos no tienen medición reciente; null si no aplica) y nivelSinAvisos: el nivel de la
@@ -661,10 +663,18 @@ export function frasesEstado(
 
   // sin filas de alerta, lo que dicen las mediciones: verde solo con algo medido
   const nivelBase = riosCargando || sinMedicion || sinCobertura || soloBajas ? "sin_dato" : "normal";
-  const nivelLocal = aqui.length ? nivelDeAlertas(aqui) : nivelBase;
+  const nivelMedido = aqui.length ? nivelDeAlertas(aqui) : nivelBase;
+  // Con el lector de avisos de SENAMHI parado (lib/salud.js lectorFalla), lo medido no alcanza para decir
+  // "normal": puede haber un aviso que SIFEC no leyó. La zona queda "sin_dato" (motivo "avisos_sin_leer"),
+  // como la tarjeta (lib/zonaAhora.js, origen "fuente_caida") y el titular del servidor
+  // (backend/ingesta/titular.py: una falta que afecta el nivel). Un aviso o más no cambia, ni nivelSinAvisos.
+  const avisosCaidos = Boolean(cobertura?.avisosCaidos);
+  const sinAvisosLeidos = nivelMedido === "normal" && avisosCaidos;
+  const nivelLocal = sinAvisosLeidos ? "sin_dato" : nivelMedido;
   let motivoSinDato = null;
   if (nivelLocal === "sin_dato") {
     if (!depto) motivoSinDato = "sin_zona";
+    else if (sinAvisosLeidos) motivoSinDato = "avisos_sin_leer";
     else if (riosCargando) motivoSinDato = "rios_cargando";
     else if (errorRios) motivoSinDato = "rios_error";
     else if (sinMedicion) motivoSinDato = "rios_sin_medicion";
@@ -676,7 +686,6 @@ export function frasesEstado(
   // "no hay" solo de lo que se pudo revisar: sin la tabla de avisos de SENAMHI o sin datos de ANA no
   // se afirma que no haya avisos o alertas de ríos
   const resto = depto ? "En el resto del país" : "En el país";
-  const avisosCaidos = Boolean(cobertura?.avisosCaidos);
   const avisosSinConfirmar = avisosCaidos || Boolean(cobertura?.avisosSinConfirmar);
   const anaAtrasada = Boolean(cobertura?.anaAtrasada);
   let pais;

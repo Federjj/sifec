@@ -197,19 +197,23 @@ export function textoMetros(m) {
 
 // Si el mapa de zonas del río cubre el lugar: estás dentro, o la zona no queda más de 2 km más lejos
 // que el propio río. Si no, las zonas son de otro tramo (Huánuco a 0,6 km del Huallaga y a 56 km de
-// su zona estimada, que es la de Tingo María) y decir "fuera de la zona" sería una calma falsa.
+// su zona estimada, que es la de Tingo María) y decir a cuánto queda la zona confundiría.
 export function zonaCubre(d) {
   if (!d?.zona) return false;
   if (d.zona.dentro) return true;
   return d.zona.metros != null && d.metrosRio != null && d.zona.metros <= d.metrosRio + MARGEN_TRAMO_M;
 }
 
-// Chips de distancia de la tarjeta: [{ clave, texto, nivel? }] (nivel pinta el chip de la zona).
+// Chips de distancia de la tarjeta: [{ clave, texto, nivel?, dentro? }] (nivel pinta el chip de la zona).
 //   d = distancias(...)  rio = el río más cercano  nivelZona = r.estado.nivel (zonaRio)
 // Un río del país con trazo de ANA (rio.trazado, ver riosTrazados) dice "(trazo de ANA)" al lado de
 // la distancia y, si tiene zonas en rio_cauce_zona_mapa, "(estimación SIFEC con el relieve)" en el
-// chip de la zona; el Mashcón conserva sus textos de siempre. Sin zona que cubra el lugar no hay chip
-// de zona (chipSinZonas dice por qué).
+// chip de la zona; el Mashcón dice lo mismo sin los paréntesis. Sin zona que cubra el lugar no hay
+// chip de zona (chipSinZonas dice por qué).
+// Fuera de la zona el chip solo dice a cuánto queda ("A 940 m de la zona que podría inundarse"), sin
+// color: nunca afirma que ahí no llega el agua (la zona es una estimación; en 2017 el río Piura se
+// desbordó dentro de la ciudad). Dentro va en el color del nivel del río solo si es un peligro (aviso o
+// más); sin señales, sin nivel (TuZona le da un relleno neutro): nunca en verde.
 export function chipsDistancia(d, rio, nivelZona = "sin_senales") {
   if (!d || !rio) return [];
   const chips = [];
@@ -229,24 +233,15 @@ export function chipsDistancia(d, rio, nivelZona = "sin_senales") {
     );
   }
   if (d.zona && d.metrosRio != null && d.metrosRio <= LEJOS_M && zonaCubre(d)) {
-    const nivel = DE_ZONA[nivelZona] ?? "normal";
-    const cerca = d.zona.metros != null && d.zona.metros < 1000;
-    if (rio.trazado)
-      chips.push(
-        d.zona.dentro
-          ? { clave: "zona", texto: FRASES_RIO_PAIS.dentroZona, nivel, dentro: true }
-          : cerca
-            ? { clave: "zona", texto: `Fuera de la zona que podría inundarse, a ${textoMetros(d.zona.metros)} (estimación SIFEC con el relieve)`, nivel: "normal" }
-            : { clave: "zona", texto: FRASES_RIO_PAIS.fueraZona, nivel: "normal" }
-      );
-    else
-      chips.push(
-        d.zona.dentro
-          ? { clave: "zona", texto: "Dentro de la zona que podría inundarse", nivel, dentro: true }
-          : cerca
-            ? { clave: "zona", texto: `Fuera de la zona que podría inundarse (a ${textoMetros(d.zona.metros)})`, nivel: "normal" }
-            : { clave: "zona", texto: "Fuera de la zona que podría inundarse", nivel: "normal" }
-      );
+    if (d.zona.dentro) {
+      const nivel = DE_ZONA[nivelZona];
+      const texto = rio.trazado ? FRASES_RIO_PAIS.dentroZona : "Dentro de la zona que podría inundarse";
+      chips.push(nivel && nivel !== "normal" ? { clave: "zona", texto, nivel, dentro: true } : { clave: "zona", texto, dentro: true });
+    } else {
+      // zonaCubre: fuera de la zona, sus metros siempre se conocen
+      const trasZona = ` ${rio.trazado ? FRASES_RIO_PAIS.aZona : "de la zona que podría inundarse"}`;
+      chips.push({ clave: "zona", texto: `A ${textoMetros(d.zona.metros)}${trasZona}`, metros: d.zona.metros, antes: "A ", despues: trasZona });
+    }
   }
   return chips;
 }
@@ -788,7 +783,7 @@ const enEstacion = (principal) => {
 // `opciones` (todas opcionales; calcularZona las pasa):
 //   origen        [lat, lon]; sin `principal`, el río principal sale de rioPrincipal(rios, origen)
 //   principal     el río que manda ({ rio, estado, lectura?, trazado? }) o null
-//   nivelLocal    el nivel base de la zona (p.nivelLocal o el de las filas en el punto: filasEnPunto)
+//   nivelLocal    el nivel base de la zona (nivelLocalDe(p) o el de las filas en el punto: filasEnPunto)
 //   avisosAqui    los avisos que cubren la zona ([{ nivel, oficial?, parcial? }]; p.avisosAqui)
 //   riosAqui      ríos de ANA de la zona en alerta (p.riosAqui sin los lejanos)
 //   hidroAqui     avisos hidrológicos de SENAMHI de la zona que cuentan enteros ([{ nivel, color, rio,
@@ -842,7 +837,7 @@ export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
   const {
     origen = null,
     principal = rioPrincipal(rios, origen),
-    nivelLocal = p?.nivelLocal ?? "sin_dato",
+    nivelLocal = nivelLocalDe(p),
     avisosAqui: avisos0 = (p?.avisosAqui ?? []).map(avisoDeP),
     riosAqui = p?.riosAqui?.map((r) => ({ ...r, nivel: r.nivelEfectivo ?? r.nivel })),
     hidroAqui = (p?.hidroAqui ?? []).map(hidroDeP),
@@ -1123,7 +1118,7 @@ export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
     // el lugar del que habla la calma, con la regla del chip del mapa (Mapa.jsx lugarNivel): el
     // departamento si su nivel es el de la tarjeta; si no (un aviso en otra parte del departamento),
     // tu ubicación (GPS) o la ciudad elegida. Nunca "Tranquilo en Lima" con un aviso en Lima.
-    const lugar = p?.nivelLocal == null || p.nivelLocal === nivel ? depto : porGps ? "tu ubicación" : ciudad || depto;
+    const lugar = p?.nivelLocal == null || nivelLocalDe(p) === nivel ? depto : porGps ? "tu ubicación" : ciudad || depto;
     const noCubre = lugar === "tu ubicación" ? "no llega hasta aquí" : `no cubre ${porGps ? "tu ubicación" : "el centro de la ciudad"}`;
     // con un aviso que todavía no rige (la previsión de los días que vienen), "vigentes ahora"
     const ahoraTxt = hayProximo ? " vigentes ahora" : "";
@@ -1406,6 +1401,36 @@ export function senamhiDelRio(filas, rio, origen, ahora = new Date()) {
   };
 }
 
+// La hidrometría de SENAMHI de un río para el tono de sus zonas en el mapa (lib/cauces.js tonoZona; la capa
+// map/layers/zonasRio.js), con la regla de la calma de la tarjeta (senamhiNormal de calcularZona) y del titular
+// (backend/ingesta/titular.py senamhi_sin_marca): sin una medición de ANA que valga, el río está en nivel normal
+// "según la hidrometría de SENAMHI" si sus estaciones con lectura fresca (FRESCO_SENAMHI_H) y nivel están todas en
+// normal y ninguna estación de su departamento (de ninguno, si el río cruza varios) marca amarillo, naranja o
+// rojo. Lo que marca SENAMHI nunca sube el nivel ni da color a la zona: se dice literal.
+//   delRio   filas de hidro_senamhi_actual de las estaciones del río (map/luzRio.js estacionesSenamhiDelTrazo,
+//            o hidroSenamhi.js estacionesDelRio para un río vigilado)
+//   deptos   filas de hidro_senamhi_actual de su departamento o departamentos
+//   -> null sin estaciones del río con lectura fresca y nivel; si no, { normal, enNormal, marca }:
+//      normal    { estacion (la de lectura más nueva), hora, estaciones (cuántas del río) } si vale la calma
+//      enNormal  lo mismo, con las del río en normal pero una del departamento marcando (no vale la calma)
+//      marca     { texto, nivel, delRio, depto }: lo que marca la más alta de las del río (delRio) o, con las del
+//                río en normal, la más alta del departamento (depto: el de esa estación); null si nada marca
+export function senamhiDeZona(delRio = [], deptos = [], ahora = new Date()) {
+  const frescas = (delRio ?? []).filter((f) => {
+    const e = estadoHidroSenamhi(f, ahora);
+    return e.fresca && e.nivel;
+  });
+  if (!frescas.length) return null;
+  const propia = marcaSenamhi(frescas, ahora);
+  if (propia) return { normal: null, enNormal: null, marca: { texto: propia.texto, nivel: propia.nivel, delRio: true, depto: propia.depto } };
+  const t = (f) => Date.parse(f.fecha_hora ?? "") || 0;
+  const nueva = frescas.reduce((a, b) => (t(b) > t(a) ? b : a));
+  const normal = { estacion: nombreEstacionSenamhi(nueva.estacion), hora: horaPeru(nueva.fecha_hora, fechaPeru(new Date(ahora))), estaciones: frescas.length };
+  const delDepto = marcaSenamhi(deptos, ahora);
+  if (delDepto) return { normal: null, enNormal: normal, marca: { texto: delDepto.texto, nivel: delDepto.nivel, delRio: false, depto: delDepto.depto } };
+  return { normal, enNormal: null, marca: null };
+}
+
 // Lo que marca la red hidrométrica de SENAMHI en `filas` (las del departamento) con lectura fresca, como
 // titular.py _marca_senamhi lo agrega a la falta de ANA: la más alta y, a igual nivel, por nombre, con
 // cuántas más y en qué colores («SENAMHI marca en naranja su estación Puerto Inca, del río Pachitea (y 1
@@ -1435,6 +1460,8 @@ function marcaSenamhi(filas, ahora) {
     texto: `${e.texto}${otras.length ? ` (y ${otras.length} ${otras.length === 1 ? "estación" : "estaciones"} más en ${colores})` : ""}`,
     larga: e.texto,
     corta: `SENAMHI marca en ${e.nivel} ${rio ? `el río ${rio}` : nombre ? `su estación ${nombre}` : "una estación"}`,
+    nivel: e.nivel,
+    depto: String(f.departamento ?? "").trim() || null,
   };
 }
 
@@ -1523,6 +1550,54 @@ export function medidorSuelto(sueltas = [], origen = null) {
   };
 }
 
+// La línea del medidor cuando su río no es el del chip de distancia (el río más cercano): en Huancavelica
+// el chip dice "A 150 m del río Ichu" (sin estación) y el medidor es del Mantaro, con su estación a 29 km;
+// sin la línea parecía el mismo río o un error. Dice por qué es ese río, como lo eligió calcularZona (el
+// río principal): el de medición más cercano; si hay otro con medición más cerca, el de nivel más alto o,
+// a igual nivel, el río vigilado. Sin río con medición a 30 km o menos, la estación suelta (el lago
+// Titicaca): "La medición más cercana". No cambia qué río se mide. "Medición" solo con una lectura que vale
+// hoy (`fresca`, la del medidor): sin ella (el corte de ANA), "El río con estación de ANA más cercano" o "La
+// estación de ANA más cercana" (y, en un río sin estación elegido por su aviso hidrológico, eso), porque el
+// medidor dice debajo "sin datos desde...".
+//   cercano     el río del chip ({ rio, metros }: el más cercano, con o sin estación)
+//   principal   el río del medidor ({ rio, estado, metros, trazado?, suelta? })
+//   candidatos  los ríos con medición a 30 km o menos entre los que se eligió (vigilados y trazados)
+//   estacion, km  la estación del medidor y a cuántos km queda
+//   fresca      si la lectura del medidor vale hoy (zona.medidor.fresca)
+//   -> "El río con medición más cercano: el Mantaro, estación La Mejorada de ANA, a 29 km." o null (el
+//      mismo río, o el chip no nombra un río a 30 km o menos: ya dice que queda lejos)
+export function lineaOtroRio({ cercano, principal, candidatos = [], estacion = null, km = null, fresca = false } = {}) {
+  if (!cercano?.rio || !principal?.rio || cercano.metros == null || cercano.metros > LEJOS_M) return null;
+  if (!principal.suelta && principal.rio.id != null && principal.rio.id === cercano.rio.id) return null;
+  const nombre = String(principal.rio.nombre ?? "");
+  const cual = /^R[ií]o\s+/i.test(nombre) ? `el ${nombre.replace(/^R[ií]o\s+/i, "")}` : elRio(principal.rio);
+  const lugar = (deAna) => {
+    const donde = [
+      estacion ? `estación ${estacion}${deAna ? " de ANA" : ""}` : null,
+      km != null && Number.isFinite(km) ? `a ${textoKm(km * 1000)}` : null,
+    ].filter(Boolean);
+    return `${cual}${donde.length ? `, ${donde.join(", ")}` : ""}.`;
+  };
+  const resto = lugar(true);
+  if (principal.suelta) return fresca ? `La medición más cercana: ${resto}` : `La estación de ANA más cercana: ${lugar(false)}`;
+  const nivelDe = (r) => rango(DE_ZONA[r?.estado?.nivel] ?? "normal");
+  const masCerca = (candidatos ?? []).filter(
+    (r) => r !== principal && r?.rio?.id !== principal.rio.id && r?.metros != null && principal.metros != null && r.metros < principal.metros
+  );
+  if (!masCerca.length) {
+    if (fresca) return `El río con medición más cercano: ${resto}`;
+    const conEstacion = Boolean(estacion || principal.rio.estacion_ana || principal.rio.estaciones?.length);
+    const conAviso = Boolean(principal.estado?.avisoHidro || principal.estado?.proximoHidro);
+    return !conEstacion && conAviso
+      ? `El río más cercano con aviso hidrológico de SENAMHI: ${lugar(true)}`
+      : `El río con estación de ANA más cercano: ${lugar(false)}`;
+  }
+  // a igual nivel manda el vigilado (calcularZona, paso 2); con otro vigilado más cerca, solo el nivel
+  if (!principal.trazado && masCerca.some((r) => nivelDe(r) === nivelDe(principal)) && masCerca.every((r) => r.trazado))
+    return `El río vigilado más cercano: ${resto}`;
+  return `El río cercano con el nivel más alto: ${resto}`;
+}
+
 // Chip de otra estación del mismo río (no sube la zona): un aviso hidrológico de otro tramo o, a
 // RADIO_RIO_KM o menos, una estación de ANA en alerta o emergencia que no es la tuya. Uno solo, el
 // más grave. -> { clave: "otra_estacion", texto, nivel, estacion } o null
@@ -1600,6 +1675,14 @@ export function nivelSinAvisos(p) {
   if (p?.nivelSinAvisos) return p.nivelSinAvisos;
   if ((p?.riosConDato ?? p?.riosMedidos ?? 0) > 0) return "normal";
   return "sin_dato";
+}
+
+// El nivel del departamento (p.nivelLocal) del que parte la tarjeta. Con los avisos de SENAMHI sin leer,
+// lib/nivel.js ya deja el departamento en "sin_dato" (motivo "avisos_sin_leer": lo medido decía "normal",
+// como titular.py): la tarjeta parte de "normal" y dice ella qué no se pudo leer y lo que sí se sabe de
+// los ríos (titularCorto, origen "fuente_caida"), no "SIFEC no tiene ríos..."
+export function nivelLocalDe(p) {
+  return p?.motivoSinDato === "avisos_sin_leer" ? "normal" : p?.nivelLocal ?? "sin_dato";
 }
 
 // Si la consulta de una fuente cargó (array/objeto), sigue cargando (undefined) o falló.
@@ -1941,7 +2024,7 @@ export function calcularZona(entradas = {}) {
           enCiudad: puntoEnCiudad(origen, depto),
         })
       : null;
-  let nivelLocal = p?.nivelLocal ?? "sin_dato";
+  let nivelLocal = nivelLocalDe(p);
   let avisosAqui = (p?.avisosAqui ?? []).map(avisoDeP);
   let riosAqui = p?.riosAqui?.map((r) => ({ ...r, nivel: r.nivelEfectivo ?? r.nivel }));
   let hidroAqui = (p?.hidroAqui ?? []).map(hidroDeP);
@@ -2088,7 +2171,8 @@ export function calcularZona(entradas = {}) {
   // 6. fuentes de SENAMHI que no se pudieron leer (lib/salud.js): no se afirma "no hay avisos". Dudoso
   // también si una parte no se leyó (ok: false) o si no se puede confirmar que se leyeron (usePanorama
   // avisosSinConfirmar: sin latido de los avisos)
-  const avisosCaidos = lectorFalla(p?.salud, "avisos");
+  // (p.motivoSinDato "avisos_sin_leer": lib/nivel.js lo dijo con el mismo latido)
+  const avisosCaidos = lectorFalla(p?.salud, "avisos") || p?.motivoSinDato === "avisos_sin_leer";
   const avisosDudosos = avisosCaidos || p?.salud?.avisos?.ok === false || Boolean(p?.avisosSinConfirmar);
   const hidroCaido = lectorFalla(p?.salud, "rios");
   // la app (Semaforo.zona): los avisos sin leer, o los hidrológicos en un departamento con ríos, nunca dejan
@@ -2359,15 +2443,19 @@ export function calcularZona(entradas = {}) {
   if (principal) {
     const c = principal.lectura ?? null;
     const vale = Boolean(c) && fresca(c);
+    const estacion = c?.estacion ?? principal.rio.estacion_ana ?? null;
+    const km = c?.km ?? (principal.ultima?.lat != null && origen ? haversineKm(origen[0], origen[1], principal.ultima.lat, principal.ultima.lon) : null);
     medidor = {
       c,
       fresca: vale,
       rio: principal.rio,
       estado: principal.estado ?? null,
-      estacion: c?.estacion ?? principal.rio.estacion_ana ?? null,
-      km: c?.km ?? (principal.ultima?.lat != null && origen ? haversineKm(origen[0], origen[1], principal.ultima.lat, principal.ultima.lon) : null),
+      estacion,
+      km,
       ultima: vale ? null : principal.ultima,
       suelta: Boolean(principal.suelta),
+      // su río no es el del chip ("A 150 m del río Ichu"): una línea dice cuál es y por qué (o null)
+      otroRio: lineaOtroRio({ cercano, principal, candidatos: [...vigCerca, ...traCerca], estacion, km, fresca: vale }),
       // la ingesta de SIFEC detenida sin el relevo de ANA al día: la hora de la lectura se resalta
       // (MedidorCaudal `viejo`; riosDesactualizados)
       viejo: riosDesactualizados(p),

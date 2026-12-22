@@ -514,9 +514,14 @@ export const ACCION_AVISO = {
 export const FRASES_RIO_PAIS = {
   // chip de la tarjeta junto a la distancia a un río con trazo de ANA (no vigilado)
   trazo: "trazo de ANA",
-  // chips de la zona estimada de un río del país (el Mashcón conserva sus textos de siempre)
+  // chips de la zona estimada de un río del país (el Mashcón dice lo mismo sin el paréntesis). Fuera de
+  // la zona solo se dice a cuánto queda ("A 940 m " + aZona), nunca "fuera de la zona": no es una calma
+  // (en 2017 el río Piura se desbordó dentro de la ciudad)
   dentroZona: "Dentro de la zona que podría inundarse (estimación SIFEC con el relieve)",
-  fueraZona: "Fuera de la zona que podría inundarse (estimación SIFEC con el relieve)",
+  aZona: "de la zona que podría inundarse (estimación SIFEC con el relieve)",
+  // el límite de la zona estimada, donde se explica: PanelZona "Cómo se lee esto", justo después de «con borde
+  // punteado son una estimación de SIFEC hecha con el relieve.» (el popup dice el método con `metodo`)
+  limite: "En una crecida grande el agua puede llegar más lejos, y en las ciudades los techos pueden ocultar terreno bajo.",
   sinZonas: "Este río no tiene mapa de zonas; la franja junto al cauce es solo referencial",
   // el río tiene zonas estimadas, pero de otro tramo (a más de 2 km más que el río): no se afirma
   // "fuera de la zona"

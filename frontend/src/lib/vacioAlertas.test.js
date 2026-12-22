@@ -442,3 +442,32 @@ test("sin latido (no llegó o su consulta falló): decide la hora de ANA, con un
 function latidosSinAna() {
   return latidos().filter((l) => l.servicio !== "ingesta");
 }
+
+// Los avisos de SENAMHI sin leer (su lector parado): lib/nivel.js deja la zona en "sin_dato" (motivo
+// "avisos_sin_leer", como titular.py y la tarjeta). La página Alertas y su botón siguen sin afirmar calma.
+import { lectorFalla } from "./salud.js";
+import { frasesEstado } from "./nivel.js";
+import { TEXTO_SIN_REVISAR, botonAlertas } from "./botonAlertas.js";
+
+test("avisos de SENAMHI sin leer: la zona queda sin_dato; la lista dice lo revisado y el botón no dice 'No hay alertas ahora'", () => {
+  const filas = latidos({ avisos: { ts: hace(25), resumen: { fallas: ["tabla"] } } });
+  const salud = saludDeLatidos(filas, AHORA);
+  assert.equal(lectorFalla(salud, "avisos"), true);
+  // como usePanorama: frasesEstado con avisosCaidos = lectorFalla(salud, "avisos")
+  const cob = { riosConocidos: 3, riosConDato: 3, lluvia: 2, lluviaFuera: 40, lluviaRevisada: true, avisosCaidos: lectorFalla(salud, "avisos") };
+  const f = frasesEstado([], "Cajamarca", cob, false, { hoy: HOY, ahora: AHORA });
+  assert.equal(f.nivelLocal, "sin_dato");
+  assert.equal(f.motivoSinDato, "avisos_sin_leer");
+  const p = panorama({ filas, nivelLocal: f.nivelLocal, motivoSinDato: f.motivoSinDato, local: f.local, cuantasTotal: 0 });
+  // la lista (ríos y lluvia medida, que sí se revisaron) dice lo mismo que con la calma de antes; los avisos
+  // tienen su sección, que dice que no se pudieron leer
+  const antes = panorama({ filas, nivelLocal: "normal", motivoSinDato: null, local: f.local, cuantasTotal: 0 });
+  assert.deepEqual(enZona(p), enZona(antes));
+  assert.deepEqual(vacioAlertas({ revision: enZona(p), zona: "mia", depto: "Cajamarca" }), vacioAlertas({ revision: enZona(antes), zona: "mia", depto: "Cajamarca" }));
+  // el botón de la tarjeta: "Sin alertas registradas, pero no todo se pudo revisar"
+  assert.deepEqual(botonAlertas(p, { ahora: AHORA }), { texto: TEXTO_SIN_REVISAR, estado: "duda", activo: false });
+  // con el lector al día, la calma de siempre
+  const bien = frasesEstado([], "Cajamarca", { ...cob, avisosCaidos: false }, false, { hoy: HOY, ahora: AHORA });
+  assert.equal(bien.nivelLocal, "normal");
+  assert.equal(botonAlertas(panorama({ nivelLocal: bien.nivelLocal, cuantasTotal: 0 }), { ahora: AHORA }).estado, "ninguna");
+});

@@ -260,7 +260,8 @@ test("cargando y errores: nunca 'no hay ríos' ni verde mientras no se sabe", ()
 
 test("sin la tabla de avisos de SENAMHI no se dice 'no hay avisos'", () => {
   const p = frasesEstado([], "Cajamarca", { riosConocidos: 5, riosConDato: 5, ...LLUVIA_OK, avisosCaidos: true }, false, OPC);
-  assert.equal(p.nivelLocal, "normal"); // lo medido sigue valiendo
+  assert.equal(p.nivelLocal, "sin_dato"); // sin los avisos no hay calma (la prueba de abajo)
+  assert.equal(p.nivelSinAvisos, "normal"); // lo medido sigue valiendo
   assert.ok(!/no hay avisos/.test(p.pais));
   assert.equal(p.pais, "En el resto del país: no hay alertas de ríos, y ninguna estación de lluvia pasa la referencia de SENAMHI. SIFEC no pudo leer los avisos de SENAMHI.");
   const ambos = frasesEstado([], "Cajamarca", { riosConocidos: 5, riosConDato: 5, lluvia: 2, lluviaRevisada: true, avisosCaidos: true, anaAtrasada: true }, false, OPC);
@@ -285,6 +286,33 @@ test("sin los caudales de ANA (cargando o con la consulta fallida) no se dice 'n
   assert.equal(frasesEstado([], "Cajamarca", { ...LLUVIA_OK, lluviaFuera: 0, errorRios: true, avisosSinConfirmar: true }, false, OPC).pais, "");
   // con los caudales leídos y al día, sí
   assert.match(frasesEstado([], "Cajamarca", { ...LLUVIA_OK, riosConocidos: 2, riosConDato: 2 }, false, OPC).pais, /ni alertas de ríos/);
+});
+
+test("con el lector de avisos de SENAMHI parado la zona queda sin_dato, como la tarjeta y el titular del servidor", () => {
+  const medido = { riosConocidos: 5, riosConDato: 5, ...LLUVIA_OK };
+  const bien = frasesEstado([], "Cajamarca", medido, false, OPC);
+  assert.equal(bien.nivelLocal, "normal");
+  // backend/ingesta/titular.py: los avisos sin leer son una falta que afecta el nivel ("normal" -> "sin_dato")
+  const p = frasesEstado([], "Cajamarca", { ...medido, avisosCaidos: true }, false, OPC);
+  assert.equal(p.nivelLocal, "sin_dato");
+  assert.equal(p.motivoSinDato, "avisos_sin_leer");
+  assert.equal(p.nivelOficialAqui, "sin_dato");
+  assert.equal(p.etiquetaLocal, "Sin datos");
+  assert.equal(p.nivelSinAvisos, "normal"); // lo medido, del que parte la tarjeta (lib/zonaAhora.js nivelLocalDe)
+  assert.equal(p.local, bien.local); // lo que se sabe de los ríos y de la lluvia no cambia
+  // con solo la lluvia revisada (sin ríos de ANA), lo mismo
+  const soloLluvia = frasesEstado([], "Lima", { ...LLUVIA_OK, avisosCaidos: true }, false, OPC);
+  assert.equal(soloLluvia.nivelLocal, "sin_dato");
+  assert.equal(soloLluvia.motivoSinDato, "avisos_sin_leer");
+  // ningún otro nivel cambia: con un aviso vigente sigue en aviso, y sin medición sigue su motivo
+  const conAviso = frasesEstado([{ ...AMARILLO, zona: "Cajamarca" }], "Cajamarca", { ...medido, avisosCaidos: true }, false, OPC);
+  assert.equal(conAviso.nivelLocal, "aviso");
+  assert.equal(conAviso.motivoSinDato, null);
+  const sinMedicion = frasesEstado([], "Cajamarca", { riosConocidos: 5, riosConDato: 0, ...LLUVIA_OK, avisosCaidos: true }, false, OPC);
+  assert.equal(sinMedicion.nivelLocal, "sin_dato");
+  assert.equal(sinMedicion.motivoSinDato, "rios_sin_medicion");
+  // sin saber si se leyeron (sin latido de la tarea) no es una falla: la calma medida sigue
+  assert.equal(frasesEstado([], "Cajamarca", { ...medido, avisosSinConfirmar: true }, false, OPC).nivelLocal, "normal");
 });
 
 test("sin saber si SIFEC leyó los avisos (sin latido) tampoco se dice 'no hay avisos', ni que fallaron", () => {

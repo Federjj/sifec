@@ -44,6 +44,23 @@ export function cajaDeAnillo(anillo) {
   return [o, s, e, n];
 }
 
+// Área aproximada en km² de polígonos GeoJSON (la lista de coordenadas de un MultiPolygon: anillos [[lon, lat],
+// ...], el primero el borde y los demás huecos): proyección plana alrededor de la latitud media de cada anillo, de
+// sobra para pedazos de pocos km (map/layers/zonasRio.js: los pedazos de una zona partida por tono).
+export function areaKm2(poligonos) {
+  let total = 0;
+  for (const anillos of poligonos ?? []) (anillos ?? []).forEach((anillo, i) => (total += (i === 0 ? 1 : -1) * areaAnillo(anillo)));
+  return Math.max(0, total);
+}
+function areaAnillo(anillo) {
+  if (!anillo?.length) return 0;
+  const kx = 111.32 * Math.cos(rad(anillo.reduce((s, [, y]) => s + y, 0) / anillo.length));
+  const ky = 110.574;
+  let doble = 0;
+  for (let i = 0, j = anillo.length - 1; i < anillo.length; j = i++) doble += anillo[j][0] * kx * anillo[i][1] * ky - anillo[i][0] * kx * anillo[j][1] * ky;
+  return Math.abs(doble) / 2;
+}
+
 // Metros de un punto (lat, lon) al tramo más cercano de unas líneas [[[lon, lat], ...], ...] (las
 // partes de una MultiLineString o los anillos de un polígono): proyección plana local, que alcanza
 // para unos pocos km; con el punto a más de ~50 km se mide a los vértices sobre la esfera (la

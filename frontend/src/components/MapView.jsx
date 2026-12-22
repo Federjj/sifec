@@ -2,13 +2,15 @@ import { useEffect, useRef } from "react";
 import L from "leaflet";
 import { createBaseMap } from "@/map/baseMap";
 import { bandaDeZoom, crearAcomodo, escalaDeZoom } from "@/map/acomodo";
+import { cargar } from "@/map/cargaCapa";
 
 // Anfitrión del mapa: crea el mapa base y un L.layerGroup por capa. Cada capa se
 // carga la primera vez que se enciende, cada refreshMs mientras siga encendida, al
 // volver a encenderla si sus datos ya pasaron de refreshMs y cuando cambia su opción
 // (p. ej. el evento FEN elegido); si una carga falla se reintenta a los 5 s, 15 s y
-// 60 s. Lo que dibuja cada capa vive en src/map/layers/. Si render() devuelve un texto
-// (o un objeto {texto, ...}), es su nota (p. ej. "dato de las 10:30") y se avisa con onNota.
+// 60 s (map/cargaCapa.js). Lo que dibuja cada capa vive en src/map/layers/. Si render() devuelve un texto
+// (o un objeto {texto, ...}), es su nota (p. ej. "dato de las 10:30") y se avisa con onNota; avisar(nota)
+// la cambia después mientras ese dibujo siga a la vista (también tras una recarga con los mismos datos).
 // Las insignias de los avisos y los discos del pronóstico los acomoda map/acomodo.js: cada capa
 // recibe `acomodo` (su registro) en render, y localidadUsuario marca tu localidad.
 // El estado de carga de cada capa se avisa con onEstado(id, estado) (map/estadoCapas.js: cargando,
@@ -17,7 +19,6 @@ import { bandaDeZoom, crearAcomodo, escalaDeZoom } from "@/map/acomodo";
 // `ocupado` pone aria-busy en el mapa mientras alguna capa encendida carga por primera vez.
 // El mapa base (las imágenes de fondo) avisa con onBase(estado), "listo" o "error", para que la página
 // quite su esqueleto (components/EsqMapa.jsx) o diga que no cargó.
-const REINTENTOS_MS = [5_000, 15_000, 60_000];
 // "listo" cuando termina su primera vista con al menos una imagen, o 3 s después de la primera (una
 // imagen que no termina de llegar no deja el esqueleto sobre las áreas de los avisos); "error" si a
 // los 15 s no llegó ninguna o si fallaron 6 sin que llegara ninguna (sin conexión, el servidor de
@@ -25,21 +26,6 @@ const REINTENTOS_MS = [5_000, 15_000, 60_000];
 const ESPERA_BASE_MS = 15_000;
 const ESPERA_TRAS_PRIMERA_MS = 3_000;
 const FALLAS_BASE = 6;
-
-// Un refresco que trae exactamente los mismos datos no vuelve a dibujar la capa: rehacer los 130
-// discos de los ríos o los 236 del pronóstico cada 10 o 30 min costaba ~100 ms de tirón (y cerraba
-// el popup abierto) aunque nada hubiera cambiado. La huella es el JSON de los datos (incluye todo lo
-// que pinta: valor, estado, fechas...); por encima de HUELLA_MAX se redibuja siempre (el JSON
-// costaría más que el dibujo).
-const HUELLA_MAX = 400_000;
-function huellaDe(datos, opcion) {
-  try {
-    const j = JSON.stringify(datos);
-    return j.length > HUELLA_MAX ? null : `${opcion ?? ""}|${j}`;
-  } catch {
-    return null;
-  }
-}
 
 // Márgenes para encuadrar algo en lo que queda libre del mapa: debajo de los chips de arriba
 // (data-tapa-mapa="arriba") que caen sobre la mitad central del ancho (ahí queda lo encuadrado; los
@@ -152,6 +138,7 @@ export default function MapView({
       opcionCargada: {},
       huella: {},
       turno: {},
+      dibujo: {}, // el turno del dibujo a la vista de cada capa: su avisar sigue llegando (map/cargaCapa.js)
       timers: {},
       opciones: {},
       estado: {},
@@ -278,64 +265,4 @@ export default function MapView({
   }, [userPos]);
 
   return <div ref={elRef} className="absolute inset-0" aria-busy={ocupado || undefined} />;
-}
-
-function cargar(ctx, layer, intento = 0) {
-  const group = ctx.groups[layer.id];
-  const opcion = ctx.opciones[layer.id];
-  const turno = (ctx.turno[layer.id] ?? 0) + 1; // solo la carga más reciente dibuja
-  ctx.turno[layer.id] = turno;
-  ctx.ultimaCarga[layer.id] = Date.now(); // al pedir: un toggle con la carga en vuelo no la repite
-  const acomodo = ctx.acomodo.capa(layer.id);
-  if (layer.id in ctx.opcionCargada && ctx.opcionCargada[layer.id] !== opcion) {
-    // otra opción (p. ej. otro evento FEN): no dejar a la vista lo de la anterior mientras carga
-    acomodo.limpiar();
-    group.clearLayers();
-    delete ctx.huella[layer.id];
-    ctx.nota(layer.id, "Cargando…");
-  }
-  ctx.opcionCargada[layer.id] = opcion;
-  // primera carga (o con otra opción): todavía no hay nada dibujado de esta capa
-  const dibujada = layer.id in ctx.huella;
-  if (!dibujada) ctx.marcar(layer.id, "cargando");
-  layer
-    .load(opcion)
-    .then((datos) => {
-      if (!ctx.vivo || ctx.turno[layer.id] !== turno) return; // desmontado, o llegó una carga más nueva
-      const huella = huellaDe(datos, opcion);
-      if (huella != null && huella === ctx.huella[layer.id] && group.getLayers().length) {
-        ctx.marcar(layer.id, "listo"); // lo mismo que ya está dibujado
-        return;
-      }
-      acomodo.limpiar();
-      group.clearLayers();
-      const avisar = (texto) => ctx.vivo && ctx.turno[layer.id] === turno && ctx.nota(layer.id, texto);
-      const nota = layer.render(group, datos, { opcion, map: ctx.map, avisar, acomodo });
-      ctx.huella[layer.id] = huella; // después de dibujar: si render falla, la capa sigue sin dibujar
-      ctx.nota(layer.id, typeof nota === "string" || (nota && typeof nota === "object") ? nota : null);
-      ctx.marcar(layer.id, "listo");
-    })
-    .catch((err) => {
-      console.error(`capa ${layer.id}`, err);
-      if (ctx.turno[layer.id] !== turno) return;
-      const espera = REINTENTOS_MS[intento];
-      if (espera == null) {
-        ctx.cargadas.delete(layer.id); // agotados los reintentos: se vuelve a probar al encenderla
-        const atrasada = layer.id in ctx.huella; // queda a la vista lo de la carga anterior
-        // el panel de capas y el aviso sobre el mapa ofrecen "Reintentar" (Mapa.jsx: recarga)
-        ctx.nota(
-          layer.id,
-          atrasada
-            ? "No se pudo actualizar esta capa: lo que ves es de la carga anterior."
-            : "No se pudo cargar esta capa. Reintenta, o apágala y vuelve a encenderla más tarde."
-        );
-        ctx.marcar(layer.id, atrasada ? "atrasada" : "error");
-        return;
-      }
-      setTimeout(() => {
-        if (!ctx.vivo || ctx.turno[layer.id] !== turno) return; // ya hubo una carga más nueva
-        if (ctx.map.hasLayer(group)) cargar(ctx, layer, intento + 1);
-        else ctx.cargadas.delete(layer.id); // apagada: se vuelve a cargar al encenderla
-      }, espera);
-    });
 }

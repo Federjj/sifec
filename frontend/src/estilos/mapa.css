@@ -807,6 +807,8 @@
 .zona-nombre.n-atentos { fill: theme("colors.tinta.aviso"); }
 .zona-nombre.n-alerta { fill: theme("colors.tinta.alerta"); }
 .zona-nombre.n-emergencia { fill: theme("colors.tinta.emergencia"); }
+/* zona en gris: no se sabe cómo está el río (lib/cauces.js tonoZona); el azul del rótulo se leería tranquilo */
+.zona-nombre.n-sin_dato { fill: theme("colors.tinta.sin_dato"); }
 [data-zoom-banda="z10"] .zona-nombre,
 [data-zoom-banda="z12"] .zona-nombre,
 [data-zoom-banda="z13"] .zona-nombre {

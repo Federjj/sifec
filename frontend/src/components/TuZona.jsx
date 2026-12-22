@@ -110,8 +110,9 @@ function Metros({ metros }) {
   return <span className="tz-num">{textoMetros(m)}</span>;
 }
 
-// Una razón del nivel. El color va en el ícono y, si estás dentro de una zona, en toda la fila; las que
-// no afirman nada del nivel ("este río no tiene mapa de zonas") van en gris.
+// Una razón del nivel. El color va en el ícono y, si estás dentro de una zona, en toda la fila (dentro
+// sin peligro, un relleno neutro: nunca en verde); las que no afirman nada del nivel ("este río no tiene
+// mapa de zonas", "a 940 m de la zona") van en gris.
 function Razon({ chip }) {
   const Icono = ICONO_CHIP[chip.clave] ?? MapPin;
   return (
@@ -119,7 +120,8 @@ function Razon({ chip }) {
       className={cn(
         "flex items-start gap-2.5 py-1.5 text-sm leading-5",
         chip.nivel && `tz-${chip.nivel}`,
-        chip.dentro && "tz-relleno -mx-2.5 rounded-lg px-2.5 font-medium",
+        chip.dentro && "-mx-2.5 rounded-lg px-2.5 font-medium",
+        chip.dentro && (chip.nivel ? "tz-relleno" : "bg-foreground/[0.06]"),
         chip.punteado && "text-muted-foreground"
       )}
     >

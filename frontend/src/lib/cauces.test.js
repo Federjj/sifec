@@ -117,6 +117,20 @@ test("estadoRio con corteLargo: solo cambia el texto de la estación sin datos (
   assert.equal(largo.zona.nivel, corto.zona.nivel);
 });
 
+test("estadoRio con ventanaH: con ANA atrasada (3 h) una lectura normal de 10 h ya no pinta la zona de azul", () => {
+  // AHORA es el 14 oct 07:00 de Lima: la lectura de Yonán es del 13 oct 21:00 (10 h)
+  const de10h = { ...YONAN, fecha: "2026-10-13", hora: "21:00" };
+  const normal = estadoRio({ lecturas: [de10h], ahora: AHORA });
+  assert.equal(tonoZona(normal.zona), "sin_senales"); // ANA al día: vale 30 h
+  const atrasada = estadoRio({ lecturas: [de10h], ahora: AHORA, ventanaH: VENTANA_MEDIDOS_H });
+  assert.equal(atrasada.zona.sinMedicion, true);
+  assert.equal(tonoZona(atrasada.zona), "sin_dato");
+  // el trazo, el aura y la franja no cambian (siguen la lectura tal cual)
+  assert.deepEqual(atrasada.cauce, normal.cauce);
+  // una lectura de 2 h sí vale con ANA atrasada
+  assert.equal(tonoZona(estadoRio({ lecturas: [{ ...YONAN, fecha: "2026-10-14", hora: "05:00" }], ahora: AHORA, ventanaH: 3 }).zona), "sin_senales");
+});
+
 test("detallePorZoom: el trazo de ~50 m hasta el zoom 12 y el fino desde el 13", () => {
   assert.equal(detallePorZoom(6), "lejos");
   assert.equal(detallePorZoom(12), "lejos");
@@ -215,6 +229,16 @@ test("notaAuras, lista y licenciaCorta", () => {
     notaAuras(["Río Nanay", "Río Huallaga", "Río Marañón", "Río Amazonas", "Río Napo"]),
     "Aura en el cauce de 5 ríos del país en alerta o emergencia: Río Nanay, Río Huallaga, Río Marañón y 2 más."
   );
+  // con la franja (llega aparte): una sola oración, en mayúscula, con la lista una vez y en el orden de los ríos
+  assert.equal(
+    notaAuras(["Río Tumbes", "Río Piura"], ["Río Piura", "Río Tumbes"]),
+    "Aura y franja de atención referencial en 2 ríos del país en alerta o emergencia: Río Tumbes y Río Piura."
+  );
+  assert.equal(
+    notaAuras(["Río Tumbes", "Río Piura"], ["Río Piura"]),
+    "Aura en el cauce de 2 ríos del país en alerta o emergencia: Río Tumbes y Río Piura (franja de atención referencial en Río Piura)."
+  );
+  assert.equal(notaAuras([], ["Río Piura"]), "");
   assert.equal(lista(["a", "a", "b"]), "a y b");
   assert.equal(lista([]), "");
   assert.equal(
@@ -235,7 +259,13 @@ test("aLatLngs, latLngsTramo y avisosDe", () => {
 });
 
 // --- rios-frontend-zonas: zonas estimadas y franja de los ríos del país ---
-import { ZONAS_DESDE, anchoFranja, conFranja, notaZonasPais, riosParaZonas, zonasDeCauce } from "./cauces.js";
+import {
+  SENAMHI_CERCA_KM, TEXTOS_GRIS, ZONAS_DESDE, ZONAS_SE_VEN_DESDE, anchoFranja, azulPorSenamhi, conFranja, lineaSenamhiAzul, lineaSenamhiGris, lineasGris,
+  motivoGris, notaZonasPais, partesZona, riosParaZonas, tonoZona, zonaEnVista, zonasDeCauce,
+} from "./cauces.js";
+import { estadoZona } from "./zonaRio.js";
+import { VENTANA_MEDIDOS_H } from "./salud.js";
+import { RADIO_LOCAL_KM, senamhiDeZona } from "./zonaAhora.js";
 
 test("zonasDeCauce: filas de rio_cauce_zona_mapa con la forma de las del Mashcón, bajo_3m primero", () => {
   const z = zonasDeCauce([
@@ -267,6 +297,8 @@ test("franja: ancho por largo del río y solo en alerta o emergencia", () => {
   assert.equal(anchoFranja(333), 250);
   assert.equal(anchoFranja(50), 120);
   assert.equal(anchoFranja(200), 250);
+  // sin largo, como el `else` del case de la vista
+  assert.equal(anchoFranja(null), 250);
   const tranquilo = estadoRio({ lecturas: [PICOTA], avisos_hidro: [], ahora: AHORA });
   assert.equal(conFranja(tranquilo), false);
   const alerta = estadoRio({ lecturas: [PICOTA], avisos_hidro: [AVISO_NARANJA], ahora: AHORA });
@@ -275,15 +307,306 @@ test("franja: ancho por largo del río y solo en alerta o emergencia", () => {
   assert.equal(conFranja(null), false);
 });
 
-test("notaZonasPais cuenta los ríos con zonas estimadas y los que llevan franja", () => {
-  assert.equal(
-    notaZonasPais({ conZonas: ["Río Piura"], franjas: ["Río Tumbes", "Río Piura"] }),
-    "Zonas estimadas con el relieve en 1 río a la vista: Río Piura; franja de atención referencial en 2 ríos en alerta o emergencia: Río Tumbes y Río Piura."
+test("anchoFranja con el ancho mínimo del río (rio_cauce.ancho_min_m): el mayor de los dos, como greatest() de la vista", () => {
+  assert.equal(anchoFranja(30, 150), 150); // un río corto pero ancho: manda el mínimo
+  assert.equal(anchoFranja(135.27, 100), 120); // un mínimo menor que su clase no la achica
+  assert.equal(anchoFranja(333, 400), 400);
+  assert.equal(anchoFranja(333, 250), 250);
+  assert.equal(anchoFranja(30, "90"), 90); // numeric de PostgREST
+  // sin mínimo (nulo, como greatest() de SQL), por el largo
+  for (const sinMinimo of [null, undefined, NaN, "x"]) assert.equal(anchoFranja(30, sinMinimo), 60);
+  assert.equal(anchoFranja(null, 300), 300);
+});
+
+// ---------- tono de las zonas: gris si no se sabe cómo está el río ----------
+
+// ríos del país con zonas: sin estación (como Ichu y Chonta) y solo con estación de SENAMHI
+const ICHU = { rio_ana: "ichu", nombre: "Río Ichu", departamento: "Huancavelica", estaciones: [], estaciones_senamhi: [] };
+const SOLO_SENAMHI = { rio_ana: "x", nombre: "Río X", estaciones: [], estaciones_senamhi: ["230601"] };
+// lectura de hace más de 30 h (la ventana de una lectura de ANA)
+const YONAN_VIEJA = { ...YONAN, fecha: "2026-10-12", hora: "08:00" };
+const YONAN_SIN_UMBRAL = { ...YONAN, umbral_alerta: null, umbral_emergencia: null };
+const zonaDe = (lecturas, avisos_hidro = []) => estadoRio({ lecturas, avisos_hidro, ahora: AHORA }).zona;
+
+test("tonoZona: sin lectura ni aviso, gris (sin_dato); nunca el azul de 'sin señales'", () => {
+  assert.equal(tonoZona(zonaDe([])), "sin_dato"); // río sin estación, o con estación sin lectura (el corte de ANA)
+  assert.equal(tonoZona(zonaDe([YONAN_VIEJA])), "sin_dato"); // lectura vieja: no dice cómo está hoy
+  assert.equal(tonoZona(zonaDe([YONAN_SIN_UMBRAL])), "sin_dato"); // ANA midió, pero sin nivel de alerta
+  assert.equal(tonoZona(null), "sin_dato");
+  assert.equal(tonoZona({ nivel: "sin_senales" }), "sin_dato"); // sin decir si hubo medición: no se afirma calma
+});
+
+test("tonoZona: con medición de ANA que vale y tranquilo, azul; con señales, el color de su nivel (no cambia)", () => {
+  assert.equal(tonoZona(zonaDe([YONAN])), "sin_senales");
+  assert.equal(tonoZona(zonaDe([LAGUNAS])), "sin_senales"); // muy bajo (vaciante): medido y sin crecida
+  assert.equal(tonoZona(zonaDe([], [AVISO_NARANJA])), "alerta"); // aviso hidrológico sin lectura: su color
+  assert.equal(tonoZona(zonaDe([YONAN_VIEJA], [AVISO_NARANJA])), "alerta");
+  assert.equal(tonoZona(zonaDe([{ ...PICOTA, valor: 9900 }])), "emergencia");
+  assert.equal(tonoZona(zonaDe([{ ...PICOTA, valor: 8000 }])), "atentos");
+  // una lectura vieja que avisaba se sigue diciendo (lib/zonaRio.js estadoZona): no pasa a gris
+  assert.equal(tonoZona(zonaDe([{ ...YONAN_VIEJA, valor: 450 }])), "alerta");
+});
+
+test("tonoZona en el Mashcón: sin medición de ANA y sin aviso hidrológico, gris aunque haya aviso amarillo de lluvia", () => {
+  const amarillo = { id: 1, tipo: "meteorologico", nivel: 2, inicio: "2026-10-14T05:00:00Z", fin: "2026-10-15T05:00:00Z", en_curso: true, url: null };
+  const senal = { avisos_lluvia: [amarillo], lluvia_cuenca: [], avisos_hidro: [] };
+  const sinAna = estadoZona({ caudal: null, senal, ahora: AHORA, corteLargo: true, estacion: "Mashcón", ultima: "2026-10-12T23:00:00Z" });
+  assert.equal(sinAna.nivel, "sin_senales");
+  assert.equal(tonoZona(sinAna), "sin_dato");
+  assert.equal(tonoZona(estadoZona({ caudal: MASHCON, senal, ahora: AHORA })), "sin_senales");
+  // con un aviso hidrológico vigente, su color, como hoy
+  const hidro = { ...AVISO_NARANJA, ce: "x" };
+  assert.equal(tonoZona(estadoZona({ caudal: null, senal: { ...senal, avisos_hidro: [hidro] }, ahora: AHORA })), "alerta");
+});
+
+// la red hidrométrica de SENAMHI (filas de hidro_senamhi_actual) el 14 oct a las 06:00 de Lima (1 h antes de AHORA)
+const hidro = (codigo, estacion, rio, departamento, nivel_alerta, fecha_hora = "2026-10-14T11:00:00Z") => ({
+  codigo, estacion, rio, departamento, nivel_alerta, fecha_hora, lat: null, lon: null, valor: 1, unidad: "m",
+});
+const CHARCANI = hidro("SEN-1", "CHARCANI", "Chili", "Arequipa", "normal");
+const DIABLO = hidro("SEN-2", "PUENTE DEL DIABLO", "Chili", "Arequipa", "normal", "2026-10-14T10:00:00Z");
+const HUALLAPE = hidro("SEN-3", "HUALLAPE", "Chinchipe", "Cajamarca", "amarillo");
+
+test("tonoZona con la hidrometría de SENAMHI: sin medición de ANA, sus estaciones en normal pintan de azul (la calma de la tarjeta)", () => {
+  const sinAna = zonaDe([]);
+  const normal = senamhiDeZona([CHARCANI, DIABLO], [CHARCANI, DIABLO], AHORA);
+  assert.deepEqual(normal, { normal: { estacion: "Charcani", hora: "06:00", estaciones: 2 }, enNormal: null, marca: null });
+  assert.equal(tonoZona(sinAna), "sin_dato");
+  assert.equal(tonoZona(sinAna, normal), "sin_senales");
+  assert.equal(azulPorSenamhi(sinAna, normal), true);
+  // con una medición de ANA que vale, el azul es de ANA
+  assert.equal(azulPorSenamhi(zonaDe([YONAN]), normal), false);
+  assert.equal(tonoZona(zonaDe([YONAN]), normal), "sin_senales");
+  // ANA sin nivel de alerta: SENAMHI en normal sostiene el azul
+  assert.equal(tonoZona(zonaDe([YONAN_SIN_UMBRAL]), normal), "sin_senales");
+  // nunca baja un nivel: con aviso hidrológico, su color
+  assert.equal(tonoZona(zonaDe([], [AVISO_NARANJA]), normal), "alerta");
+  // una estación de su departamento en amarillo: gris (titular.py senamhi_sin_marca), como la tarjeta
+  const conMarca = senamhiDeZona([CHARCANI], [CHARCANI, hidro("SEN-4", "CHIVAY", "Colca", "Arequipa", "amarillo")], AHORA);
+  assert.equal(conMarca.normal, null);
+  assert.equal(conMarca.marca.delRio, false);
+  assert.equal(tonoZona(sinAna, conMarca), "sin_dato");
+  // la del río en amarillo: gris
+  const propia = senamhiDeZona([CHARCANI, hidro("SEN-5", "TINGO", "Chili", "Arequipa", "naranja")], [], AHORA);
+  assert.equal(propia.marca.delRio, true);
+  assert.equal(tonoZona(sinAna, propia), "sin_dato");
+  // lecturas de más de 3 h (FRESCO_SENAMHI_H) o sin nivel: no dicen nada
+  assert.equal(senamhiDeZona([{ ...CHARCANI, fecha_hora: "2026-10-14T07:00:00Z" }], [], AHORA), null);
+  assert.equal(senamhiDeZona([{ ...CHARCANI, nivel_alerta: null }], [], AHORA), null);
+  assert.equal(senamhiDeZona([], [CHARCANI], AHORA), null);
+});
+
+test("lineaSenamhiAzul y lineaSenamhiGris: lo que dice el popup de la zona con la hidrometría de SENAMHI", () => {
+  const normal = senamhiDeZona([CHARCANI], [CHARCANI], AHORA);
+  assert.deepEqual(lineaSenamhiAzul({ fila: HUALLAGA, zona: zonaDe([]), senamhi: normal }), {
+    etiqueta: "Nivel normal (SENAMHI, Charcani)",
+    texto:
+      "Hoy ANA no tiene una medición reciente de este río; según la hidrometría de SENAMHI está en nivel normal (estación Charcani, 06:00). " +
+      "La zona sigue siendo una zona que podría inundarse.",
+  });
+  assert.match(lineaSenamhiAzul({ fila: SOLO_SENAMHI, zona: zonaDe([]), senamhi: normal }).texto, /^Este río no tiene estación de medición de ANA; según/);
+  const sinUmbral = estadoRio({ lecturas: [YONAN_SIN_UMBRAL], ahora: AHORA });
+  assert.match(
+    lineaSenamhiAzul({ fila: JEQUETEPEQUE, zona: sinUmbral.zona, caudal: sinUmbral.peor, senamhi: normal }).texto,
+    /^ANA no publica un nivel de alerta para la estación de este río; según/
   );
-  assert.equal(notaZonasPais({ conZonas: [], franjas: [] }), "Los ríos a la vista no tienen zonas estimadas.");
-  assert.equal(notaZonasPais({ conZonas: [], franjas: [], sinVista: true }), "Las zonas estimadas de los ríos se ven al acercar el mapa.");
+  const dos = senamhiDeZona([CHARCANI, DIABLO], [], AHORA);
+  assert.match(lineaSenamhiAzul({ senamhi: dos }).texto, /\(estación Charcani, 06:00, y 1 estación más del río\)/);
+  assert.equal(lineaSenamhiAzul({ senamhi: null }), null);
+  // en gris: lo que marca, literal
+  const propia = senamhiDeZona([hidro("SEN-6", "PUERTO INCA", "Pachitea", "Huánuco", "amarillo")], [], AHORA);
   assert.equal(
-    notaZonasPais({ sinVista: true, franjas: ["Río Tumbes"] }),
-    "Las zonas estimadas de los ríos se ven al acercar el mapa; franja de atención referencial en 1 río en alerta o emergencia: Río Tumbes."
+    lineaSenamhiGris(propia),
+    "SENAMHI marca en amarillo su estación Puerto Inca, del río Pachitea. Lo que marca la hidrometría de SENAMHI no es una alerta: no cambia el color de la zona."
   );
+  const delDepto = senamhiDeZona([CHARCANI], [CHARCANI, HUALLAPE], AHORA);
+  assert.equal(
+    lineaSenamhiGris(delDepto),
+    "Su estación Charcani de SENAMHI marca nivel normal (06:00), pero SENAMHI marca en amarillo su estación Huallape, del río Chinchipe: " +
+      "sin una medición de ANA, SIFEC no da por tranquilos los ríos de Cajamarca."
+  );
+  assert.equal(lineaSenamhiGris(normal), null);
+  assert.equal(lineaSenamhiGris(null), null);
+  // las estaciones del río en normal quedan lejos de este pedazo de la zona (map/layers/zonasRio.js senamhiCerca)
+  assert.equal(
+    lineaSenamhiGris({ normal: null, enNormal: null, marca: null, lejos: normal.normal }),
+    "Su estación Charcani de SENAMHI marca nivel normal (06:00), pero queda a más de 40 km de esta parte de la zona: no dice cómo está el río aquí."
+  );
+  assert.equal(
+    lineaSenamhiGris({ normal: null, enNormal: null, marca: null, lejos: dos.normal }),
+    "Sus 2 estaciones de SENAMHI marcan nivel normal (la más reciente, Charcani, 06:00), pero quedan a más de 40 km de esta parte de la zona: " +
+      "no dicen cómo está el río aquí."
+  );
+  // nunca en azul: no hay `normal`
+  assert.equal(tonoZona(zonaDe([]), { normal: null, enNormal: null, marca: null, lejos: normal.normal }), "sin_dato");
+  // los 50 km de la tarjeta desde ti (lib/zonaAhora.js senamhiDelRio) menos los 10 km a que queda la zona junto a
+  // una ciudad: lo que pinta de azul un pedazo junto a la ciudad también lo cuenta su tarjeta
+  assert.equal(SENAMHI_CERCA_KM, RADIO_LOCAL_KM - 10);
+  // va en el popup después del motivo, en lugar de "Lo que mide su estación de SENAMHI está en la capa..."
+  const l = lineasGris({ fila: SOLO_SENAMHI, zona: zonaDe([]), senamhi: propia });
+  assert.equal(l.lineas[1], lineaSenamhiGris(propia));
+  assert.ok(!l.lineas.includes(TEXTOS_GRIS.verSenamhi));
+});
+
+test("motivoGris: por qué la zona va en gris, con los textos del popup", () => {
+  assert.deepEqual(motivoGris({ fila: ICHU, zona: zonaDe([]), caudal: null }), {
+    motivo: "sin_estacion",
+    etiqueta: "Sin estación de medición",
+    texto: "Este río no tiene estación de medición de ANA ni de SENAMHI. Por eso la zona va en gris: no sabemos si está crecido.",
+  });
+  assert.deepEqual(motivoGris({ fila: HUALLAGA, zona: zonaDe([]), caudal: null }), {
+    motivo: "sin_medicion",
+    etiqueta: "Sin medición reciente de ANA",
+    texto: "Hoy SIFEC no tiene medición de ANA de este río: no sabemos si está crecido. Por eso la zona va en gris.",
+  });
+  assert.equal(motivoGris({ fila: SOLO_SENAMHI, zona: zonaDe([]), caudal: null }).texto,
+    "Este río no tiene estación de medición de ANA: SIFEC no puede decir si está crecido. Por eso la zona va en gris.");
+  const vieja = estadoRio({ lecturas: [YONAN_VIEJA], ahora: AHORA });
+  assert.equal(motivoGris({ fila: JEQUETEPEQUE, zona: vieja.zona, caudal: vieja.peor }).motivo, "sin_medicion");
+  const sinUmbral = estadoRio({ lecturas: [YONAN_SIN_UMBRAL], ahora: AHORA });
+  assert.deepEqual(motivoGris({ fila: JEQUETEPEQUE, zona: sinUmbral.zona, caudal: sinUmbral.peor }), {
+    motivo: "sin_umbral",
+    etiqueta: "Sin nivel de alerta de ANA",
+    texto: "ANA no publica un nivel de alerta para la estación de este río: no sabemos si está crecido. Por eso la zona va en gris.",
+  });
+  // el Mashcón (sin fila de rio_cauce_mapa): sin medición
+  assert.equal(motivoGris({ zona: estadoZona({ caudal: null, ahora: AHORA }), caudal: null }).motivo, "sin_medicion");
+  // ningún texto de una zona en gris dice "sin señales" ni "normal"
+  for (const t of Object.values(TEXTOS_GRIS)) assert.doesNotMatch(t, /sin señales|normal/i);
+});
+
+test("lineasGris: en el corte largo de ANA, la fecha del país; los avisos que vienen y adónde mirar", () => {
+  const ULTIMA = "2026-12-19T05:00:00.000Z";
+  const HOY = "2026-12-22";
+  const enCorte = estadoRio({ lecturas: [], ahora: new Date("2026-12-22T15:00:00Z"), corteLargo: true });
+  assert.deepEqual(lineasGris({ fila: HUALLAGA, zona: enCorte.zona, caudal: null, corteLargo: true, anaUltima: ULTIMA, hoy: HOY }).lineas, [
+    "Hoy SIFEC no tiene medición de ANA de este río: no sabemos si está crecido. Por eso la zona va en gris.",
+    "Los caudales de ANA no llegan a SIFEC desde el 19 dic.",
+    TEXTOS_GRIS.verAvisos,
+  ]);
+  // un río sin estación no depende de ANA: sin la frase del corte
+  assert.deepEqual(lineasGris({ fila: ICHU, zona: enCorte.zona, caudal: null, corteLargo: true, anaUltima: ULTIMA, hoy: HOY }).lineas, [
+    "Este río no tiene estación de medición de ANA ni de SENAMHI. Por eso la zona va en gris: no sabemos si está crecido.",
+    "Para saber si puede crecer, mira los avisos de SENAMHI por lluvias en su zona (capa «Avisos de lluvia de SENAMHI») y lo que digan las autoridades del lugar.",
+  ]);
+  // fuera del corte, sin esa frase; con una lectura vieja, de cuándo es
+  const vieja = estadoRio({ lecturas: [YONAN_VIEJA], ahora: AHORA });
+  const l = lineasGris({ fila: JEQUETEPEQUE, zona: vieja.zona, caudal: vieja.peor, hoy: "2026-10-14" });
+  assert.equal(l.lineas.length, 3);
+  assert.match(l.lineas[1], /^ANA no tiene una medición reciente de la estación de este río: la última es /);
+  assert.equal(l.url, null);
+  // solo SENAMHI: dónde ver lo que mide su estación
+  assert.equal(lineasGris({ fila: SOLO_SENAMHI, zona: zonaDe([]) }).lineas[1], TEXTOS_GRIS.verSenamhi);
+  // un aviso hidrológico que todavía no rige no pinta la zona, pero se dice, con su enlace
+  const proximo = { ...AVISO_NARANJA, inicio: "2026-10-15T05:00:00+00:00", fin: null, fin_dia: "2026-10-16" };
+  const conProximo = lineasGris({ fila: HUALLAGA, zona: zonaDe([], [proximo]) });
+  assert.equal(tonoZona(zonaDe([], [proximo])), "sin_dato");
+  assert.ok(conProximo.lineas.some((x) => x.startsWith("SENAMHI emitió un aviso hidrológico naranja para el río que rige")));
+  assert.equal(conProximo.url, AVISO_NARANJA.url);
+});
+
+test("partesZona y zonaEnVista: se mira cada parte de la zona, no la caja de toda la zona", () => {
+  const cuadro = (o, s, e, n) => [[o, s], [e, s], [e, n], [o, n], [o, s]];
+  // dos tramos lejanos, como el Mantaro en Huancayo y en La Oroya; el primero con un hueco
+  const zona = {
+    type: "MultiPolygon",
+    coordinates: [
+      [cuadro(-75.3, -12.2, -75.1, -12.0), cuadro(-75.25, -12.15, -75.15, -12.05)],
+      [cuadro(-75.95, -11.55, -75.85, -11.45)],
+    ],
+  };
+  const partes = partesZona(zona);
+  assert.equal(partes.length, 2);
+  assert.deepEqual(partes[1].caja, [-75.95, -11.55, -75.85, -11.45]);
+  assert.equal(zonaEnVista(partes, [-75.32, -12.03, -75.28, -11.98]), true); // un vértice a la vista
+  assert.equal(zonaEnVista(partes, [-75.29, -12.19, -75.26, -12.16]), true); // la vista dentro de la zona
+  assert.equal(zonaEnVista(partes, [-75.21, -12.11, -75.19, -12.09]), false); // dentro del hueco
+  assert.equal(zonaEnVista(partes, [-75.6, -11.8, -75.5, -11.7]), false); // entre los dos tramos (dentro de la caja de todo)
+  assert.equal(zonaEnVista(partes, [-75.9, -11.5, -75.88, -11.48]), true);
+  assert.equal(zonaEnVista(partes, null), false);
+  assert.deepEqual(partesZona({ type: "Feature", geometry: { type: "Polygon", coordinates: [cuadro(0, 0, 1, 1)] } }).length, 1);
+  assert.deepEqual(partesZona(null), []);
+});
+
+test("notaZonasPais dice lo que hay en la vista: cuántas zonas y de qué ríos, si se ven al acercar y cuáles van en gris", () => {
+  assert.equal(ZONAS_SE_VEN_DESDE, 13);
+  const ichu = { nombre: "Río Ichu", tono: "sin_dato" };
+  assert.equal(notaZonasPais({ zoom: 9 }), "Las zonas estimadas de los ríos se ven al acercar el mapa.");
+  assert.equal(notaZonasPais({ zoom: 11, aLaVista: [ichu] }), "Las zonas estimadas de los ríos se ven al acercar el mapa.");
+  // en zoom 12 ya están dibujadas, pero no se ven
+  assert.equal(
+    notaZonasPais({ zoom: 12, aLaVista: [ichu] }),
+    "En esta parte del mapa hay zonas estimadas con el relieve de 1 río (Río Ichu): se ven al acercar el mapa."
+  );
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [ichu] }),
+    "Zonas estimadas con el relieve de 1 río a la vista (Río Ichu), en gris: no sabemos si está crecido."
+  );
+  assert.equal(
+    notaZonasPais({ zoom: 14, aLaVista: [{ nombre: "Río Chonta", tono: "sin_dato" }, { nombre: "Río Cajamarca", tono: "sin_dato" }] }),
+    "Zonas estimadas con el relieve de 2 ríos a la vista (Río Chonta y Río Cajamarca), en gris: no sabemos si están crecidos."
+  );
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [{ nombre: "Río Mantaro", tono: "sin_senales" }, { nombre: "Río Yauli", tono: "sin_dato" }] }),
+    "Zonas estimadas con el relieve de 2 ríos a la vista (Río Mantaro y Río Yauli); en gris las de Río Yauli: no sabemos si está crecido."
+  );
+  // la franja ya no va aquí (la dice notaAuras): ni repetida ni empezando en minúscula
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [{ nombre: "Río Piura", tono: "alerta" }], franjas: ["Río Tumbes", "Río Piura"] }),
+    "Zonas estimadas con el relieve de 1 río a la vista: Río Piura."
+  );
+});
+
+test("notaZonasPais: las zonas en azul por la hidrometría de SENAMHI lo dicen", () => {
+  const chili = { nombre: "Río Chili", tono: "sin_senales", senamhi: true };
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [chili] }),
+    "Zonas estimadas con el relieve de 1 río a la vista (Río Chili), en azul por la hidrometría de SENAMHI (nivel normal)."
+  );
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [chili, { nombre: "Río Yauli", tono: "sin_dato" }, { nombre: "Río Piura", tono: "alerta" }] }),
+    "Zonas estimadas con el relieve de 3 ríos a la vista (Río Chili, Río Yauli y Río Piura); en gris las de Río Yauli: no sabemos si está crecido; " +
+      "en azul por la hidrometría de SENAMHI (nivel normal), las de Río Chili."
+  );
+  // azul por ANA: como siempre
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [{ nombre: "Río Mantaro", tono: "sin_senales", senamhi: false }] }),
+    "Zonas estimadas con el relieve de 1 río a la vista: Río Mantaro."
+  );
+  // un río con pedazos en azul (cerca de su estación de SENAMHI) y en gris (lejos): una sola vez, sin decir que va en gris
+  const vilcanota = [
+    { nombre: "Río Vilcanota", tono: "sin_senales", senamhi: true },
+    { nombre: "Río Vilcanota", tono: "sin_dato", senamhi: false },
+  ];
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: vilcanota }),
+    "Zonas estimadas con el relieve de 1 río a la vista (Río Vilcanota), en azul cerca de una estación de SENAMHI en nivel normal y en gris " +
+      "más lejos de ella: no sabemos si está crecido."
+  );
+  assert.equal(
+    notaZonasPais({ zoom: 13, aLaVista: [...vilcanota, { nombre: "Río Huatanay", tono: "sin_dato" }, chili] }),
+    "Zonas estimadas con el relieve de 3 ríos a la vista (Río Vilcanota, Río Huatanay y Río Chili); en gris las de Río Huatanay: no sabemos si está crecido; " +
+      "en azul por la hidrometría de SENAMHI (nivel normal), las de Río Chili; las de Río Vilcanota, en azul cerca de una estación de SENAMHI en nivel " +
+      "normal y en gris más lejos de ella: no sabemos si está crecido."
+  );
+});
+
+test("notaZonasPais: 'no tienen zonas' solo si es cierto; mientras se buscan o con las del Mashcón a la vista, nada", () => {
+  assert.equal(notaZonasPais({ zoom: 13, sinZonas: true }), "Los ríos a la vista no tienen zonas estimadas.");
+  // los ríos a la vista tienen zonas en otro tramo
+  assert.equal(notaZonasPais({ zoom: 13 }), "En esta parte del mapa no hay zonas estimadas de los ríos.");
+  assert.equal(notaZonasPais({ zoom: 13, buscando: true, sinZonas: true }), "");
+  assert.equal(notaZonasPais({ zoom: 13, otras: true }), "");
+  // las del Mashcón a la vista en zoom 12: dibujadas, pero se ven al acercar
+  assert.equal(notaZonasPais({ zoom: 12, otras: true }), "Las zonas estimadas de los ríos se ven al acercar el mapa.");
+  assert.equal(
+    notaZonasPais({ zoom: 14, fallo: true }),
+    "No se pudieron leer las zonas de los ríos de esta parte del mapa: se vuelven a pedir al mover el mapa."
+  );
+  assert.equal(
+    notaZonasPais({ zoom: 14, aLaVista: [{ nombre: "Río Ichu", tono: "sin_dato" }], fallo: true }),
+    "Zonas estimadas con el relieve de 1 río a la vista (Río Ichu), en gris: no sabemos si está crecido; no se pudieron leer las zonas de otros ríos de esta parte del mapa: se vuelven a pedir al mover el mapa."
+  );
+  assert.equal(notaZonasPais({ zoom: 13, buscando: true, franjas: ["Río Tumbes"] }), "");
+  assert.equal(notaZonasPais({ zoom: 10, franjas: ["Río Tumbes"] }), "Las zonas estimadas de los ríos se ven al acercar el mapa.");
 });

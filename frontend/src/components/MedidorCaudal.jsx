@@ -28,9 +28,14 @@ import { notaCuenca } from "@/lib/zonaRio";
 //   corteLargo un corte largo de ANA (zona.anaLarga): la regla vacía dice desde cuándo no hay datos de la
 //            estación ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.", sin "hace 3 días": la
 //            fecha ya lo dice; la del país la dice la nota del corte en la tarjeta) y, aparte, cuánto marcó
-//   fresca   si la lectura vale hoy, con la misma ventana del titular (zona.medidor.fresca: 30 h, o 6 h
+//   fresca   si la lectura vale hoy, con la misma ventana del titular (zona.medidor.fresca: 30 h, o 3 h
 //            con ANA sin enviar datos); sin él, la regla de 30 h de estadoLectura
 //   suelta   estación sin río trazado (el lago Titicaca)
+//   otroRio  la línea que dice por qué el medidor es de otro río que el del chip de distancia
+//            (zona.medidor.otroRio, lib/zonaAhora.js lineaOtroRio: "El río con medición más cercano: el
+//            Mantaro, estación La Mejorada de ANA, a 29 km."; sin una lectura que valga hoy, "El río con
+//            estación de ANA más cercano: el Mantaro, estación La Mejorada, a 29 km."); va en lugar de la
+//            línea de la estación, que ya nombra
 //   viejo    true si la ingesta de SIFEC está atrasada sin el relevo de ANA al día (zona.medidor.viejo:
 //            riosDesactualizados de lib/zonaAhora.js): la hora de la lectura se resalta
 // Solo una lectura vigente (la misma regla del titular: `fresca`) se dibuja como el estado de hoy; una más
@@ -102,7 +107,7 @@ export function Regla({ escala, vacia = false }) {
 }
 
 export default function MedidorCaudal({
-  c, rio, estado = null, estacion = null, km = null, ultima = null, fresca = null, suelta = false, viejo = false, corteLargo = false, className,
+  c, rio, estado = null, estacion = null, km = null, ultima = null, fresca = null, suelta = false, viejo = false, corteLargo = false, otroRio = null, className,
 }) {
   const vigente = Boolean(c && c.valor != null && (fresca ?? estadoLectura(c).fresca));
   const t = vigente ? textoRio(c) : null;
@@ -133,10 +138,12 @@ export default function MedidorCaudal({
     <Seccion
       titulo={rio?.nombre ?? "Río"}
       detalle={
-        <>
-          {est ? `Estación ${est} de ANA` : "Medición de ANA"}
-          {distancia && <span className="whitespace-nowrap tabular-nums">, a {distancia}</span>}
-        </>
+        otroRio ?? (
+          <>
+            {est ? `Estación ${est} de ANA` : "Medición de ANA"}
+            {distancia && <span className="whitespace-nowrap tabular-nums">, a {distancia}</span>}
+          </>
+        )
       }
       className={className}
       aria-label={`Medidor ${rio ? delRio(rio) : suelta ? "de la estación" : "del río"}`}

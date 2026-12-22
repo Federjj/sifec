@@ -58,10 +58,26 @@ export const PRONOSTICO_HEX = {
 };
 export const NOWCAST_HEX = { 1: LLUVIA_HEX.moderada, 2: LLUVIA_HEX.fuerte, 3: LLUVIA_HEX["muy fuerte"] };
 
-// Zonas que un río vigilado podría afectar (lib/zonaRio.js): relleno y trazo por nivel de la zona. Sin
-// señales, azul de agua: sigue siendo una zona que podría inundarse (un gris no se leía como peligro).
-export const ZONA_HEX = { emergencia: NIVEL_HEX.emergencia, alerta: NIVEL_HEX.alerta, atentos: NIVEL_HEX.aviso, sin_senales: AGUA_HEX.base };
-export const ZONA_OSCURO = { emergencia: TINTA_HEX.emergencia, alerta: TINTA_HEX.alerta, atentos: TINTA_HEX.aviso, sin_senales: AGUA_HEX.tinta };
+// Zonas que un río podría afectar (lib/zonaRio.js; el tono lo elige lib/cauces.js tonoZona): relleno y
+// trazo por nivel de la zona. Sin señales, azul de agua: sigue siendo una zona que podría inundarse (un gris
+// no se leía como peligro), y solo cuando una medición de ANA dice que el río está tranquilo. Sin saber cómo
+// está el río (sin estación de medición, sin medición reciente de ANA o sin su nivel de alerta, y sin aviso
+// hidrológico), `sin_dato`: el gris azulado del río sin estación de la capa de ríos (AGUA_HEX.sd, el de
+// CAUCE_HEX.sd) con el trazo en la tinta de "sin dato"; el azul ahí se leería "hoy sin señales de crecida".
+export const ZONA_HEX = {
+  emergencia: NIVEL_HEX.emergencia,
+  alerta: NIVEL_HEX.alerta,
+  atentos: NIVEL_HEX.aviso,
+  sin_senales: AGUA_HEX.base,
+  sin_dato: AGUA_HEX.sd,
+};
+export const ZONA_OSCURO = {
+  emergencia: TINTA_HEX.emergencia,
+  alerta: TINTA_HEX.alerta,
+  atentos: TINTA_HEX.aviso,
+  sin_senales: AGUA_HEX.tinta,
+  sin_dato: TINTA_HEX.sin_dato,
+};
 // Cauce de un río resaltado: azul de agua si está tranquilo (un río verde se confunde con un parque);
 // si no, el color de su estación. Sin dato, gris azulado.
 export const CAUCE_HEX = {

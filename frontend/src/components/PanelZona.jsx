@@ -32,6 +32,7 @@ import { useQuebrada } from "@/hooks/useQuebrada";
 import { ENLACES_SENAMHI } from "@/map/enlacesSenamhi";
 import { ATRIBUCION_SENAMHI } from "@/map/senamhi";
 import { botonAlertas } from "@/lib/botonAlertas";
+import { FRASES_RIO_PAIS } from "@/lib/lenguaje";
 import { cn } from "@/lib/utils";
 import { LEJOS_M, TONOS, resumenServidor } from "@/lib/zonaAhora";
 import { fraseCorta } from "@/lib/zonaRio";
@@ -182,6 +183,9 @@ export default function PanelZona({
     Boolean(medidor?.cargando) || (Boolean(zona?.cargando) && !medidor && rioEsperado && !falloMedidor && !ocultarMedidor);
   // ríos vigilados: consultando ([] sin afirmar que no hay) o no se pudo (se dice, con Reintentar)
   const riosFallaron = Boolean(rios?.error);
+  // "Las zonas junto al río" se explican (con su límite) si hay ríos vigilados o si el río más cercano
+  // tiene zonas (las estimadas con el relieve de Piura, Huancavelica, Arequipa...)
+  const hayZonas = rios.length > 0 || Boolean(zona?.d?.zona);
   const origen = zona?.origen ?? null;
   // el aviso de SENAMHI de posibles huaicos en el mismo punto (hooks/useQuebrada.js): va aparte del nivel
   // de la zona. Dentro de una de sus zonas o a 1 km o menos, debajo de la tarjeta del nivel (en alerta o
@@ -256,6 +260,7 @@ export default function PanelZona({
               suelta={medidor.suelta}
               viejo={medidor.viejo}
               corteLargo={Boolean(zona?.anaLarga)}
+              otroRio={medidor.otroRio}
             />
           </Parte>
         )
@@ -449,14 +454,16 @@ export default function PanelZona({
               posible, no seguro. Las manchas azules son el nowcasting, una estimación experimental de las próximas 2 horas. Los rombos
               son desbordes y daños pasados documentados.
             </p>
-            {rios.length > 0 && (
+            {hayZonas && (
               <p>
                 <span className="font-semibold">Las zonas junto al río.</span> Marcan lo que podría inundarse si el río se desborda. Con
-                borde punteado son una estimación de SIFEC hecha con el relieve; con borde continuo vienen de un estudio (en Cajamarca,
-                el de INDECI de 2005). Ninguna es un mapa oficial vigente. Van en azul sin señales; en amarillo cuando hay señales en la
-                cuenca (lluvia fuerte medida, aviso naranja o rojo por lluvias, el río cerca de su nivel de alerta o un aviso hidrológico
-                amarillo), y en naranja o rojo solo cuando ANA mide el río sobre su nivel de alerta o de emergencia, o SENAMHI emite un
-                aviso hidrológico naranja o rojo.
+                borde continuo vienen de un estudio (en Cajamarca, el de INDECI de 2005); con borde punteado son una estimación de
+                SIFEC hecha con el relieve. {FRASES_RIO_PAIS.limite} Ninguna es un mapa oficial vigente. Van en azul cuando una medición
+                reciente de ANA dice que el río está tranquilo o, sin ella, una estación de SENAMHI del mismo río, a 40 km o menos, lo
+                marca en nivel normal, y en gris cuando no sabemos si está crecido (por ejemplo, el río no tiene estación de medición, o
+                no hay una medición reciente de ANA ni de SENAMHI cerca que lo diga); en amarillo cuando hay señales en la cuenca (lluvia fuerte medida, aviso
+                naranja o rojo por lluvias, el río cerca de su nivel de alerta o un aviso hidrológico amarillo), y en naranja o rojo solo
+                cuando ANA mide el río sobre su nivel de alerta o de emergencia, o SENAMHI emite un aviso hidrológico naranja o rojo.
               </p>
             )}
             <p>

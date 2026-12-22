@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { desdeLectura, estadoConFrase, resumenLluvia, resumenSinRepetir, sinDatosEstacion, textoRio, textosSinMedicion } from "./lenguaje.js";
+import { readFile } from "node:fs/promises";
+import {
+  FRASES_RIO_PAIS, desdeLectura, estadoConFrase, resumenLluvia, resumenSinRepetir, sinDatosEstacion, textoRio, textosSinMedicion,
+} from "./lenguaje.js";
 
 const MASHCON = { estacion: "Mashcón", rio: "Mashcon", unidad: "m³/s", umbral_alerta: 14, umbral_emergencia: 18, tendencia: "Ascendente" };
 
@@ -150,4 +153,17 @@ test("resumenSinRepetir: con el titular de la tarjeta en `yaDicho`, su oración 
   assert.match(r, /^Ucayali: sin avisos de SENAMHI; .* En la última hora no llovió en su estación de SENAMHI con dato\. ENFEN: sin comunicado leído\./);
   // sin el titular de la tarjeta se repetía
   assert.match(resumenSinRepetir(titular, detalle, [local]), /No sabemos cómo están los ríos de Ucayali/);
+});
+
+test("«Cómo se lee esto» (PanelZona): el límite de la zona estimada sigue a «una estimación de SIFEC hecha con el relieve» sin repetirla", async () => {
+  assert.match(FRASES_RIO_PAIS.limite, /^En una crecida grande el agua puede llegar más lejos/);
+  assert.doesNotMatch(FRASES_RIO_PAIS.limite, /estim/i);
+  const src = await readFile(new URL("../components/PanelZona.jsx", import.meta.url), "utf8");
+  const desde = src.indexOf("Las zonas junto al río.");
+  const parrafo = src.slice(desde, src.indexOf("</p>", desde)).replace(/\s+/g, " ");
+  assert.match(parrafo, /con borde punteado son una estimación de SIFEC hecha con el relieve\. \{FRASES_RIO_PAIS\.limite\} Ninguna es un mapa oficial/);
+  // el azul también por la hidrometría de SENAMHI en nivel normal cerca (lib/cauces.js tonoZona, SENAMHI_CERCA_KM),
+  // como la leyenda
+  assert.match(parrafo, /o, sin ella, una estación de SENAMHI del mismo río, a 40 km o menos, lo marca en nivel normal/);
+  assert.match(parrafo, /ni de SENAMHI cerca que lo diga/);
 });

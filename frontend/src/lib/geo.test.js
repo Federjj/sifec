@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cajaDeAnillo, dentroDe, dentroDeAnillo, haversineKm, metrosALineas } from "./geo.js";
+import { areaKm2, cajaDeAnillo, dentroDe, dentroDeAnillo, haversineKm, metrosALineas } from "./geo.js";
 
 // Cuadrado de 0 a 10 con un hueco de 4 a 6, más un segundo polígono lejos (MultiPolygon).
 const exterior = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
@@ -39,4 +39,16 @@ test("metrosALineas: al tramo, no solo a los vértices; lejos, a los vértices; 
   assert.equal(metrosALineas(-7.15, -78.5, []), null);
   assert.equal(metrosALineas(-7.15, -78.5, null), null);
   assert.equal(metrosALineas(-7.15, -78.5, [[]]), null);
+});
+
+test("areaKm2: el área de los pedazos de una zona (borde menos huecos), cerca de la de la esfera", () => {
+  // 0,01° x 0,01° en el ecuador: 1,113 x 1,106 km; en Arequipa (16,4° S) el lado este-oeste es más corto
+  const cuadro = (o, s, l) => [[o, s], [o + l, s], [o + l, s + l], [o, s + l], [o, s]];
+  assert.ok(Math.abs(areaKm2([[cuadro(0, 0, 0.01)]]) - 1.2309) < 0.001);
+  assert.ok(Math.abs(areaKm2([[cuadro(-71.55, -16.41, 0.01)]]) - 1.2309 * Math.cos((16.405 * Math.PI) / 180)) < 0.002);
+  // dos pedazos, uno con un hueco de un cuarto
+  const conHueco = [cuadro(0, 0, 0.02), cuadro(0.005, 0.005, 0.01)];
+  assert.ok(Math.abs(areaKm2([[cuadro(0, 0, 0.01)], conHueco]) - 1.2309 * 4) < 0.005);
+  assert.equal(areaKm2([]), 0);
+  assert.equal(areaKm2(null), 0);
 });

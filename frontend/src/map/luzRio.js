@@ -47,15 +47,21 @@ const enCaja = (f, [o, s, e, n]) => {
   return lon >= o - MARGEN_CAJA && lon <= e + MARGEN_CAJA && lat >= s - MARGEN_CAJA && lat <= n + MARGEN_CAJA;
 };
 
-// La estación de la red hidrométrica (filas de hidro_senamhi_actual) que mide el trazo: una de
-// fila.estaciones_senamhi, por código; si ninguna está en la red, una del mismo río dentro de la caja del
-// trazo [oeste, sur, este, norte] (el código del catálogo no siempre es el de la red: el Pampas). De
-// varias, la de lectura más nueva; null si no hay.
-export function estacionSenamhiDelTrazo(fila, filasHidro = [], caja = null) {
+// Las estaciones de la red hidrométrica (filas de hidro_senamhi_actual) que miden el trazo: las de
+// fila.estaciones_senamhi, por código; si ninguna está en la red, las del mismo río dentro de la caja del
+// trazo [oeste, sur, este, norte] (el código del catálogo no siempre es el de la red: el Pampas). [] si no hay.
+// Las usa también la capa de zonas (lib/zonaAhora.js senamhiDeZona).
+export function estacionesSenamhiDelTrazo(fila, filasHidro = [], caja = null) {
   const filas = (filasHidro ?? []).filter(Boolean);
   const codigos = new Set((fila?.estaciones_senamhi ?? []).map(codigo));
-  let cand = filas.filter((f) => codigos.has(codigo(f.codigo)));
-  if (!cand.length && caja && fila?.rio) cand = estacionesDelRio(filas, fila.rio).filter((f) => enCaja(f, caja));
+  const cand = filas.filter((f) => codigos.has(codigo(f.codigo)));
+  if (!cand.length && caja && fila?.rio) return estacionesDelRio(filas, fila.rio).filter((f) => enCaja(f, caja));
+  return cand;
+}
+
+// La estación que mide el trazo (estacionesSenamhiDelTrazo): de varias, la de lectura más nueva; null si no hay.
+export function estacionSenamhiDelTrazo(fila, filasHidro = [], caja = null) {
+  const cand = estacionesSenamhiDelTrazo(fila, filasHidro, caja);
   if (!cand.length) return null;
   const t = (f) => Date.parse(f.fecha_hora ?? "") || 0;
   return cand.reduce((a, b) => (t(b) > t(a) ? b : a));

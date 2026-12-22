@@ -72,15 +72,33 @@ test("distancias: dentro de la zona, fuera a X m, y sin zonas del río", () => {
   assert.equal(distancias(null, RIO, [ZONA]), null);
 });
 
-test("chips: metros al río, dentro/fuera de la zona en el color del nivel, y lejos", () => {
+test("chips: metros al río, dentro de la zona en el color del nivel, a cuánto queda la zona (sin color), y lejos", () => {
   const d = distancias([-7.16, -78.498], RIO, [ZONA]);
   const chips = chipsDistancia(d, RIO, "alerta");
   assert.equal(chips[0].texto, "A 220 m del río Mashcón");
   assert.equal(chips[1].texto, "Dentro de la zona que podría inundarse");
   assert.equal(chips[1].nivel, "alerta");
+  assert.equal(chipsDistancia(d, RIO, "atentos")[1].nivel, "aviso");
+  // dentro sin señales: sin nivel (TuZona le da un relleno neutro, nunca verde)
+  const dentroCalma = chipsDistancia(d, RIO, "sin_senales")[1];
+  assert.equal(dentroCalma.texto, "Dentro de la zona que podría inundarse");
+  assert.equal(dentroCalma.dentro, true);
+  assert.equal(dentroCalma.nivel, undefined);
+  // fuera: solo a cuánto queda la zona, sin color. Nunca "Fuera de la zona" (no es una calma: la zona es
+  // una estimación y una crecida grande puede pasarla)
   const f = chipsDistancia(distancias([-7.16, -78.494], RIO, [ZONA]), RIO, "sin_senales");
-  assert.match(f[1].texto, /^Fuera de la zona que podría inundarse \(a 2\d0 m\)$/);
-  assert.equal(f[1].nivel, "normal");
+  assert.match(f[1].texto, /^A 2\d0 m de la zona que podría inundarse$/);
+  assert.equal(f[1].nivel, undefined);
+  assert.equal(f[1].dentro, undefined);
+  assert.equal(f[1].antes, "A "); // la tarjeta cuenta el número como el de la distancia al río
+  assert.equal(f[1].despues, " de la zona que podría inundarse");
+  assert.ok(f[1].metros > 240 && f[1].metros < 290, `${f[1].metros}`);
+  // a más de 1 km de la zona también dice a cuánto (antes: "Fuera de la zona que podría inundarse")
+  const masDe1km = chipsDistancia(distancias([-7.16, -78.485], RIO, [ZONA]), RIO, "sin_senales");
+  assert.match(masDe1km[1].texto, /^A 1[,.]3 km de la zona que podría inundarse$/);
+  assert.equal(masDe1km[1].nivel, undefined);
+  // ni con el río en alerta el chip de fuera se pinta: el nivel lo dice la tarjeta
+  assert.equal(chipsDistancia(distancias([-7.16, -78.494], RIO, [ZONA]), RIO, "alerta")[1].nivel, undefined);
   const lejos = chipsDistancia({ metrosRio: 42_000, zona: { dentro: false, metros: 41_000 } }, RIO, "sin_senales");
   assert.equal(lejos.length, 1);
   assert.equal(lejos[0].texto, "El río vigilado más cercano está a 42 km (Mashcón)");
@@ -352,17 +370,23 @@ test("chips por caso: trazo de ANA, dentro/fuera de la zona estimada, sin zonas,
   const chips = chipsDistancia(d, rimac.rio, rimac.estado.nivel);
   assert.match(chips[0].texto, /^A \d+ m del río Rímac \(trazo de ANA\)$/);
   assert.equal(chips[0].despues, " del río Rímac (trazo de ANA)");
-  assert.match(chips[1].texto, /^Fuera de la zona que podría inundarse, a \d+ m \(estimación SIFEC con el relieve\)$/);
-  assert.equal(chips[1].nivel, "normal");
+  assert.match(chips[1].texto, /^A \d+ m de la zona que podría inundarse \(estimación SIFEC con el relieve\)$/);
+  assert.equal(chips[1].nivel, undefined); // sin color: no afirma calma
+  assert.equal(chips[1].despues, " de la zona que podría inundarse (estimación SIFEC con el relieve)");
   assert.equal(chipSinZonas(d, rimac.rio, true), null); // ya hay chip de zona
   // dentro de la zona, en el color del nivel del río
   const dentro = chipsDistancia(distancias([-12.042, -77.043], rimac.rio, zonas), rimac.rio, "alerta");
   assert.equal(dentro[1].texto, "Dentro de la zona que podría inundarse (estimación SIFEC con el relieve)");
   assert.equal(dentro[1].nivel, "alerta");
   assert.equal(dentro[1].dentro, true);
-  // lejos de la zona (más de 1 km) pero en su tramo: sin distancia
+  // dentro sin señales: el mismo texto, sin nivel (no va en verde)
+  const dentroCalma = chipsDistancia(distancias([-12.042, -77.043], rimac.rio, zonas), rimac.rio, "sin_senales")[1];
+  assert.equal(dentroCalma.texto, "Dentro de la zona que podría inundarse (estimación SIFEC con el relieve)");
+  assert.equal(dentroCalma.nivel, undefined);
+  // lejos de la zona (más de 1 km) pero en su tramo: también a cuánto queda
   const lejosZona = chipsDistancia(distancias([-12.0465, -77.03], rimac.rio, zonas), rimac.rio, "sin_senales");
-  assert.equal(lejosZona[1].texto, "Fuera de la zona que podría inundarse (estimación SIFEC con el relieve)");
+  assert.match(lejosZona[1].texto, /^A 1[,.]2 km de la zona que podría inundarse \(estimación SIFEC con el relieve\)$/);
+  assert.equal(lejosZona[1].nivel, undefined);
   // zonas de otro tramo: a 2,2 km del río y a ~10 km de su zona. No se afirma "fuera de la zona"
   // (Huánuco: a 0,6 km del Huallaga y a 56 km de su zona, que es la de Tingo María)
   const otroTramo = distancias([-12.06, -76.95], rimac.rio, zonas);
@@ -2350,4 +2374,135 @@ test("lo que marca SENAMHI: el titular de la BD lo dice solo con el mismo color 
   // otra estación sin río con el mismo color: sí
   const otra = calcularZona({ p, trazados: [], caudales: [ENAPU], origen: IQUITOS, depto: "Loreto", hidroSenamhi: [estacion("TAMSHIYACU", "", "rojo")], titularBd: sinRio, ahora: AHORA });
   assert.deepEqual(otra.chips.filter((c) => c.clave === "senamhi"), [{ clave: "senamhi", texto: "SENAMHI marca en rojo su estación Tamshiyacu" }]);
+});
+
+// ---------------------------------------------------------------------------
+// Avisos de SENAMHI sin leer (su lector parado): el departamento queda en "sin_dato" (lib/nivel.js, como
+// backend/ingesta/titular.py) y la tarjeta sigue diciendo qué no se pudo leer y lo que se sabe de los ríos
+// ---------------------------------------------------------------------------
+import { nivelLocalDe } from "./zonaAhora.js";
+
+test("avisos de SENAMHI sin leer: p.nivelLocal ya dice sin_dato y la tarjeta dice lo mismo que antes", () => {
+  const salud = { avisos: { ts: AHORA.toISOString(), ok: false, fallas: ["tabla"], desde: null } };
+  // como usePanorama: avisosCaidos = lectorFalla(salud, "avisos")
+  const f = frasesEstado([], "Lima", { riosConocidos: 2, riosConDato: 2, lluvia: 3, lluviaRevisada: true, avisosCaidos: true }, false, { hoy: HOY, ahora: AHORA.getTime() });
+  assert.equal(f.nivelLocal, "sin_dato");
+  assert.equal(f.motivoSinDato, "avisos_sin_leer");
+  const p = { ...P_NUEVA, riosConocidos: 2, riosConDato: 2, salud, local: f.local, nivelLocal: f.nivelLocal, motivoSinDato: f.motivoSinDato, nivelSinAvisos: f.nivelSinAvisos };
+  // la tarjeta parte de lo medido ("normal") y dice la falla: el mismo nivel y el mismo texto que con el
+  // p.nivelLocal de antes ("normal"), nunca "SIFEC no tiene ríos con nivel de alerta..."
+  const antes = { ...p, nivelLocal: "normal", motivoSinDato: null };
+  for (const origen of [LIMA, null]) {
+    const z = calcularZona({ p, trazados: [], origen, depto: "Lima", ahora: AHORA });
+    const z0 = calcularZona({ p: antes, trazados: [], origen, depto: "Lima", ahora: AHORA });
+    assert.equal(z.nivel, "sin_dato");
+    assert.equal(z.titular.origen, "fuente_caida");
+    assert.equal(z.titular.texto, z0.titular.texto);
+    assert.match(z.titular.texto, /^SIFEC no pudo leer los avisos de SENAMHI/);
+  }
+  assert.equal(nivelLocalDe(p), "normal");
+  assert.equal(nivelLocalDe({ nivelLocal: "sin_dato", motivoSinDato: "rios_sin_medicion" }), "sin_dato");
+  assert.equal(nivelLocalDe({ nivelLocal: "aviso" }), "aviso");
+  assert.equal(nivelLocalDe(null), "sin_dato");
+  // un p armado sin el latido: el motivo basta para no dar calma
+  const sinSalud = calcularZona({ p: { ...p, salud: undefined }, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(sinSalud.nivel, "sin_dato");
+  assert.equal(sinSalud.titular.origen, "fuente_caida");
+});
+
+// ---------------------------------------------------------------------------
+// El medidor de otro río: en Huancavelica el chip nombra el Ichu (sin estación, a ~150 m) y el medidor es
+// del Mantaro (la estación La Mejorada de ANA, a ~29 km). Una línea lo dice; el río medido no cambia
+// ---------------------------------------------------------------------------
+import { lineaOtroRio } from "./zonaAhora.js";
+
+const HUANCAVELICA = [-12.7861, -74.9736];
+const ICHU = {
+  rio_ana: "ichu", rio: "Ichu", nombre: "Río Ichu", departamento: "Huancavelica", km: 60, fuente: "OpenStreetMap",
+  estaciones: [], estaciones_senamhi: [], vigilado: false,
+  cauce_lejos: { type: "MultiLineString", coordinates: [[[-75.0, -12.7848], [-74.95, -12.7848]]] },
+};
+const MANTARO = {
+  rio_ana: "mantaro", rio: "Mantaro", nombre: "Río Mantaro", departamento: "Huancavelica, Junín", km: 700, fuente: "ANA - GeoSNIRH",
+  estaciones: ["La Mejorada"], estaciones_senamhi: [], vigilado: false,
+  cauce_lejos: { type: "MultiLineString", coordinates: [[[-75.05, -12.55], [-74.93, -12.53], [-74.85, -12.56]]] },
+};
+const LA_MEJORADA = { estacion: "La Mejorada", rio: "Mantaro", lat: -12.53, lon: -74.93, valor: 109.48, unidad: "m³/s", umbral_alerta: 600, umbral_emergencia: 800, tendencia: "Estable" };
+
+test("medidor de otro río (Huancavelica): el chip sigue con el Ichu y el medidor dice que el Mantaro es el río con medición más cercano", () => {
+  const trazados = riosTrazados(aligerar([ICHU, MANTARO]), [LA_MEJORADA], [], [], { conSinLectura: true });
+  const pH = { ...P_CALMA, local: "En Huancavelica: ninguno de sus ríos vigilados pasa su nivel de alerta." };
+  const z = calcularZona({ p: pH, trazados, caudales: [LA_MEJORADA], origen: HUANCAVELICA, depto: "Huancavelica", ciudad: "Huancavelica", ahora: AHORA });
+  assert.equal(z.cercano.rio.id, "ichu");
+  assert.match(z.chips[0].texto, /^A 1\d0 m del río Ichu$/);
+  assert.equal(z.chips.find((c) => c.clave === "sin_estacion").texto, "El río Ichu no tiene estación de medición de ANA ni de SENAMHI");
+  // el río medido no cambia: el Mantaro, con La Mejorada
+  assert.equal(z.medidor.rio.id, "mantaro");
+  assert.equal(z.medidor.estacion, "La Mejorada");
+  assert.ok(z.medidor.km > 28.5 && z.medidor.km < 29.5, `${z.medidor.km}`);
+  assert.equal(z.medidor.otroRio, "El río con medición más cercano: el Mantaro, estación La Mejorada de ANA, a 29 km.");
+  // junto al Mantaro, el chip y el medidor hablan del mismo río: sin línea
+  const enElMantaro = calcularZona({ p: pH, trazados, caudales: [LA_MEJORADA], origen: [-12.532, -74.93], depto: "Huancavelica", ahora: AHORA });
+  assert.equal(enElMantaro.cercano.rio.id, "mantaro");
+  assert.equal(enElMantaro.medidor.rio.id, "mantaro");
+  assert.equal(enElMantaro.medidor.otroRio, null);
+  // en el corte de ANA (La Mejorada sin lectura de hoy) el Mantaro no tiene medición: la línea no lo dice
+  const vieja = { ...LA_MEJORADA, fecha: "2026-10-11", hora: "08:00" };
+  const enCorte = calcularZona({ p: pH, trazados: riosTrazados(aligerar([ICHU, MANTARO]), [vieja], [], [], { conSinLectura: true }), caudales: [vieja], origen: HUANCAVELICA, depto: "Huancavelica", ciudad: "Huancavelica", ahora: AHORA });
+  assert.equal(enCorte.medidor.rio.id, "mantaro");
+  assert.equal(enCorte.medidor.fresca, false);
+  assert.match(enCorte.medidor.otroRio, /^El río con estación de ANA más cercano: el Mantaro, estación La Mejorada, a 29 km\.$/);
+  assert.doesNotMatch(enCorte.medidor.otroRio, /medición/);
+});
+
+test("lineaOtroRio: por qué el medidor es de ese río (el de medición más cercano, el de nivel más alto, el vigilado o la estación suelta)", () => {
+  const ichu = { rio: { id: "ichu", nombre: "Río Ichu" }, metros: 150 };
+  const mantaro = { rio: { id: "mantaro", nombre: "Río Mantaro" }, metros: 25_000, trazado: true, estado: { nivel: "sin_senales" } };
+  const est = { estacion: "La Mejorada", km: 28.7 };
+  assert.equal(
+    lineaOtroRio({ cercano: ichu, principal: mantaro, candidatos: [mantaro], ...est, fresca: true }),
+    "El río con medición más cercano: el Mantaro, estación La Mejorada de ANA, a 29 km."
+  );
+  assert.equal(lineaOtroRio({ cercano: ichu, principal: mantaro, candidatos: [mantaro], fresca: true }), "El río con medición más cercano: el Mantaro.");
+  // sin una lectura que valga hoy (el corte de ANA; el medidor dice debajo "sin datos desde..."): no se dice "medición"
+  assert.equal(
+    lineaOtroRio({ cercano: ichu, principal: mantaro, candidatos: [mantaro], ...est, fresca: false }),
+    "El río con estación de ANA más cercano: el Mantaro, estación La Mejorada, a 29 km."
+  );
+  assert.equal(lineaOtroRio({ cercano: ichu, principal: mantaro, candidatos: [mantaro], ...est }), lineaOtroRio({ cercano: ichu, principal: mantaro, candidatos: [mantaro], ...est, fresca: false }));
+  // un río sin estación elegido por su aviso hidrológico (sin lectura nunca es "fresca")
+  const biabo = { rio: { id: "biabo", nombre: "Río Biabo", estaciones: [] }, metros: 9_000, trazado: true, estado: { nivel: "alerta", avisoHidro: { numero: 1 } } };
+  assert.equal(lineaOtroRio({ cercano: ichu, principal: biabo, candidatos: [biabo] }), "El río más cercano con aviso hidrológico de SENAMHI: el Biabo.");
+  // el mismo río, o el chip que no nombra un río cercano (a más de 30 km ya dice que queda lejos): sin línea
+  assert.equal(lineaOtroRio({ cercano: { rio: mantaro.rio, metros: 25_000 }, principal: mantaro, candidatos: [mantaro], ...est }), null);
+  assert.equal(lineaOtroRio({ cercano: { ...ichu, metros: 40_000 }, principal: mantaro, candidatos: [mantaro], ...est }), null);
+  assert.equal(lineaOtroRio({ cercano: null, principal: mantaro }), null);
+  assert.equal(lineaOtroRio({ cercano: ichu, principal: null }), null);
+  // otro río con medición más cerca, pero el del medidor tiene el nivel más alto
+  const cachi = { rio: { id: "cachi", nombre: "Río Cachi" }, metros: 5_000, trazado: true, estado: { nivel: "sin_senales" } };
+  const enAlerta = { ...mantaro, estado: { nivel: "alerta" } };
+  assert.equal(lineaOtroRio({ cercano: ichu, principal: enAlerta, candidatos: [cachi, enAlerta], ...est }), "El río cercano con el nivel más alto: el Mantaro, estación La Mejorada de ANA, a 29 km.");
+  // a igual nivel manda el río vigilado (el Mashcón), aunque un trazo con medición quede más cerca
+  const chonta = { rio: { id: "chonta", nombre: "Río Chonta" }, metros: 500, trazado: true, estado: { nivel: "sin_senales" } };
+  const mashcon = { rio: { id: "mashcon", nombre: "Río Mashcón" }, metros: 3_000, estado: { nivel: "sin_senales" } };
+  assert.match(
+    lineaOtroRio({ cercano: { rio: chonta.rio, metros: 500 }, principal: mashcon, candidatos: [mashcon, chonta], estacion: "Mashcón", km: 3.8, fresca: true }),
+    /^El río vigilado más cercano: el Mashcón, estación Mashcón de ANA, a 3[,.]8 km\.$/
+  );
+  // sin río con medición a 30 km o menos: la estación suelta (el lago Titicaca en Puno)
+  const titicaca = { rio: { id: null, nombre: "Lago Titicaca", suelta: true }, metros: null, suelta: true };
+  const coata = { rio: { id: "coata", nombre: "Río Coata" }, metros: 9_000 };
+  assert.equal(
+    lineaOtroRio({ cercano: coata, principal: titicaca, candidatos: [], estacion: "Muelle Enafer", km: 0.8, fresca: true }),
+    "La medición más cercana: el lago Titicaca, estación Muelle Enafer de ANA, a 800 m."
+  );
+  assert.equal(
+    lineaOtroRio({ cercano: coata, principal: titicaca, candidatos: [], estacion: "Muelle Enafer", km: 0.8, fresca: false }),
+    "La estación de ANA más cercana: el lago Titicaca, estación Muelle Enafer, a 800 m."
+  );
+  // una quebrada se nombra como tal
+  assert.equal(
+    lineaOtroRio({ cercano: ichu, principal: { ...mantaro, rio: { id: "ingenio", nombre: "Quebrada Ingenio" } }, candidatos: [], fresca: true }),
+    "El río con medición más cercano: la quebrada Ingenio."
+  );
 });

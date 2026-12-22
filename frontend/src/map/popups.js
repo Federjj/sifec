@@ -3,6 +3,7 @@ import { glifoClave, glifoSvg } from "./iconos";
 import { AVISO_ARO, NIVEL_HEX, SOBRE_HEX, ZONA_HEX } from "./palette";
 import { textoAviso } from "@/lib/avisoTexto";
 import { CERCA_M, fraseCorta, pasoAntes, tituloZona } from "@/lib/zonaRio";
+import { azulPorSenamhi, lineaSenamhiAzul, lineaSenamhiGris, motivoGris, tonoZona } from "@/lib/cauces";
 import { lecturaRio } from "@/lib/lenguaje";
 import { aspecto, diaConFecha, enlacePronostico, franja, temps } from "@/lib/pronostico";
 import { DIAS_CORTOS, diaMesCorto, fechaPeru } from "@/lib/tiempo";
@@ -261,15 +262,22 @@ const verAviso = (url) => (enlaceSeguro(url) ? ` ${aExterno(url, "Ver el aviso")
 
 // Por qué la zona tiene su nivel (sin señales: cómo estaba el río en la última medición de ANA,
 // que es horaria y puede tener horas de atraso: se dice de cuándo es). Cada señal: su título en una
-// línea, sin punto, y debajo el texto.
-function porQue(estado, caudal) {
+// línea, sin punto, y debajo el texto. Sin señales y sin una medición de ANA que valga (ninguna, vieja o
+// sin nivel de alerta), lo que dice la hidrometría de SENAMHI del río (`senamhi`: en normal la zona va en
+// azul, lib/cauces.js lineaSenamhiAzul) o, en gris (tonoZona), por qué no se sabe cómo está el río
+// (motivoGris, y lo que marque SENAMHI), nunca "sin señales".
+function porQue(estado, caudal, senamhi = null) {
   if (estado.senales.length) {
     const items = estado.senales.map((s) => `<li><b>${esc(s.titulo)}</b><br>${esc(s.texto)}${verAviso(s.url)}</li>`).join("");
     return `<div class="sub">Por qué</div><ul>${items}</ul>`;
   }
+  if (tonoZona(estado, senamhi) === "sin_dato") {
+    const deSenamhi = lineaSenamhiGris(senamhi);
+    return `<p>${esc(motivoGris({ zona: estado, caudal }).texto)}${deSenamhi ? ` ${esc(deSenamhi)}` : ""} No hay avisos de lluvia fuerte en su cuenca.</p>`;
+  }
+  if (azulPorSenamhi(estado, senamhi))
+    return `<p>${esc(lineaSenamhiAzul({ zona: estado, caudal, senamhi }).texto)} No hay avisos de lluvia fuerte en su cuenca.</p>`;
   const t = estado.t;
-  if (!caudal || caudal.valor == null)
-    return `<p>No hay medición reciente del río (ANA) ni avisos de lluvia fuerte en su cuenca.</p>`;
   const cuando = (lecturaRio(caudal) ?? "").replace(/\s*\(ANA\)$/, "");
   const medida = `${num(caudal.valor)} ${caudal.unidad}${cuando ? `, ${cuando}` : ""}`;
   return t && !t.bajo && t.estado === "normal"
@@ -313,23 +321,37 @@ function pasoAntesHtml(incidentes, rio, zona) {
 // Popup de una zona que el río podría afectar (o del aura, sin zona si aún no hay polígonos).
 // rio: fila de rio_vigilado_mapa; zona: de rio_zona_mapa; estado: estadoZona(); caudal: fila de ANA.
 // (La franja de color va con opcionesPopup(map, {acento}) según el nivel.) El nivel se nombra con
-// tituloZona: sin señales y sin una medición reciente de ANA dice eso, no "Sin señales ahora".
-export function popupZonaRio({ rio, zona, estado, caudal, incidentes = [] }) {
+// tituloZona: sin señales y sin una medición reciente de ANA dice eso, no "Sin señales ahora"; el cuadrito
+// lleva el tono de la zona en el mapa (lib/cauces.js tonoZona: gris si no se sabe cómo está el río).
+// `senamhi`: la hidrometría de SENAMHI del río (lib/zonaAhora.js senamhiDeZona); en nivel normal y sin una
+// medición de ANA que valga, la zona va en azul y el popup dice que es por SENAMHI.
+export function popupZonaRio({ rio, zona, estado, caudal, incidentes = [], senamhi = null }) {
   const { nivel, avisoHidro } = estado;
+  const tono = tonoZona(estado, senamhi);
+  const porSenamhi = azulPorSenamhi(estado, senamhi);
   const fuerte = nivel === "alerta" || nivel === "emergencia";
   const accion = fuerte ? fraseCorta(rio, estado).accion : null;
   const titulo = zona ? `${zona.nombre} · ${minuscula(rio.nombre)}` : `Zona que podría afectar el ${minuscula(rio.nombre)}`;
-  // sin señales y sin medición, porQue() ya dice que ANA no tiene medición
-  const menciones = estado.menciones.filter((m) => estado.senales.length || m.clave !== "sin_ana");
+  // sin señales y sin medición, porQue() ya dice que ANA no tiene medición; en gris queda la de su estación si
+  // trae la fecha de su última lectura ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.")
+  const menciones = estado.menciones.filter(
+    (m) => estado.senales.length || m.clave !== "sin_ana" || (tono === "sin_dato" && m.desde)
+  );
   const lugares = (rio.lugares_aviso ?? []).map((l) => l.nombre);
+  // en gris con una medición sin nivel de alerta (sinMedicion es false), tituloZona diría "Sin señales ahora"
+  const nombreNivel = porSenamhi
+    ? "Sin señales ahora"
+    : tono === "sin_dato" && !estado.sinMedicion
+      ? motivoGris({ zona: estado, caudal }).etiqueta
+      : tituloZona(estado);
   return (
     `<div class="pop pop-zona"><h4>${esc(titulo)}</h4>` +
     `<div class="meta">${esc(rio.departamento)} ·${zona ? ` ${INSIGNIA_ZONA[zona.tipo] ?? ""}` : ""}</div>` +
-    `<div class="nivel-zona" style="--c:${ZONA_HEX[nivel]}"><i aria-hidden="true"></i><span>${esc(tituloZona(estado))}` +
+    `<div class="nivel-zona" style="--c:${ZONA_HEX[tono]}"><i aria-hidden="true"></i><span>${esc(nombreNivel)}` +
     (accion ? `. <b>${esc(accion)}</b>` : "") +
     `</span></div>` +
     (zona?.texto ? `<p>${esc(zona.texto)}</p>` : "") +
-    porQue(estado, caudal) +
+    porQue(estado, caudal, senamhi) +
     menciones.map((m) => `<p class="aclara">${esc(m.texto)}${verAviso(m.url)}</p>`).join("") +
     (avisoHidro?.areas ? `<div class="sub">Según SENAMHI</div><p class="cita">«${esc(avisoHidro.areas)}»</p>` : "") +
     (fuerte && !avisoHidro && lugares.length
