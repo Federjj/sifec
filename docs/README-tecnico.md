@@ -59,6 +59,7 @@ VigiaFEN/
 │  │  ├─ senamhi_nowcast.py  # nowcasting de lluvia (visor + WFS g_nowcasting), experimental
 │  │  ├─ senamhi_avisos_hidro.py # avisos hidrológicos (lista del país + detalle de un aviso, HTML); sentido crecida/descenso/indeterminado
 │  │  ├─ senamhi_hidrometria.py # red hidrométrica (API del Observatorio: ~144 estaciones, nivel de alerta y valor), §5.6.13
+│  │  ├─ senamhi_quebradas.py # aviso de corto plazo ante posible activación de quebradas (huaicos): WFS de la GeoServer de IDESEP, §7.1
 │  │  ├─ ana_rios.py     # ANA - GeoSNIRH: trazo de los ríos (red hidrográfica RJ056 y Carta Nacional IGN), §5.6.8
 │  │  └─ idesep.py       # catálogo GeoNetwork de SENAMHI: shapefile -> GeoJSON (no lo importa __init__)
 │  ├─ ingesta/
@@ -71,33 +72,35 @@ VigiaFEN/
 │  │  ├─ lluvia_nacional.py # tarea 'lluvia_nacional' (cada 30 min): lluvia de la última hora en el país + alertas de lluvia
 │  │  ├─ pronostico.py   # tarea 'pronostico' (cada hora): pronóstico por localidad
 │  │  ├─ lectura_pronostico.py # puro: qué dice cada día del pronóstico (lluvia, tormenta, "tendencia a")
-│  │  ├─ nowcast.py      # tarea 'nowcast' (cada 10 min): manchas de lluvia de las próximas 2 horas
+│  │  ├─ nowcast.py      # tarea 'nowcast' (cada 5 min): manchas de lluvia de las próximas 2 horas
 │  │  ├─ rios.py         # tarea 'rios' (cada hora): avisos hidrológicos de SENAMHI (lista del país + detalle de los vigentes)
 │  │  ├─ hidrometria.py  # tarea 'hidrometria' (cada hora): red hidrométrica de SENAMHI, respaldo de ANA, §5.6.13
+│  │  ├─ quebradas.py    # tarea 'quebradas' (cada 30 min): ese aviso -> aviso_quebrada_dia, aviso_quebrada y aviso_quebrada_nivel; no sube el semáforo, §7.1
 │  │  ├─ titular.py      # tarea 'titular' (cada 30 min): titular en lenguaje claro por departamento (titular_zona), §5.6.10
 │  │  └─ push.py         # tarea 'push' (cada 5 min): avisos por Firebase Cloud Messaging a la app cuando una zona
-│  │                     # sube a alerta/emergencia o vuelve la calma (push_estado), §5.6.12
+│  │                     # sube a alerta/emergencia, baja (confirmado) o SENAMHI prevé un día en alerta (push_estado), §5.6.12
 │  ├─ data/
 │  │  ├─ localidades_senamhi.json # coordenadas de las localidades del pronóstico (revisado a mano)
 │  │  ├─ rios/mashcon/   # río vigilado (revisado a mano, §5.6.7): rio.json, cauce, cuenca, zonas,
 │  │  │                  # faja (.geojson) e incidentes.json
-│  │  ├─ rios/cauces_alias.json # alias de nombres, capa forzada y radios para los ríos del país que no coinciden solos (§5.6.8)
-│  │  ├─ cauces/         # copias simplificadas de los cauces del país (105 GeoJSON, 2,98 MB; excepción en .gitignore y .dockerignore)
-│  │  ├─ cauces_zonas/   # zonas que podrían inundarse junto a 20 ríos del país, estimadas con el relieve (20 GeoJSON +
-│  │  │                  # _indice.json, 3,1 MB; versionados; las escribe zonas_relieve.py y las carga cargar_cauces_zonas.py, §5.6.11)
+│  │  ├─ rios/cauces_alias.json # alias de nombres, capa forzada, radios, opciones del trazo (excluir_cerca_de, sigue_por, quitar_sueltos, solo_trazo) y ancho mínimo de la franja (ancho_min_m) de los ríos del país (§5.6.8)
+│  │  ├─ cauces/         # copias simplificadas de los cauces del país (124 GeoJSON, 3,3 MB; excepción en .gitignore y .dockerignore)
+│  │  ├─ cauces_zonas/   # zonas que podrían inundarse junto a 36 ríos del país, estimadas con el relieve (36 GeoJSON +
+│  │  │                  # _indice.json, 6,0 MB; versionados; las escribe zonas_relieve.py y las carga cargar_cauces_zonas.py, §5.6.11)
 │  │  └─ acudir/         # "A dónde acudir": RENIPRESS de Cajamarca, comisarías y bomberos (CENEPRED, CGBVP), Defensa Civil, números (§5.6.9)
 │  ├─ mapas/
 │  │  ├─ cargar_fen.py   # carga los mapas históricos de eventos El Niño a la tabla mapa
 │  │  ├─ cargar_rios.py  # carga un río vigilado (data/rios/<id>/) a rio_vigilado, rio_zona y rio_incidente
-│  │  ├─ cargar_cauces.py # carga el trazo de los ríos con estación de ANA o aviso de SENAMHI (GeoSNIRH) a rio_cauce
+│  │  ├─ cargar_cauces.py # carga el trazo de los ríos con estación de ANA o de SENAMHI (avisos y red hidrométrica) y los de solo_trazo (GeoSNIRH) a rio_cauce
 │  │  ├─ zonas_relieve.py # calcula las zonas de relieve (HAND sobre Copernicus GLO-30) de un río de rio_cauce -> data/cauces_zonas/ (§5.6.11)
 │  │  ├─ cargar_cauces_zonas.py # carga data/cauces_zonas/*.geojson a rio_cauce_zona (§5.6.11)
 │  │  ├─ cargar_acudir.py # carga salud, comisarías, bomberos y Defensa Civil a punto_acudir
 │  │  └─ semilla_localidades.py # arma localidades_senamhi.json (se corre una vez, §5.6.4)
 │  ├─ prototipo/         # versión sin dependencias (SQLite + http.server), congelada
-│  ├─ tests/             # 726 pruebas sin red (unittest; test_titular, test_cargar_cauces, test_cargar_acudir,
-│  │                     # test_app para el CORS, test_push 44, test_zonas_relieve 19...; 10 se omiten si falta
-│  │                     # numpy/shapely); muestras reales chicas en tests/muestras/
+│  ├─ tests/             # 1533 pruebas sin red al 22-12-2026 (unittest; test_titular 132, test_cargar_cauces 84,
+│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 106, test_zonas_relieve 53...;
+│  │                     # se omiten 56: 40 del relieve si falta numpy/scipy/shapely/pyproj y 16 de test_operacion
+│  │                     # si falta celery); muestras reales chicas en tests/muestras/
 │  ├─ app.py             # API FastAPI async (Docker); CORS solo para los orígenes de SIMPAC_CORS_ORIGENES
 │  ├─ celery_app.py      # worker + beat (tareas programadas, §7.1)
 │  ├─ config.py          # variables de entorno, en un solo lugar (ajustes_push lee las FIREBASE_*)
@@ -129,9 +132,10 @@ VigiaFEN/
 │                        # SifecApp, MainActivity, dominio/, data/, push/, ubicacion/, ui/{inicio,alertas,mapa,acudir,cuenta};
 │                        # src/test (22 pruebas JVM), src/androidTest (4 de Compose UI)); google-services.json y build/ no se versionan
 ├─ supabase/
-│  ├─ migrations/        # historia de la BD: un archivo por cambio, en orden (35 al 24-10-2026)
-│  └─ schema.sql         # foto consolidada del estado final (secciones D a I: storage y realtime, rio_cauce, titular_zona,
-│                        # push_estado, franja de rio_cauce_mapa, rio_cauce_zona)
+│  ├─ migrations/        # historia de la BD: un archivo por cambio, en orden (44 al 22-12-2026; la última,
+│  │                     # 20261222130000_rio_cauce_ancho_min, pendiente de aplicar: §5.6.8)
+│  └─ schema.sql         # foto consolidada del estado final (secciones D a K: storage y realtime, rio_cauce, titular_zona,
+│                        # push_estado, franja de rio_cauce_mapa, rio_cauce_zona, red hidrométrica de SENAMHI, aviso de quebradas)
 └─ docs/
    ├─ README-tecnico.md          (este archivo)
    ├─ guia-medicion.md           (cómo llenar las fichas ISO/IEC 25010 del curso con datos reales)
@@ -283,6 +287,11 @@ body: {pTipoRPT:1, pFecha:"dd/mm/aaaa", pCodAAA:"00", pCodALA:"00", pCodUbigeo:"
 > (us-east; `ANA caudales <fecha>: <urlopen error timed out>` cada hora), aunque desde el Perú
 > responde bien. Como `caudal_actual` solo mira ayer y hoy, quedó vacía y todas las ciudades dicen
 > "Sin medición". El respaldo es la red hidrométrica de SENAMHI (§5.6.13, vista `hidro_senamhi_actual`).
+>
+> **Medido el 22-12-2026:** ANA solo atiende conexiones desde el Perú (0 de 60 pruebas desde fuera del
+> Perú y 24 de 24 desde Lima). La lectura más nueva de `lectura_caudal` es del 19-12-2026 a las 00:00
+> (guardada a las 00:30 de Lima); el titular, la web y la app lo dicen con esa fecha y sin decir de
+> quién es la falla: "los caudales de ANA no llegan a SIFEC desde el 19 dic" (§5.6.10).
 
 Cada estación trae su **propio umbral** de alerta y emergencia:
 ```json
@@ -509,6 +518,26 @@ GET https://idesep.senamhi.gob.pe/geoserver/g_prono_pp_24h/ows?...typeName=g_pro
   - Si el aviso de 24 h viene vacío, se confirma con una consulta liviana antes de borrarlo.
   - Las "ACTUALIZACIÓN DEL AVISO N" reemplazan al original.
   - Candado (`pg_advisory_xact_lock`) contra corridas simultáneas.
+- **Sin la API (respaldo):** desde fuera del Perú servicios.senamhi.gob.pe no deja conectar
+  (21-12-2026, Railway y AWS São Paulo). Si la lista falla o no trae ningún aviso sin terminar, la
+  tabla se arma en la misma corrida desde `g_aviso:view_aviso` con consultas livianas (sin geometría,
+  hasta 40 (número, mapa) por pedido, 2 intentos; ~4 pedidos con la base al día; como mucho 20 pedidos
+  o 120 s) y los departamentos de cada mapa de lluvia salen de `g_aviso:view_aviso_aux` (si falla, de
+  las estaciones). pub 4 (cancelado) deja de regir y se borra; pub 5 (reemplazado) se trata como una
+  actualización. Un aviso nuevo lleva un título provisional ("PRECIPITACIONES (TÍTULO PROVISIONAL)") y
+  el enlace a la lista, sin textos oficiales y con la emisión solo si la dan sus filas con marca (pub
+  2 a 5); cuando la API vuelve se vuelve a bajar con el oficial. El latido dice `via`
+  ("api", "geoserver" o null) y no marca falla si el respaldo trajo todo; si también falla, `tabla` (o
+  `tabla incompleta` si la API trajo algo). La tabla del respaldo nunca cuenta como entera: lo que no
+  trajo se conserva. Un aviso nuevo solo con filas sin la marca de publicado (pub 1) y posterior al
+  último publicado puede ser un borrador: se muestra cuando empieza su día o si sigue así 3 h
+  (`ESPERA_SIN_CONFIRMAR`), sin falla y con una nota; antes, solo la nota. La hora en que se vio
+  primero va en `sin_confirmar` del latido (`{"2026-532": hora}`) y una corrida en que el respaldo
+  falla la conserva.
+- **Plazo:** pasados 240 s (`PLAZO_S`) no se empieza otro aviso, y después de la lista ningún pedido
+  se empieza si, colgado (hasta ~126 s; ~82 s los livianos), terminaría después de los 530 s (el soft
+  de 600 s menos 70 de escritura: `LIMITE_S` - `ESCRITURA_S`): lo suyo se conserva y queda como falla
+  (`aviso N`, `lluvia24h` o `tabla incompleta`). Así la escritura y el latido caben antes del soft.
 - Un aviso guardado hace menos de 6 h no se vuelve a bajar (sus polígonos no cambian), salvo que
   sea de lluvia y no tenga ícono: así, tras la migración de íconos, los avisos de lluvia se vuelven
   a bajar solos y quedan con ícono. Un texto que falta (el párrafo general o el de un día) se
@@ -649,15 +678,18 @@ directo): salen del visor `monitoreo-precipitacion.php` y van al latido (`prec_1
 `prec_1_ac07d`, `prec_1_ac07d_desde`). "prec_1 del 21 set" es la lluvia de las 07:00 del 21 a las
 07:00 del 22. El visor calcula la fecha con el reloj, así que de madrugada anuncia un día que
 SENAMHI aún no procesó: se compara una huella de `prec_1_all_points` y, si no cambió, se conserva
-la fecha anterior (`prec_1_pendiente`). Si el visor cae, se conservan las fechas del latido
-anterior.
+la fecha anterior (`prec_1_pendiente`). Si el visor cae (desde Railway no deja conectar, 21-12-2026),
+se conservan las fechas del latido anterior mientras la huella de `prec_1_all_points` (en la
+GeoServer, que sí responde) no cambie; si cambia y la fecha guardada es anterior a ayer, las fechas
+quedan en null y la web y la app dicen "el último día procesado". La falla `fechas` sigue mientras
+el visor no responda.
 
 ### 5.6.3. Capas de mapa que el navegador pide directo (sin worker)
 
 | Capa | Servicio | Nota |
 |---|---|---|
 | Lluvia de ayer / 7 días | WMS `monitoreo_meteorologico:prec_1`, `prec_1_ac07d` | estilo propio por `sld_body` (ColorMap, transparente bajo el primer corte) |
-| Quebradas que podrían activarse | WMS `silvia:cuencas_nivel_12_prono1_silvia` | pronóstico SILVIA por microcuenca, niveles 2 y 3 |
+| Aviso de posibles huaicos | WMS `g_acti_quebrada:view_av_activ_qdra` | aviso oficial de corto plazo ante posible activación de quebradas (Nivel 2 a 4); rige de 13:00 a 13:00 y se renueva cerca del mediodía |
 | Lluvia por satélite | NASA GIBS WMTS `IMERG_Precipitation_Rate_30min` | `.../epsg3857/best/.../default/{Time}/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png`, zoom nativo máx. 6, 5-6 h de retraso |
 
 La GeoServer de SENAMHI es intermitente (3 a 8 s por imagen): si falla, la capa lo avisa. GIBS
@@ -755,8 +787,9 @@ Corrida suelta: `docker compose run --rm worker python -m backend.ingesta.pronos
 
 ### 5.6.5. SENAMHI — nowcasting de lluvia, experimental (tarea `nowcast`)
 
-`connectors/senamhi_nowcast.py` + `ingesta/nowcast.py`, cada 10 min y al arrancar el worker
-(migración `nowcast_senamhi`). SENAMHI no lo documenta; todo se verificó en vivo el 22-09-2026.
+`connectors/senamhi_nowcast.py` + `ingesta/nowcast.py`, cada 5 min (el producto sale cada 10) y al
+arrancar el worker (migración `nowcast_senamhi`). SENAMHI no lo documenta; todo se verificó en vivo el
+22-09-2026 y el 21-12-2026.
 ```
 GET https://www.senamhi.gob.pe/mapas/mapa-nowcasting/nowcasting-pronostico-1h.php   # visor: última emisión
 GET https://idesep.senamhi.gob.pe/geoserver/ows?service=WFS&version=2.0.0&request=GetFeature
@@ -773,37 +806,51 @@ GET https://idesep.senamhi.gob.pe/geoserver/ows?service=WFS&version=2.0.0&reques
   `nowcasting_{T}_forecast_{T+1h}_web` / `_{T+2h}_web` (cruzan la medianoche). La validez sale de
   `fecha1`/`fecha2` (UTC): [T, T] el análisis, [T, T+1 h] el +1 h y [T, T+2 h] el +2 h, así que
   "en 2 horas" es "entre T y T+2 h".
+- **Sin el visor:** `www.senamhi.gob.pe` no deja conectar desde fuera del Perú (Railway y São Paulo,
+  21-12-2026) y la GeoServer sí. Si el visor no responde (o da una hora futura), la misma corrida
+  busca T en la GeoServer: pregunta en serie, con 1,5 s de pausa, por el fichero +1 h de cada hora
+  posible (cada 10 min, de la más nueva a la de hace 60 min; un elemento sin geometría: ~350 bytes si
+  existe, 71 si no) y termina en la emisión guardada, que tiene que seguir ahí; si no aparece ninguna,
+  es falla `visor`. Ninguna capa ni el GetCapabilities dicen cuál es la vigente. El 21-12-2026 (22
+  búsquedas de 14:22 a 16:05) dio lo mismo que el visor 21 veces y una vez la emisión siguiente, que el
+  visor todavía no mostraba: 2 o 3 preguntas y de 1,7 a 4,8 s por búsqueda (16,4 s una vez, con una
+  conexión reintentada). SENAMHI publica cada emisión de 16 a 17,5 min después de su hora y las vistas
+  la ocultan a los 30: por eso la tarea corre cada 5 min (con 10, según el minuto en que arrancó el
+  worker, el mapa quedaba vacío hasta 7 de cada 10 min).
 - **Trampas:** sin `viewparams` la capa da 0 elementos. En WFS 2.0 el BBOX del CQL va en orden
   lat,lon y al revés devuelve 0 elementos sin error: no se usa BBOX; se recorta al Perú en SQL
   (`st_intersects` con el recuadro, la mancha que cruza la frontera se guarda entera) y se
   controla el orden de ejes del primer vértice. Un XML de excepción con HTTP 200 es falla, no "sin
-  manchas". Una respuesta filtrada vacía se confirma con una consulta sin filtro de un elemento: si
+  manchas", y una filtrada con menos elementos que su `totalFeatures` vino recortada (falla de ese
+  horizonte). Una respuesta filtrada vacía se confirma con una consulta sin filtro de un elemento: si
   también viene vacía, el fichero aún no existe (`ProductoNoPublicado`, falla de ese horizonte).
   Con peticiones en paralelo la GeoServer corta: todo va en serie, con 1,5 s de pausa.
 - **Tablas:** `nowcast_producto` (una fila por horizonte, upsert: una emisión más vieja no pisa) y
   `nowcast_mancha` (una fila por horizonte y nivel, con la unión de las manchas simplificada a
   ~330 m). Una emisión ya guardada no se vuelve a pedir: si SENAMHI no publicó nada nuevo, la
-  corrida solo lee el visor.
+  corrida solo lee el visor (o, sin él, hace dos o tres preguntas a la GeoServer).
 - **Umbral de 30 min:** vive **solo** en las vistas. `nowcast_estado` da cada producto con
   `vigente` y `vence_en`; `nowcast_vigente` da las manchas solo si la emisión tiene 30 min o menos.
   Nada se borra por una falla ni por antigüedad: cuando SENAMHI se detiene (el 22-09 no publicó
   nada desde las 20:40 hasta pasadas las 23:25), el mapa se vacía solo y el chip dice desde cuándo.
   El frontend no recalcula el umbral.
-- **Tiempos:** la tarea tiene 240 s (`soft_time_limit`); cada pedido al WFS se intenta 2 veces y,
-  pasados 90 s desde el inicio, no se pide otro horizonte (queda como falla `hNN`), así que el
-  latido se escribe siempre. En el beat va con `expires` de 540 s: si la cola se atrasa, una
-  corrida vieja se descarta en vez de juntarse con la siguiente.
+- **Tiempos:** la tarea tiene 240 s (`soft_time_limit`); el visor se pide una sola vez, cada pedido al
+  WFS se intenta 2 veces (la confirmación de un vacío, una) y, pasados 90 s desde el inicio, no se hace
+  otra pregunta (falla `visor`) ni se pide otro horizonte (falla `hNN`): el último pedido termina antes
+  de ~215 s y el latido se escribe siempre. En el beat va con `expires` de 270 s: si la cola se atrasa,
+  una corrida vieja se descarta en vez de juntarse con la siguiente.
 
 Claves del latido `nowcast`:
 
 | Clave | Qué es |
 |---|---|
-| `emision`, `edad_min` | T según el visor (hora de Perú) y sus minutos de antigüedad (`null` si el visor falló) |
+| `emision`, `edad_min` | T, la última emisión (hora de Perú), y sus minutos de antigüedad (`null` si no se supo) |
+| `via` | quién dijo T: `visor` o, si no respondió, `geoserver`; `null` si ninguno |
 | `bajados`, `reusados` | horizontes bajados y escritos / que ya tenían T (o una más nueva) guardada |
 | `manchas` | `{"60": 62}`: elementos de nivel 1 a 3 que tocan el Perú, de los bajados |
 | `retraso_min` | edad de T cuando se bajó algo: cuánto tarda SENAMHI en publicar (para calibrar los 30 min) |
-| `detenido` | la emisión tiene más de 30 min; si el visor respondió no es falla, va a `avisos` ("SENAMHI no publica el nowcasting desde las 20:40") |
-| `fallas` | `visor` (caído, sin fichero o con hora futura; la tarea termina en error después del latido), `h0` / `h60` / `h120` (ese horizonte no se bajó y su fila no se toca), `migracion` |
+| `detenido` | la emisión tiene más de 30 min; no es falla, va a `avisos` ("SENAMHI no publica el nowcasting desde las 20:40"; si T salió de la GeoServer y es de antes de la última hora, "desde hace más de 60 min") |
+| `fallas` | `visor` (no se supo la última emisión: ni el visor ni la GeoServer la dieron; la tarea termina en error después del latido), `h0` / `h60` / `h120` (ese horizonte no se bajó y su fila no se toca), `migracion` |
 
 Corrida suelta: `docker compose run --rm worker python -m backend.ingesta.nowcast`.
 
@@ -882,19 +929,19 @@ worker.
   fuera los últimos 337 m del Mashcón (tenía el 98 % del río de OSM): se le unió una franja de 200 m
   alrededor del tronco (antes medía 318,2 km²) y ahora lo tiene entero. La estación GRANJA PORCON
   (107002) queda fuera: esa zona drena al Jequetepeque.
-- **Zona estimada (rayada):** HAND (altura sobre el drenaje más cercano) sobre Copernicus GLO-30
-  con el trazo de OSM grabado, relleno de depresiones y dirección de flujo D8; solo zonas conectadas
-  al río y a menos de 1,5 km; suavizado. Tres umbrales, unos 1, 2 y 3 m sobre el cauce: la web
-  dibuja la de 2 m rayada y la de 3 m lisa y tenue (la de 1 m no se dibuja). El error vertical del
-  modelo (2 a 3 m) es del orden de los umbrales: **se rotulan por lo que significan ("Zona que
-  podría inundarse si el río se desborda", "Zona que también podría inundarse"), nunca en metros**.
-  Dos estimaciones independientes no coincidieron (hasta 2 m: 2,605 frente a 1,317 km²,
-  superposición del 44 %): se usa la de relieve, que tuvo más control de calidad. SRTM se descartó
-  (el agua se desvía del río, mediana de 289 m).
-- **Zona del estudio (lisa):** la Lámina 19 escaneada, digitalizada por color, georreferenciada con
-  su cuadrícula UTM y corrida 90 m al oeste y 160 m al sur para calzar con el río de OSM (la
-  distancia típica al río bajó de 121 m a 10 m). Error esperado de 30 a 60 m. Solo 4 de las 18
-  manchas de la lámina son del Mashcón (las grandes son del San Lucas): tramo norte (puente
+- **Zona estimada (línea punteada):** HAND (altura sobre el drenaje más cercano) sobre Copernicus
+  GLO-30 con el trazo de OSM grabado, relleno de depresiones y dirección de flujo D8; solo zonas
+  conectadas al río y a menos de 1,5 km; suavizado. Tres umbrales, unos 1, 2 y 3 m sobre el cauce: la
+  web dibuja la de 2 m con el relleno más intenso y la de 3 m más tenue, las dos con línea punteada de
+  1 px (la de 1 m no se dibuja). El error vertical del modelo (2 a 3 m) es del orden de los umbrales:
+  **se rotulan por lo que significan ("Zona que podría inundarse si el río se desborda", "Zona que
+  también podría inundarse"), nunca en metros**. Dos estimaciones independientes no coincidieron
+  (hasta 2 m: 2,605 frente a 1,317 km², superposición del 44 %): se usa la de relieve, que tuvo más
+  control de calidad. SRTM se descartó (el agua se desvía del río, mediana de 289 m).
+- **Zona del estudio (línea continua):** la Lámina 19 escaneada, digitalizada por color,
+  georreferenciada con su cuadrícula UTM y corrida 90 m al oeste y 160 m al sur para calzar con el río
+  de OSM (la distancia típica al río bajó de 121 m a 10 m). Error esperado de 30 a 60 m. Solo 4 de las
+  18 manchas de la lámina son del Mashcón (las grandes son del San Lucas): tramo norte (puente
   Moyococha) y unión con el San Lucas, cada una en "mayor" y "menor" inundación.
 - **Faja marginal:** los hitos de ANA de cada resolución, ordenados a lo largo del río y unidos en
   una línea por margen (simplificada a 2 m). Se ve desde zoom 14.
@@ -1013,6 +1060,22 @@ GET https://www.senamhi.gob.pe/?p=avisos-detalle-hidrologicos&ca={ca}&ce={ce}  #
      del detalle, y un título `indeterminado` no pisa el sentido que fijó la leyenda), `vigente =
      false` para las que ya no figuran como vigentes (salvo con `vigente_ambiguo`), guarda los
      detalles (con su sentido) y borra los avisos con `fin_dia` de hace más de 400 días.
+- **Respaldo (21-12-2026):** la API no responde desde fuera del Perú. Si la lista falla o viene rara y
+  la tarea lleva 110 s o menos (`PLAZO_RESPALDO_S`), en la misma corrida se leen los vigentes de la
+  capa `g_dbphisis:aviso_hidro_pub` del GeoServer de SENAMHI (~2 KB, 2 intentos): el nivel (el de la
+  capa más uno: 2 a 4, como en la API), el código de la estación de `url_centros_pob` (igual al del id
+  del punto y a 1 km o menos del guardado en `hidro_senamhi_estacion`: más lejos, el aviso no se guarda
+  y es la falla `vigentes_ilegibles`; una estación que no está en esa red se guarda con una nota), el
+  río del título o de la red y la leyenda roja de su juego (de ahí el sentido). Antes se comprueba con
+  `g_dbphisis:estaciones_monitoreo` que la base de SENAMHI esté al día: atrasada, la capa no sirve; sin
+  respuesta, los avisos se guardan pero no se apaga ninguno. Un aviso guardado conserva su fin si aún
+  no pasó; uno nuevo, o uno cuyo fin ya pasó y que sigue en la capa (extendido), queda con `fin` null
+  y rige mientras la capa lo liste (la vista lo muestra 3 h desde `visto_en`); el que sale de la capa
+  se apaga, salvo que falte en ella un vigente cuyo fin según la API aún no pasó (`SQL_SIGUEN`):
+  entonces no se apaga ninguno. No se piden detalles, historial ni purga; `emision` null hace que el
+  detalle se pida cuando la API vuelva. Si la capa no sirve (caída, vacía, recortada, con otra forma o
+  con la base atrasada) queda la falla de la lista (`lista` o `lista_rara`) y no se escribe nada: sin
+  la API, una capa vacía no se distingue de ningún aviso.
 - **No crea filas en `alerta`:** el contador y el badge no cambian (decisión abierta, §10). Tampoco
   usa SILVIA (§5.6.3): es de movimientos en masa (huaycos), no de desbordes, y no tiene CORS.
 - **Hoy** (20-10-2026) el Mashcón no tiene aviso vigente (el último es el N.º 1233, amarillo, del 17 al
@@ -1025,12 +1088,13 @@ Claves del latido `rios`:
 
 | Clave | Qué es |
 |---|---|
-| `filas`, `vigentes` | avisos legibles de la lista y cuántos están vigentes (texto "(vigente)" o marca de la fila) en todo el país (`null` si la lista no se bajó) |
-| `vigilados` | `[{ce, numero, nivel, vigente, fin_dia}]` de las estaciones vigiladas: los vigentes y el último de cada estación |
+| `via` | `api` (la lista de la API), `geoserver` (el respaldo: la capa `g_dbphisis:aviso_hidro_pub`, solo los vigentes, sin fin, valor ni áreas) o null (no se pudo leer ninguna) |
+| `filas`, `vigentes` | avisos legibles de la lista y cuántos están vigentes (texto "(vigente)" o marca de la fila) en todo el país (`null` si la lista no se bajó; con el respaldo, los de la capa que se guardaron, todos vigentes) |
+| `vigilados` | `[{ce, numero, nivel, vigente, fin_dia}]` de las estaciones vigiladas: los vigentes y el último de cada estación; con el respaldo, solo los vigentes y `fin_dia` null (la capa no trae el fin) |
 | `detalles` | `ca` de los detalles leídos y guardados en esta corrida |
 | `indeterminados` | `ca` de los avisos vigentes que siguen sin sentido conocido tras la corrida (sin detalle todavía, o con una leyenda que no lo aclara): no encienden ningún río |
 | `purgados` | avisos borrados por antigüedad |
-| `fallas` | `migracion`, `lista`, `lista_rara`, `vigente_ambiguo` (no se apagó ningún aviso) o `detalle:<ca>` |
+| `fallas` | `migracion`, `lista` o `lista_rara` (solo si el respaldo tampoco sirvió: capa caída, vacía, recortada, con otra forma o con la base de SENAMHI atrasada, o la tarea ya llevaba más de 110 s; `lista` también si la lista tardó más de 180 s, `PLAZO_LISTA_S`, y entonces no se prueba el respaldo), `vigente_ambiguo` o `vigentes_ilegibles` (no se apagó ningún aviso), o `detalle:<ca>` |
 | `avisos` | detalle: errores, detalles que quedan para la próxima corrida o que se vuelven a leer, campos que no se encontraron o que no cuadran con la lista |
 | `atribucion` | la leyenda literal de SENAMHI |
 
@@ -1101,10 +1165,13 @@ from latido where servicio = 'rios';
 ### 5.6.8. Ríos del país: el trazo de los ríos con estación (cargador `cargar_cauces`)
 
 Desde el 14-10-2026 la web resalta, además del Mashcón, el cauce de los ríos que tienen estación de
-caudal de ANA (`caudal_actual`) o aviso hidrológico de SENAMHI (`aviso_hidrologico`): tabla `rio_cauce`,
-una fila por río (el Huallaga son 8 estaciones y una fila). Es una **carga única, a mano**, como los
-mapas FEN y el Mashcón: la web nunca consulta a ANA en vivo. Cómo se dibuja: `frontend/README.md`
-("Ríos vigilados") y `frontend/src/lib/cauces.js` (puro, 12 pruebas).
+caudal de ANA (`caudal_actual`; desde el 21-12-2026, las lecturas de 90 días de `lectura_caudal`) o
+aviso hidrológico de SENAMHI (`aviso_hidrologico`) y, desde el 21-12-2026, estación de la red
+hidrométrica de SENAMHI (`hidro_senamhi_estacion`) o, sin estación, una ciudad al lado (`solo_trazo`,
+solo para decir a qué distancia queda el río): tabla `rio_cauce`, una fila por río (el Huallaga son 8
+estaciones y una fila). Es una **carga única, a mano**, como los mapas FEN y el Mashcón: la web nunca
+consulta a ANA en vivo. Cómo se dibuja: `frontend/README.md` ("Ríos vigilados") y
+`frontend/src/lib/cauces.js` (puro, 31 pruebas en `cauces.test.js`).
 
 **Fuente: ANA - GeoSNIRH**, dos capas ArcGIS REST de solo lectura (`backend/connectors/ana_rios.py`;
 verificadas el 14-10-2026, HTTP 200 en 0,2 a 4 s; CORS devuelve el `Origin` que recibe):
@@ -1119,8 +1186,9 @@ https://geosnirh.ana.gob.pe/server/rest/services/ONRH/Rios_Quebradas_Carta_Nacio
 - `ana_ign`, "Ríos y Quebradas (Carta Nacional IGN)": 34 061 cursos de la Carta Nacional 1:100 000 del
   IGN publicados por la ANA, un registro por río. Campos `NOMBRE_COMPLETO`, `IDE_CUERPO_AGUA`,
   `TIPO_CUERPO_AGUA`, `NOM_CUENCA`, `NUM_LONGITUD`, `jerarquia`; `maxRecordCount` 2000; modificada en
-  abril de 2026. En los ríos anchos de la selva dibuja **las dos orillas** (el doble de km): por eso se
-  prefiere RJ056.
+  abril de 2026. Los ríos anchos (los de la selva, pero también el Chico y el Matagente en Chincha) y
+  las islas los dibuja con **las dos orillas**, dos líneas que corren juntas: por eso se prefiere RJ056,
+  y en IGN los km cuentan una orilla (`km_dos_orillas`, "km del trazo" más abajo).
 - Las dos aceptan `f=geojson`, `outSR=4326`, `geometryPrecision=5`, `maxAllowableOffset` (se usa
   0.00005, ~6 m), filtro por punto (`geometry=lon,lat&geometryType=esriGeometryPoint&distance=2000&units=esriSRUnit_Meter&spatialRel=esriSpatialRelIntersects`)
   y paginación con `resultOffset` cuando `exceededTransferLimit`. Tope de 15 MB por respuesta,
@@ -1138,9 +1206,12 @@ https://geosnirh.ana.gob.pe/server/rest/services/ONRH/Rios_Quebradas_Carta_Nacio
   (`nombre_normalizado`). Sin esto fallan Rímac, Marañón, Chillón, Cañete, Lurín, Camaná, Zaña, Perené,
   Monzón, Azángaro y Huancané.
 
-**Método de emparejamiento** (`backend/mapas/cargar_cauces.py`; 24 pruebas en `test_cargar_cauces.py`):
-1. El nombre de `caudal_actual.rio` se normaliza (NFKD sin tildes, minúsculas, sin "Río"/"Quebrada"
-   delante): "Río Santiago" -> `santiago`; `rio_ana` es su slug (`chancay_lambayeque`).
+**Método de emparejamiento** (`backend/mapas/cargar_cauces.py`; 84 pruebas en `test_cargar_cauces.py`):
+1. El río de cada estación de ANA (su última lectura en 90 días de `lectura_caudal`, `DIAS_ANA`; desde el
+   21-12-2026, porque `caudal_actual` solo guarda ayer y hoy y queda vacía cuando ANA no le responde al
+   worker) se normaliza (NFKD sin tildes, minúsculas, sin "Río"/"Quebrada" delante): "Río Santiago" ->
+   `santiago`; `rio_ana` es su slug (`chancay_lambayeque`). Si ANA escribe el río de dos formas en esos
+   días, `rio` lleva el de la lectura más nueva: `rio_cauce_senal` y `guardar.py` cruzan por el río exacto.
 2. Solo cuentan los tramos con ese nombre que pasan a **2000 m** (`RADIO_M`) de alguna estación del río
    (coordenadas de ANA y, para las de SENAMHI, de la tabla `estacion`). Así se separan los homónimos:
    los dos "San Pedro" (Santa y Charanal), el Chancay de Lambayeque y el de Huaral, las seis quebradas
@@ -1157,22 +1228,80 @@ https://geosnirh.ana.gob.pe/server/rest/services/ONRH/Rios_Quebradas_Carta_Nacio
    resuelven los dos niveles de detalle, no el recorte.
 6. Estaciones de SENAMHI: del título del aviso ("... DEL RÍO X - ESTACIÓN Y", el más frecuente por `ce`)
    se une al río por el nombre de la estación (igual a una de ANA, p. ej. "RIO VERDE" -> río
-   Cabanillas) o por el nombre del río (alias `senamhi`: "BIAVO" -> `biabo`, "CAJAMARQUINO" ->
+   Cabanillas; entre homónimas, la del río del título o la más cercana: el SAN PEDRO del Charanal se iba
+   al del Santa) o por el nombre del río (alias `senamhi`: "BIAVO" -> `biabo`, "CAJAMARQUINO" ->
    `cajamarca`); si queda a más de 5 km del trazo (`DIST_SENAMHI_M`) se suelta (homónimo). Un río solo
-   de SENAMHI (Chilete, Ocoña, Pampas, Bigote, Piura, San Juan, Biabo, Vichaycocha) necesita la
-   coordenada de su estación en `estacion`.
-7. Alias manual en `backend/data/rios/cauces_alias.json` (25 entradas en `rios`, clave `rio_ana`, y 2 en
-   `senamhi`): `nombre` en la capa ("Chancay Lambayeque" -> "Río Chancay"; "Palpa" -> "Río Llauta"; "El
-   Ingenio" -> "Quebrada Ingenio"; "Motupe" -> "Río Chiniama"; "Callazas" -> "Río Callazos"), `capa`
-   forzada, `radio_m` cuando la coordenada de ANA está desplazada (Amazonas, Socabaya, Llaucano,
-   Charanal, Lurín...; nunca se mueve el trazo), `mostrar` para la web ("Río Chancay (Lambayeque)") y
-   `sin_trazo` (Titicaca es el lago, Canopampa un canal/túnel, Chunchuca pasa a 6,8 km, Sumbay).
+   de SENAMHI necesita la coordenada de su estación: la de `estacion` o, si el código no está ahí, la de
+   `hidro_senamhi_estacion` (210006 Shanao, 210503 Puente Eguiguren, 472AE494 Santa Rosa Chapimarca,
+   472C44A2 Puente Cunyac y 5 más quedaban fuera). Desde el 21-12-2026 también entran las estaciones
+   de la red hidrométrica sin aviso (§5.6.13, si la tabla existe): por el río de su catálogo, si no por
+   el nombre de una estación de ANA, y si no como río solo de SENAMHI (Colca, Limbani, Maygasbamba,
+   Rumichaca). El bloque `estaciones_senamhi` del alias fija el río de un código cuando el nombre
+   engaña (Sibayo 47265686 -> `colca`: ANA pone su Sibayo en el Llapa; Puente Lutis 210803 -> `la_leche`;
+   Canal Uchusuma 215000 -> `ushusuma`).
+7. Alias manual en `backend/data/rios/cauces_alias.json` (al 22-12-2026: 30 entradas en `rios`, clave
+   `rio_ana`; 5 en `senamhi`, 2 en `ana`, 3 en `estaciones_senamhi` y 5 en `solo_trazo`): `nombre` en la
+   capa ("Chancay Lambayeque" -> "Río Chancay"; "Palpa" -> "Río Llauta"; "El Ingenio" -> "Quebrada
+   Ingenio"; "Motupe" -> "Río Chiniama"; "Callazas" -> "Río Callazos"), `capa` forzada, `radio_m` cuando
+   la coordenada de ANA está desplazada (Amazonas, Socabaya, Llaucano, Charanal, Lurín...; nunca se mueve
+   el trazo), `mostrar` para la web ("Río Chancay (Lambayeque)"; desde el 22-12-2026 "Río San Juan (Chico y
+   Matagente)": en Chincha la línea más cercana es el Chico y la web decía "A 5,1 km del río San Juan") y
+   `sin_trazo` (Titicaca es el lago,
+   Canopampa un canal/túnel). Chunchuca y Sumbay, sin trazo hasta el 21-12-2026, son el "Río
+   Huayllabamba" de IGN (Cacao a 0 m) y el "Río Chili - Sumbay" de RJ056 (42 m). Otras opciones
+   (docstring del cargador): `excluir_cerca_de` quita lo que repite la copia de otro río o el trazo de
+   `rio_vigilado` (`backend/data/rios/<id>/cauce.geojson`, tronco y afluentes) y los pedazos que quedan
+   sueltos de las estaciones (Crisnejas sin el Cajamarca; Chonta sin el Cajamarca ni el Mashcón);
+   `sigue_por` suma el río aguas abajo con otro nombre de la misma capa (el San Juan de IGN acaba en Conta
+   y sigue por el Río Chico y el Río Matagente hasta el mar en Chincha: de 136,1 a 141,2 km, 231,6 km de
+   líneas con las dos orillas); `quitar_sueltos` quita los grupos de líneas unidas que no pasan a 2000 m
+   (o a su `radio_m`) de ninguna estación (solo en el San Juan, cuyo registro de IGN trae un pedazo de
+   16,55 km a 19,8 km del resto; no es general: el Huayllabamba de Chunchuca son dos grupos que se tocan
+   a mitad de línea y perdería 21,65 km); el bloque `solo_trazo` carga ríos sin estación junto a una
+   ciudad (Moche en Trujillo, Reque en Chiclayo, Huatanay en Cusco, Chonta en Baños del Inca y
+   Llacanora, Ichu en Huancavelica); el bloque `ana` junta el río que ANA escribe distinto ("Biavo" ->
+   `biabo`; la estación Santa Ana, "Santa Ana" hasta el 01-12-2026 y "Corpacancha" desde el 18-12 ->
+   `corpacancha`).
 
 **Validación** (la prueba en seco la muestra por río; una fila que no pasa no se crea): alguna estación
 a menos de **300 m** (`DIST_OK_M`) del trazo (si no, hace falta `radio_m` en el alias o `--forzar`; las
 demás estaciones lejos quedan en `nota`: "estación Jesús Túnel a 866 m del trazo", coordenada del
-túnel); km del trazo entre el 50 % y el 150 % de lo declarado por la capa (más del 150 %: doble orilla,
-no se guarda); ninguna coordenada fuera del Perú; IGN con varios registros unidos se avisa.
+túnel); un río de `solo_trazo`, en vez de eso, a menos de 2000 m de su punto (`DIST_PUNTO_M`, o su
+`radio_m`); el largo de **todas las líneas** del trazo entre el 50 % y el 150 % de lo declarado por la
+capa (lo declarado por IGN también cuenta las dos orillas; más del 150 %: parece doble línea, no se
+guarda; con `excluir_cerca_de` quedar por debajo es lo esperado); ninguna coordenada fuera del Perú.
+Quedan en `nota`, sin impedir la fila: IGN con varios registros propios unidos (los de `sigue_por` no
+cuentan), los km que suma `sigue_por` y cada registro suyo con las dos orillas en más de la mitad de
+sus líneas (el Chico, 89 %; el Matagente, 83 %).
+
+**km del trazo** (`km`): el largo de sus líneas, contando una orilla. En IGN, lo que corre a menos de
+150 m (`ORILLA_M`) de otra línea del mismo registro, al costado (la recta a su punto más cercano forma
+45° o más con la línea) y por 300 m o más cada una (`JUNTO_M`), es la otra orilla o el otro brazo de una
+isla y cuenta la mitad (`km_dos_orillas`: el punto medio de cada paso de 10 m, `PASO_M`, con una grilla
+de celdas de 150 m). La pieza que sigue del mismo cauce, pegada o tras un hueco, queda adelante y no
+cuenta, ni un roce o un cuello de meandro; las dos orillas o los dos brazos que salen del mismo nudo,
+sí. Una línea cuyas puntas quedan a menos de 150 m es un contorno, las dos orillas en una sola línea, y
+se mira también contra sí misma, con lo que queda a más de 300 m de recorrido (el San Alejandro es una
+línea de 272 km que baja por una orilla y sube por la otra; el Tulumayo, una de 39 km). La primera
+versión (22-12-2026) no tomaba como otra orilla una línea que tocara a la otra, tomaba los pedazos de
+una misma línea como otra orilla y no miraba los contornos: el Desaguadero bajaba de 20,02 a 14,08 km
+sin tener dos orillas, el San Juan quedaba en 155,09 y el San Alejandro en 297,35. La copia y el dibujo
+guardan todas las líneas. Sin esto el San Juan con el Chico y el Matagente medía 248 km y pasaba los 200
+km con los que `rio_cauce_mapa` ensancha la franja de 120 a 250 m (§5.6.11); con `quitar_sueltos` y una
+orilla mide 141,2 km. RJ056 es una línea central: su `km` no cambia. La grilla anota cada segmento solo en
+las celdas por las que pasa (antes, en todas las de su caja: un segmento largo en diagonal eran ~88 000
+celdas, y una punta perdida en [0, 0] o lat y lon invertidas, cientos de millones), y las coordenadas
+fuera del Perú se rechazan antes de medir. Una línea abierta (puntas a más de 150 m) no se mira contra sí
+misma: si son las dos orillas de un contorno con la boca más ancha (el San Alejandro cierra a 47 m), los km
+las cuentan enteras. Por eso queda en `nota` y en la prueba en seco una línea abierta de IGN que corre 1 km
+o más junto a sí misma (`KM_JUNTO_A_SI`) y al menos un cuarto de su largo ("una línea abierta de X km
+corre Y km junto a sí misma..."); en las copias del 22-12-2026 ninguna (lo más: 3,4 de 131,7 km en el
+Sisa y 2,5 de 28,5 en el Zapatilla, meandros). `test_cargar_cauces` fija los km de las 31 copias de IGN.
+La regla puede quedar larga donde hay trenzas o "lentes" de dos orillas más separadas que 150 m: frente a
+OpenStreetMap y RJ056, el Chotano mide ~31 % más, el San Juan ~17 % y el Huancabamba 13-17 % (cerca de
+los 200 km de la franja de 250 m); y puede quedar corta en casos que hoy no tiene ninguna copia (una
+horquilla del mismo cauce partida en piezas, un afluente paralelo a menos de 150 m en el mismo
+registro). Revisión del 22-12-2026.
 
 **BD** (migración `20261014110044_rio_cauce`, `supabase/schema.sql` sección E): tabla `rio_cauce`
 (`rio_ana` PK, `rio` literal, `nombre`, `departamento`, `estaciones[]`, `estaciones_senamhi[]`, `capa`,
@@ -1182,10 +1311,10 @@ no se guarda); ninguna coordenada fuera del Perú; IGN con varios registros unid
 `ts_carga`); índices GIST en las dos geometrías; RLS con lectura pública (política `lectura publica rio
 cauce`), escribe solo el rol `postgres`. Vistas `security_invoker` con SELECT para `anon` y
 `authenticated`:
-- `rio_cauce_mapa`: GeoJSON con 5 decimales en dos niveles. `cauce_lejos` (~50 m; 729 kB para los 100
-  ríos) se pide para todo el país de una vez; `cauce` (~6 m; 2473 kB en total) se pide por río con
-  `.eq('rio_ana', ...)` al acercarse (PostgREST solo calcula las columnas pedidas); `vigilado` = ya está
-  en `rio_vigilado`.
+- `rio_cauce_mapa`: GeoJSON con 5 decimales en dos niveles. `cauce_lejos` (~50 m; ~823 kB para las 113
+  filas del 22-12-2026) se pide para todo el país de una vez; `cauce` (~6 m; ~2803 kB en total) se
+  pide por río con `.eq('rio_ana', ...)` al acercarse (PostgREST solo calcula las columnas pedidas);
+  `vigilado` = ya está en `rio_vigilado`.
 - `rio_cauce_senal`: por río, `lecturas` de `caudal_actual` de sus estaciones y `avisos_hidro` vigentes
   de sus estaciones SENAMHI (con `sentido`). El nivel lo decide el frontend con la regla del Mashcón
   (`lib/zonaRio.js estadoCauce`): la peor estación de ANA de crecida, o el aviso hidrológico vigente de
@@ -1209,17 +1338,23 @@ docker compose run --rm worker python -m backend.mapas.cargar_cauces --desde-cop
 docker compose run --rm worker python -m backend.mapas.cargar_cauces --desde-copia --aplicar   # escribe (una transacción, upsert por rio_ana)
 # opciones: --rio Jequetepeque (uno solo) · --forzar (acepta estación lejos o km fuera de rango, queda en nota)
 #           --recorte KM · --sin-copia · --copias DIR · --podar (con --aplicar: borra los ríos que ya no se buscan; no con --rio)
+#           --reemplazar-estaciones (con --aplicar: estaciones y estaciones_senamhi quedan solo con las de esta corrida)
 ```
-- La prueba en seco lee la BD (`caudal_actual`, `aviso_hidrologico` + `estacion`, `rio_vigilado`,
-  `rio_cauce`) y escribe una línea por río: `OK | AVISO | SIN TRAZO`, capa, nombre en la capa, tramos,
-  km (y declarados), distancia de las 3 estaciones más cercanas y los avisos. Al final: totales, los
-  ríos sin trazo, los que aún no tienen fila y los que están en la tabla pero ya no tienen estación ni
+- `--aplicar` hace upsert por `rio_ana`: en una fila que ya existe, `estaciones` y `estaciones_senamhi`
+  se **suman** a las que tenía (una estación que dejó de reportar no se sale de su río), salvo con
+  `--reemplazar-estaciones`; todo lo demás (trazo, km, códigos, nota) se reemplaza.
+- La prueba en seco lee la BD (`lectura_caudal` de 90 días, `aviso_hidrologico` + `estacion`,
+  `hidro_senamhi_estacion` + `estacion`, `rio_vigilado`, `rio_cauce`) y escribe una línea por río:
+  `OK | AVISO | SIN TRAZO | SOLO TRAZO`, capa, nombre en la capa, tramos, km (y declarados), distancia
+  de las 3 estaciones más cercanas (o del punto de un río sin estación) y los avisos. Al final: totales,
+  los ríos sin trazo, los que aún no tienen fila y los que están en la tabla pero ya no tienen estación ni
   aviso (solo se borran con `--podar`). Nada se borra por una fuente caída: si GeoSNIRH falla en un río,
   ese río queda "SIN TRAZO GeoSNIRH falló" y su fila anterior no se toca.
 - Copias: cada río consultado se guarda en `backend/data/cauces/<rio_ana>.geojson` (FeatureCollection
-  con los tramos elegidos, `url_consulta`, bytes y fecha). Hoy son 105 archivos, 2,98 MB, versionados
-  (excepción en `.gitignore` y `.dockerignore`), así la imagen del worker puede recargar la tabla sin
-  consultar a ANA.
+  con los tramos elegidos, `url_consulta`, bytes y fecha; ya cortada por `excluir_cerca_de` y
+  `quitar_sueltos` y con los registros de `sigue_por`). Al 22-12-2026 son 124 archivos, 3,3 MB,
+  versionados (excepción en `.gitignore` y `.dockerignore`), así la imagen del worker puede recargar la
+  tabla sin consultar a ANA.
 - Códigos de salida: 0 bien, 1 río pedido inexistente o `--podar` con `--rio`, 2 sin `SUPABASE_DB_URL`
   o sin la tabla.
 - **Carga del 14-10-2026** (en seco y con `--aplicar`): 104 ríos buscados (96 de `caudal_actual` sin el
@@ -1232,7 +1367,65 @@ docker compose run --rm worker python -m backend.mapas.cargar_cauces --desde-cop
   setiembre); sus copias ya están en `backend/data/cauces/` (junto con la del Mantaro), falta correr
   `--desde-copia --aplicar`. Es lo esperado: la carga es única y se repite cuando `caudal_actual` gana
   estaciones (la prueba en seco lista los ríos sin fila). No hay tarea Celery: RJ056 es de 2018 y la
-  capa IGN cambió por última vez en abril de 2026.
+  capa IGN cambió por última vez en abril de 2026. Quiroz, Yauca y Acarí se cargaron el 19-12-2026;
+  Sisa sigue sin fila (abajo).
+- **Revisión del 21-12-2026** (copias listas, falta `--desde-copia --sin-copia --rio <r> --aplicar` río por
+  río desde el árbol de trabajo, con `SUPABASE_DB_URL`: la imagen del worker es del 18-12): 10 filas
+  nuevas, Colca (303,8 km, Sibayo y Chivay), Limbani (45,7 km), Maygasbamba ("Río La Quebrada", 12,1 km,
+  Bambamarca), Pallanga ("Río Conocancha", 59,2 km), Rumichaca (7,0 km), Sumbay (39,3 km, Imata),
+  Chunchuca ("Río Huayllabamba", 84,6 km), Yauli (58,0 km, La Oroya), Sisa (180,0 km, San Pablo) y el
+  Chonta sin estación (26,1 km); el San Juan llega al mar; La Leche, Ushusuma y Charanal ganan su código
+  de SENAMHI y Cañete y Lurín recuperan la tilde de `rio` (en la carga del 19-12 Socsi y Antapucro, sin
+  lecturas desde el 01-12, no estaban en `caudal_actual`: `rio` quedó como en el título del aviso, "Canete"
+  y "Lurin", y el cruce exacto con sus lecturas se perdía). Sin trazo quedan solo Titicaca y Canopampa.
+  Las copias de Chipillico, Corpacancha, Cunas, Shullcas, Tigre y Zarumilla, que tenían fila y no copia,
+  se rehicieron (mismos tramos y km).
+- **Revisión del 22-12-2026** (prueba en seco `--desde-copia` sobre las filas de producción leídas por
+  PostgREST, sin escribir nada): 126 ríos buscados (157 estaciones de ANA, 156 de SENAMHI): 87 bien, 32
+  con aviso, 2 sin trazo (Titicaca y Canopampa) y 5 solo trazo (Chonta, Huatanay, Ichu, Moche y Reque);
+  124 trazos (93 RJ056, 31 IGN; 420 tramos; 21 496,8 km contando una orilla, 21 865,1 km de líneas).
+  **Cargadas el 22-12-2026 a las 06:55 de Lima** (`--desde-copia --aplicar`, 11:55 UTC en `ts_carga`): la BD
+  tiene las 124 filas (93 RJ056, 31 IGN; 21 497 km; antes 113: 88 RJ056, 25 IGN, 20 851 km). Se crearon 11
+  (las 10 de arriba, contando una orilla: Chunchuca 65,1 km, Limbani 41,4 y Sisa 175,3; e Ichu, RJ056, 2
+  tramos, 102,9 km, sin estación). Cambió el `km` de 10 filas de IGN: Cajamarca 71,35 -> 65,07, Chotano
+  129,36 -> 114,54, Huancabamba 285,11 -> 226,66, San Alejandro 302,31 -> 163,70, Tulumayo 56,19 -> 37,12,
+  Zapatilla 48,87 -> 39,94, Huatanay 39,79 -> 38,89, Ushusuma 31,85 -> 31,32, Socabaya 10,94 -> 9,20 y el
+  San Juan 136,10 -> 141,18 (con el Chico y el Matagente, sin el pedazo suelto, otros códigos). 42 filas
+  sumaron estaciones (45 códigos de la red hidrométrica de SENAMHI en 41 ríos; Ica, Mauri, Piura y
+  Vichaycocha, una de ANA) y ninguna perdió. La fila del San Juan cambió además su `nombre` a "Río San Juan
+  (Chico y Matagente)" (`mostrar` del alias: en Chincha Alta y en el valle la línea más cercana es el Chico
+  o el Matagente y la web decía "A 5,1 km del río San Juan"); su `rio_ana` no cambia y la web no busca por
+  nombre. Las otras 46 filas que cambiaron solo sumaron estaciones o rehicieron `distancias`,
+  `dist_estacion_m`, `departamento`, `nota` o `rio` (Cañete y Lurín) con las estaciones de ese día; el
+  trazo solo cambió en el San Juan. Hoy `ancho_m` queda 32 en 60 m, 64 en 120 m y 28 en 250 m (antes 26,
+  59 y 28).
+- **Ancho mínimo de la franja** (`rio_cauce.ancho_min_m`, migración `20261222130000_rio_cauce_ancho_min`,
+  **pendiente de aplicar**): el largo de un río no dice todo su ancho. Con el `km` de una orilla, San
+  Alejandro y Tulumayo bajaron de clase (San Alejandro de 250 a 120 m, 81,6 -> 45,7 km²: Nueva Palometa a
+  122 m del trazo, Nuevo Jerusalén 122, Nuevo Huánuco 131, Nueva Florida 135, Nuevo Tahuantinsuyo 139, El
+  Pedregal 149, Buenos Aires 204 y el pueblo de San Alejandro 205, poblados de OpenStreetMap; Tulumayo de
+  120 a 60 m, 9,7 -> 5,5 km²: La Esperanza a 94 m y Vitoc a 106 m). La columna nueva es el ancho mínimo de
+  la franja de un río, en metros a cada lado del trazo (entero de 60 a 1000, o nulo: el de su largo); la
+  vista `rio_cauce_mapa` usa el mayor de los dos (`greatest(...)`, columnas iguales) y la web su espejo
+  (`anchoFranja(km, ancho_min_m)` de `frontend/src/lib/cauces.js`; la ventana de la franja dice "según el
+  tamaño del río"). La pone el cargador desde `backend/data/rios/cauces_alias.json`: `ancho_min_m` en la
+  entrada del río (de `rios` o de `solo_trazo`), siempre con su motivo en `ancho_por_que` (sin motivo el
+  cargador no corre); quitarlo deja la columna en nulo en la próxima carga. Hoy lo tienen San Alejandro
+  (250) y Tulumayo (120), los anchos que tenían antes de medir una orilla. El Crisnejas también tiene
+  franja de 60 m (su trazo, recortado el 18-12, mide 47,82 km; la línea entera de RJ056 declara 152,52) y se
+  revisó igual el 22-12: ningún poblado de OpenStreetMap queda entre 60 y 120 m del trazo (Carhuayllo a
+  19 m, dentro; El Tingo a 161 m), así que no lleva mínimo. Mientras la migración no esté aplicada, San
+  Alejandro y Tulumayo siguen en 120 y 60 m: la prueba en seco avisa que falta la columna y `--aplicar` no
+  escribe nada. Pasos (con `SUPABASE_DB_URL`, desde el árbol de trabajo):
+  1. `psql "$SUPABASE_DB_URL" -1 -v ON_ERROR_STOP=1 -f supabase/migrations/20261222130000_rio_cauce_ancho_min.sql`
+     (`-1`: todo en una transacción; si la vista falla no queda la columna sola; o pegarla en el editor
+     SQL de Supabase). Es idempotente.
+  2. `python -m backend.mapas.cargar_cauces --desde-copia --sin-copia --rio san_alejandro --aplicar` y lo
+     mismo con `--rio tulumayo` (la prueba en seco sin `--aplicar` antes, si se quiere ver la diferencia:
+     solo `ancho_min_m`, nulo -> 250 y nulo -> 120).
+  3. Comprobar: `select rio_ana, km, ancho_m from rio_cauce_mapa where rio_ana in ('san_alejandro',
+     'tulumayo');` da 250 y 120, y `ancho_m` queda 31 en 60 m, 64 en 120 m y 29 en 250 m. La web no se
+     vuelve a publicar: lee `ancho_m` de la vista.
 
 **Honestidad del dato:** el trazo es la línea central de 2018 o la Carta Nacional, no la orilla de hoy
 (los ríos amazónicos migran: el Napo queda a 283 m de Bellavista, el Marañón a 2,4 km de Nauta, el
@@ -1243,11 +1436,12 @@ web dibuja el disco de la estación y dice "Trazo del río no disponible").
 Diagnóstico (solo lectura):
 ```sql
 select count(*), count(*) filter (where capa = 'ana_rj056') rj056, round(sum(km)) km,
-       pg_size_pretty(pg_total_relation_size('rio_cauce')) from rio_cauce;          -- 100, 79, 18636, 5600 kB
+       pg_size_pretty(pg_total_relation_size('rio_cauce')) from rio_cauce;          -- 20-10: 100, 79, 18636, 5600 kB; 22-12: 124, 93, 21497 (antes de la carga de las 06:55: 113, 88, 20851)
 select rio_ana, nombre, capa, km, dist_estacion_m, nota from rio_cauce where nota is not null order by dist_estacion_m desc;
-select rio from caudal_actual except select rio from rio_cauce;   -- ríos de ANA sin fila (20-10: Mashcon (vigilado), Titicaca, Canopampa, Sumbay + Quiroz, Sisa, Yauca, Acarí pendientes)
+select distinct rio from lectura_caudal where rio is not null and fecha >= (now() at time zone 'America/Lima')::date - 90
+except select rio from rio_cauce;   -- ríos de ANA (90 días, como el cargador) sin fila con ese `rio` (22-12, tras la carga de las 06:55: Mashcon (vigilado), Titicaca, Canopampa, Biavo (fila biabo) y Santa Ana (fila corpacancha); antes salían también Cañete y Lurín (filas sin tilde) y Chunchuca, Pallanga, Sisa, Sumbay y Yauli; con caudal_actual sale vacía si ANA no respondió ayer ni hoy, como el 22-12)
 select rio_ana, json_array_length(lecturas), json_array_length(avisos_hidro) from rio_cauce_senal where json_array_length(avisos_hidro) > 0;
-select pg_size_pretty(sum(length(cauce_lejos::text))::bigint), pg_size_pretty(sum(length(cauce::text))::bigint) from rio_cauce_mapa;   -- 729 kB, 2473 kB
+select pg_size_pretty(sum(length(cauce_lejos::text))::bigint), pg_size_pretty(sum(length(cauce::text))::bigint) from rio_cauce_mapa;   -- 22-12: ~823 kB, ~2803 kB
 ```
 
 ### 5.6.9. A dónde acudir: salud, comisarías, bomberos y Defensa Civil (cargador `cargar_acudir`)
@@ -1377,11 +1571,13 @@ teléfono, servidores de INDECI caídos (§10).
 ### 5.6.10. Titular interpretado por departamento (tarea `titular`, HU-16)
 
 `backend/ingesta/titular.py` (tarea Celery `titular`, cada 30 min, `soft_time_limit` 120 s / `time_limit`
-180 s; al arrancar se encola con 300 s de espera para leer lo que `avisos`, `lluvia_nacional` y `rios`
+180 s; su primera corrida sale 300 s después de las demás, a los 420 s de arrancar (en local, a los
+300), para leer lo que `avisos`, `lluvia_nacional` y `rios`
 acaban de escribir). Para cada uno de los 24 departamentos y el Callao escribe en **`titular_zona`** una
 frase en lenguaje claro que resume lo que dicen HOY las fuentes oficiales. No baja nada de internet
 salvo, con clave, el pedido al modelo. **No crea alertas** ni decide el nivel: el nivel es el mismo
-semáforo del frontend. 41 pruebas en `test_titular.py`.
+semáforo del frontend. 132 pruebas en `test_titular.py` y 15 de punta a punta con el avisador push
+en `test_titular_push.py`.
 
 **Cómo se arma** (plan de seguridad del informe):
 1. Python calcula los **insumos** por departamento con las mismas reglas del frontend: nivel más alto
@@ -1393,6 +1589,19 @@ semáforo del frontend. 41 pruebas en `test_titular.py`.
    río vigilado (`rio_senal`, como `lib/zonaRio.js`), estado ENFEN (`comunicado_enfen`, como
    `lib/lenguaje.js`; pasados 16 días se da con su fecha) y la hora de cada fuente; más una **huella**
    sha256 de los insumos sin las horas.
+   Una fuente que falta y de la que depende el nivel (`faltan`, con `afecta_nivel`) también quita el
+   "normal": queda `sin_dato` (si las alertas o el río vigilado dan otro nivel, no cambia y la falta va
+   como nota). Una es ANA cuando solo midió estaciones de río bajo: si en sus lecturas que todavía valen
+   (30 h; 3 h con ANA caída) hay estaciones de vaciante (`umbral_emergencia` < `umbral_alerta`, como
+   Enapu en Loreto; `_de_nivel_bajo`) y ninguna con nivel de alerta de crecida, falta `ana` con "No
+   sabemos cómo están los ríos: las estaciones de ANA medidas en <depto> solo tienen nivel de alerta por
+   río bajo." (corto: "ANA solo midió estaciones de río bajo"), salvo que la hidrometría de SENAMHI del
+   departamento tenga lecturas con nivel de 3 h o menos y todas en `normal` (`senamhi_sin_marca`, que
+   también suple a ANA caída o atrasada) o que ya falte ANA por otra razón. Si esa hidrometría marca
+   amarillo, naranja o rojo, la falta suma "SENAMHI marca en <nivel> su estación <X>, del río <Y>.".
+   Una estación de vaciante no cubre el río: `rios.con_nivel_de_alerta` cuenta solo las de crecida
+   medidas. Es la misma regla de la web (`lib/zonaAhora.js`, `riosZona` "solo_bajas") y de la app
+   (`Semaforo.kt`, `RiosZona.SOLO_BAJAS`).
 2. Con clave de API (`SIMPAC_LLM_KEY` o, si no está, `ANTHROPIC_API_KEY`) se pide **una** redacción por
    departamento a `POST https://api.anthropic.com/v1/messages` con `urllib` (cabeceras `x-api-key`,
    `anthropic-version: 2023-06-01`), modelo `SIMPAC_LLM_MODELO` (por defecto
@@ -1416,6 +1625,25 @@ semáforo del frontend. 41 pruebas en `test_titular.py`.
    fuentes; con alertas, lo más grave primero y si no cabe se sueltan las partes de menor nivel desde el
    final; sin alertas dice qué se revisó ("N ríos de ANA y M estaciones de SENAMHI"). Se escribe en
    cada corrida, también cuando los insumos no cambiaron (`SQL_SIN_CAMBIO`).
+
+**Cuando ANA no llega** (`_estado_fuentes`, `_motivo_ana`, `_falta_atrasada` y `_falta_larga`; las mismas
+palabras y fechas que la tarjeta de la web, `lib/zonaAhora.js titularCorto`): falta `ana` cuando la
+lectura más nueva de ANA del departamento tiene más de 3 h (`FRESCO_H`) y la hidrometría de SENAMHI no
+hace sus veces (`senamhi_sin_marca`, paso 1). Con ANA atrasada en todo el país (su lectura más nueva
+también pasa de 3 h), desde el 22-12-2026 cada departamento lleva la fecha de su propia lectura más
+nueva (`_desde_cuando`: "desde las 03:00", "desde ayer a las 18:09", "desde el 20 dic"): "No sabemos
+cómo están los ríos: no llegan mediciones de ANA de sus ríos desde el 20 dic." o, si la ingesta anotó
+que ANA no respondió, "ANA no envía mediciones de sus ríos desde las 03:00." (corto: "ríos sin datos de
+ANA desde ..."). Antes todos llevaban la hora de lo último que llegó al país, la de su captura ("ANA no
+responde desde las 03:40" mientras la web decía "desde las 03:00").
+Con el relevo de ANA detenido la falla es de SIFEC ("no pudimos leer los datos de ANA", desde lo último
+que llegó al país), salvo para el departamento que ya no tenía datos 30 h (`DIARIA_H`) antes de que se
+detuviera. En un **corte largo** (la lectura más nueva del país tiene más de 30 h; desde diciembre de
+2026 ANA no le responde a Railway, §5.2) no se dice de quién es la falla y va una sola fecha, la de esa
+lectura: "No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el
+19 dic." (corto: "ríos sin datos de ANA desde el 19 dic"); igual, con su propia fecha, el departamento
+cuyas estaciones no publican hace más de 30 h mientras ANA llega al resto del país. Ningún nivel
+cambia por esto: solo el texto de la falta.
 
 **Garantías:** el modelo no calcula ni decide, solo redacta cifras ya calculadas; `temperature` 0;
 salida validada antes de guardarse; **nunca se borra**: sin clave, o si la API falla, con los mismos
@@ -1447,7 +1675,11 @@ la BD tiene 25 filas, todas origen `reglas`, `titular` de 119 a 234 caracteres y
 100 (p. ej. "Cajamarca: 2 avisos de SENAMHI por lluvias (el más alto, naranja).", "Loreto: aviso
 amarillo de SENAMHI por lluvias y 5 ríos muy bajos según ANA."), niveles 6 alerta, 16 aviso, 2 normal,
 1 sin_dato; última corrida 2026-10-20 00:54 (hora de Lima): 25 departamentos, 20 por reglas, 5 sin
-cambio, 0 fallas, aviso "sin clave de API (SIMPAC_LLM_KEY): titulares por reglas".
+cambio, 0 fallas, aviso "sin clave de API (SIMPAC_LLM_KEY): titulares por reglas". Al 22-12-2026
+(revisados a las 09:41 de Lima) sigue apagado: 25 filas por reglas, niveles 22 aviso, 1 alerta (Tumbes),
+1 normal (Callao) y 1 sin_dato (Madre de Dios); 11 `titular_corto` dicen "ríos sin datos de ANA desde el
+19 dic" (p. ej. "Cajamarca: 2 avisos de SENAMHI por lluvias (el más alto, amarillo); ríos sin datos de
+ANA desde el 19 dic.").
 
 **Qué hace el frontend con él** (`lib/queries.js getTitular`, caché de 5 min; `hooks/useZonaAhora.js`):
 el titular de la BD es **opcional**: el semáforo y la instrucción nunca dependen de él. La tarjeta "Tu
@@ -1471,28 +1703,52 @@ select ts, resumen->'llm', resumen->'reglas', resumen->'sin_cambio', resumen->'c
 ### 5.6.11. Zonas que podrían inundarse junto a los ríos del país, estimadas con el relieve, y franja de atención
 
 Desde el 20-10-2026 (cargado en la BD el 24-10) la capa "Zonas que un río podría afectar" dibuja,
-además de las del Mashcón, una zona estimada junto a **20 ríos del país** con trazo de ANA
-(`rio_cauce`), calculada con el mismo método que la zona "estimada" del Mashcón (§5.6.7) pero ahora
-como **pipeline reproducible**: `backend/mapas/zonas_relieve.py` (19 pruebas en
-`test_zonas_relieve.py`; sin GDAL ni rasterio), salida en `backend/data/cauces_zonas/<rio>.geojson`
-y cargador `backend/mapas/cargar_cauces_zonas.py` a la tabla `rio_cauce_zona`. Es una **estimación con
-el relieve, no un mapa oficial**: cada zona lo dice y nunca se muestran metros.
+además de las del Mashcón, una zona estimada junto a los ríos del país con trazo de ANA (`rio_cauce`):
+20 ríos el 24-10-2026 y, al 22-12-2026, **36 ríos en 43 tramos**, en el repo y en la BD (cargados ese
+día, abajo; el San Juan y el Zarumilla se calcularon pero quedan descartados, en "Límites").
+Se calcula con el mismo método que la zona "estimada" del Mashcón (§5.6.7) pero como **pipeline
+reproducible**: `backend/mapas/zonas_relieve.py` (53 pruebas en `test_zonas_relieve.py`, 13 de ellas
+sin las librerías del relieve: el cargador y los archivos del repo; sin GDAL ni rasterio), salida en `backend/data/cauces_zonas/<rio>.geojson` y cargador
+`backend/mapas/cargar_cauces_zonas.py` a la tabla `rio_cauce_zona`. Es una **estimación con el relieve,
+no un mapa oficial**: cada zona lo dice y nunca se muestran metros.
 
 **Método** (por río; docstring del módulo):
-1. **Tramo útil:** se toma el trazo de ANA (`backend/data/cauces/<rio>.geojson`, el mismo que
-   `rio_cauce.geom`), se unen sus piezas (`linemerge` + encadenado de extremos a menos de 200 m) y se
-   recorta a un tramo de hasta **60 km** (`TRAMO_KM`) centrado en la estación de ANA o en la ciudad
-   principal (diccionario `TRAMOS`: el Rímac en Lima, de Chosica al mar; el Chillón en Lima Norte; el
-   Piura en la ciudad; el Tumbes entre El Tigre y la ciudad; el Santa en el valle bajo, de Condorcerro
-   al mar; el Ica entre Los Molinos y la ciudad; el Mayo en Moyobamba; el resto en su estación).
-   Corredor de **2,5 km** a cada lado (`CORREDOR_M`); malla UTM de **30 m** (`CELDA_M`). Los ríos cuyo
-   trazo tiene piezas separadas por más de 200 m dan tramos más cortos (Cajamarca 30 km, Chicama 36,
-   Cumbaza 53).
+1. **Tramo útil:** se toma el trazo de ANA (`backend/data/cauces/<rio>.geojson`, la copia que guarda
+   `cargar_cauces.py`, con todas sus líneas: el mismo que `rio_cauce.geom` una vez cargada), se unen sus
+   piezas (`linemerge` y `encadenar`: a la pieza más cercana al centro se le suman, por sus dos puntas,
+   las piezas cuyo extremo queda a menos de 200 m, `TOL_UNION_M`; si de una punta salen varias se sigue
+   la más larga, y nunca se vuelve por el otro brazo de una isla ni por la otra orilla de un río de doble
+   línea, `_vuelve`: el Huatanay del Cusco tiene ocho islas en la Carta Nacional y la cadena se cortaba
+   a los 11 km de 37, y la del San Juan bajaba al mar por una orilla del Chico y volvía por la otra) y se
+   recorta a un tramo de hasta **60 km** (`TRAMO_KM`) centrado en el punto del cauce más cercano a la
+   estación de ANA o a la ciudad (diccionario `TRAMOS`, tabla abajo). Si la pieza es más corta que la
+   ventana se toma entera (Cajamarca, Coata, Cumbaza, Huatanay, el Chonta en sus dos tramos, Yauli,
+   Zarumilla y el San Juan en El Carmen) y cerca de una punta la ventana se corre para no acortarse.
+   Hasta el 21-12-2026 no era así: una pieza corta se
+   recortaba a [d - 30 km, d + 30 km] y un redondeo (59 999,99999 m en vez de 60 000) corría el inicio
+   una ventana entera; de ahí, no de piezas separadas, salían el Cajamarca de 30,2 km y el Chicama de
+   36,3 de la corrida del 24-10. El centro debe quedar a menos de **10 km** del trazo
+   (`DIST_CENTRO_MAX_M`; el más lejano, Chiclayo, a 8,7 km del Reque); si no, el tramo no pasaría por
+   ese lugar y no se calcula. Corredor de **2,5 km** a cada lado (`CORREDOR_M`); malla UTM de **30 m**
+   (`CELDA_M`).
+   **Varios tramos:** un río puede tener varios centros (una lista en `TRAMOS`, o varios `--centro`):
+   cada tramo se calcula y se controla aparte, con su corredor y su malla, uno a la vez para no sumar
+   memoria, y las zonas del río son la **unión** por umbral de las de los tramos que pasan el control
+   (`calcular_rio`, `unir`: siempre una `bajo_2m` y una `bajo_3m` por río, como espera el cargador;
+   donde dos tramos se pisan cuenta una vez, y áreas, km y fracción se miden sobre el elipsoide). Sirve
+   para las ciudades que quedan lejos del primer tramo: la web dice a cuánto queda la zona solo si no
+   queda más de 2 km más lejos que el río (`zonaCubre`, abajo), y hasta el 22-12-2026 eso se decía
+   "Fuera de la zona que podría inundarse", así que un tramo que faltaba junto a un pueblo era una
+   calma falsa (Acoria veía la zona del Ichu a 0,6 km y la web le decía "Fuera de la zona"; Llacanora,
+   la del Chonta a 1,7 km de su plaza).
 2. **Relieve:** teselas **Copernicus DEM GLO-30** (1 arcosegundo, EPSG:4326, `PixelIsPoint`) del
    bucket público de AWS (`copernicus-dem-30m`, sin autenticación, ~43 MB cada una; nombre por
    `floor(lat)`/`floor(lon)`: Cajamarca, -7.15, cae en `S08_W079`), leídas con `tifffile` +
    `imagecodecs` y georreferenciadas con `ModelTiepoint`/`ModelPixelScale`; remuestreo bilineal a la
-   malla. Verificado el 20-10-2026: HTTP 200, 42,5 MB en 5,8 s por tesela; 3600x3600 float32.
+   malla. Verificado el 20-10-2026: HTTP 200, 42,5 MB en 5,8 s por tesela; 3600x3600 float32. Con cada
+   tesela se baja su **máscara de agua** (Water Body Mask del mismo bucket,
+   `<n>_DEM/AUXFILES/<n>_WBM.tif`, `URL_AGUA` y `descargar_agua`; ~0,1 MB, la misma malla; códigos
+   0 tierra, 1 mar, 2 lago, 3 río), que se toma del píxel más cercano.
 3. **Cauce grabado:** las celdas que cruza el trazo toman la cota del río (mínimo 3x3, mediana móvil
    de 21 celdas a lo largo del tramo con `median_filter` de borde `nearest` y mínimo acumulado aguas
    abajo, para quitar puentes y árboles del modelo de superficie) menos 20 m (`QUEMA_M`).
@@ -1500,61 +1756,125 @@ el relieve, no un mapa oficial**: cada zona lo dice y nunca se muestran metros.
    cauce y en el borde del corredor; dirección de flujo **D8** sobre el relleno; cada celda se sigue
    hasta el río por salto de punteros. **HAND** = cota original de la celda menos la cota del río
    donde drena.
-5. **Zonas:** HAND <= ~2 m (`bajo_2m`, la web la dibuja rayada) y HAND <= ~3 m (`bajo_3m`, lisa y
-   tenue), solo celdas que drenan al río, a menos de 1,5 km (`DIST_MAX_M`) y conectadas en el mapa
-   con el cauce; filtro de mayoría 3x3; sin manchas ni huecos menores de 12 celdas (~1 ha);
-   polígonos con cierre y apertura de 12 m, simplificados a **8 m** (`SIMPLIFICAR_M`; con 6 m los 20
-   archivos pasaban de 3,4 MB y la vista los deja igual a ~6 m), 5 decimales.
+5. **Zonas:** HAND <= ~2 m (`bajo_2m`, la web la dibuja con el relleno más intenso) y HAND <= ~3 m
+   (`bajo_3m`, más tenue; las dos con línea punteada), solo celdas que drenan al río, a menos de 1,5
+   km (`DIST_MAX_M`) y conectadas en el mapa con el cauce; filtro de mayoría 3x3; sin manchas ni
+   huecos menores de 12 celdas (~1 ha); polígonos con cierre y apertura de 12 m, simplificados a
+   **8 m** (`SIMPLIFICAR_M`; con 6 m los 20 archivos pasaban de 3,4 MB y la vista los deja igual a ~6
+   m), 5 decimales. El **mar no es zona**: el GLO-30 lo pone en 0 m exactos (`COTA_MAR_M`) y, como el
+   trazo de ANA suele seguir mar adentro, el mar que drenaba a su punta quedaba "a menos de 2 m del río"
+   (en el recálculo del 19-12-2026 la zona de 2 m bajó 5,9 km² en el Chira, 2,2 en el Rímac y 4,5 en el
+   Tumbes; los otros 17 ríos quedaron idénticos). Desde el 21-12-2026 tampoco lo son los **lagos,
+   embalses, lagunas y estanques** (código 2 de la máscara de agua, `LAGO_WBM`): el modelo los deja
+   planos a la cota de su espejo. Se quitan como el mar, con la tierra que solo se une al cauce a través
+   de ellos, y solo de la zona, no de la hidrología: el Jequetepeque queda sin el embalse Gallito Ciego
+   (13,6 de los 19,2 km² de su zona de 2 m), el Tumbes sin las langostineras del delta (-1,3 km²) y el
+   Coata sin las lagunas junto al río en Juliaca (el Titicaca no llegaba: su trazo acaba a ~0,7 km del
+   lago). Los ríos (código 3) no se quitan.
 6. **Control de calidad:** área por umbral, que la zona toque el cauce y que la de 2 m no supere el
    25 % del corredor (`MAX_FRACCION_2M`; si pasa, el relieve no distingue nada: el río queda con nota
-   y no se carga). Los ríos de **selva baja muy plana** (`DESCARTADOS`: Amazonas, Ucayali, Napo,
-   Nanay, Itaya y Marañón, cuyas estaciones de Loreto están en llanura; el tramo alto del Marañón,
-   Balsas y Corral Quemado, queda pendiente como río aparte con `--centro`) no se calculan.
+   y no se carga). Con varios tramos el control va por tramo: el que no pasa queda fuera de la unión,
+   con su motivo en `_indice.json`, y el río queda descartado solo si no pasa ninguno. Los ríos de
+   **selva baja** (`DESCARTADOS`, 7) no se calculan: Amazonas, Ucayali, Napo, Nanay, Itaya y Marañón,
+   cuyas estaciones de Loreto están en llanura (el tramo alto del Marañón, Balsas y Corral Quemado,
+   queda pendiente como río aparte con `--centro`), y desde el 21-12-2026 **Madre de Dios**: pasa el
+   control del 25 % (12 %), pero el modelo de superficie toma la copa del bosque y deja plana la lámina
+   del río, así que en Puerto Maldonado la zona de 2 m sería casi solo el río (35,7 de 36,1 km²).
 
 Cada zona lleva `metodo` ("HAND sobre Copernicus GLO-30, umbral ~2 m / ~3 m, tramo de N km alrededor
-de X"), `fuente`, `licencia`, `atribucion` (el aviso literal de Copernicus: DLR e.V. 2010-2014, Airbus
-Defence and Space GmbH 2014-2018, provisto bajo COPERNICUS por la Unión Europea y la ESA; más "trazo:
-ANA - GeoSNIRH"), `fecha_fuente` (cuándo se bajaron las teselas) y `nota` (la advertencia de
-estimación que ve el usuario). El resumen por río queda en `backend/data/cauces_zonas/_indice.json`
-(estado, centro, km del tramo, km² del corredor y por umbral, fracción de 2 m, segundos, teselas).
+de X"; con varios tramos, "tramos de 60 km alrededor de A y de 60 km alrededor de B", solo los que
+entraron en la unión; km con coma decimal, "del" por "de el" y sin punto final, que pone la web al
+mostrarlo: hasta el 22-12-2026 decía "17.8 km", "alrededor de el valle" y, en la web, "suavizado.."),
+`fuente`, `licencia`, `atribucion` (el aviso literal de Copernicus: DLR e.V.
+2010-2014, Airbus Defence and Space GmbH 2014-2018, provisto bajo COPERNICUS por la Unión Europea y la
+ESA; más "trazo: ANA - GeoSNIRH"), `fecha_fuente` (cuándo se bajaron las teselas, `FECHA_FUENTE`
+2026-10-20) y `nota` (la advertencia de estimación que ve el usuario, más las notas del cálculo). El
+resumen por río queda en `backend/data/cauces_zonas/_indice.json` (estado y motivo, centro, km del
+tramo, km² del corredor y por umbral, fracción de 2 m, segundos, teselas, notas, fecha y, con varios
+tramos, `tramos` con lo mismo por tramo; ordenado y con saltos de línea LF, igual en Windows y en
+Linux); el GeoJSON de un río con varios tramos también trae `tramos`.
 
-**Corrida final del 24-10-2026** (20 ríos, teselas en caché local, 6 a 40 s por río):
+**Estado al 22-12-2026** (los 38 ríos de `TRAMOS`, en su orden de prioridad, con 46 tramos: 8 ríos
+tienen dos; teselas en caché local, de 3,7 a 35,6 s por río, ~10 min en total). El San Juan y el
+Zarumilla también están en `DESCARTADOS` (en "Límites"): `--todos` no los calcula, no tienen archivo y
+la tabla da lo que salía. Con varios tramos,
+"Centro" da cada uno con su largo y "Tramo km" es el de la unión (donde dos tramos se pisan cuenta una
+vez); la corrida del 24-10-2026, con 20 ríos, daba 213 km² bajo ~2 m y 286 bajo ~3 m:
 
 | Río (`rio_ana`) | Centro | Tramo km | km² bajo ~2 m | km² bajo ~3 m | % del corredor |
 |---|---|---|---|---|---|
-| rimac | la ciudad de Lima (de Chosica al mar) | 60 | 7,10 | 8,64 | 2,2 |
-| chillon | Lima Norte (de Puente Magdalena al mar) | 60 | 6,61 | 8,43 | 2,1 |
-| piura | la ciudad de Piura | 60 | 16,26 | 25,97 | 5,5 |
-| chira | la estación Pte. Simón Rodríguez (Sullana) | 60 | 22,40 | 32,50 | 8,4 |
-| tumbes | la ciudad de Tumbes y la estación El Tigre | 60 | 16,67 | 21,95 | 6,5 |
-| cajamarca | la estación Jesús Túnel (Baños del Inca y Jesús) | 30,2 | 3,47 | 4,19 | 2,2 |
-| jequetepeque | la estación Yónan Gore | 60 | 19,19 | 20,64 | 6,4 |
-| santa | el valle bajo del Santa (de Condorcerro al mar) | 60 | 8,02 | 10,27 | 2,6 |
+| rimac | la ciudad de Lima (de Chosica al mar) | 60 | 4,92 | 6,80 | 1,6 |
+| chillon | Lima Norte (de Puente Magdalena al mar) | 60 | 6,60 | 8,42 | 2,1 |
+| piura | la ciudad de Piura | 60 | 16,25 | 25,95 | 5,5 |
+| chira | la estación Pte. Simón Rodríguez (valle bajo), 60 km; la ciudad de Sullana, 60 km | 109 | 25,20 | 40,54 | 5,2 |
+| tumbes | la ciudad de Tumbes y la estación El Tigre | 60 | 10,89 | 16,01 | 4,2 |
+| cajamarca | la estación Jesús Túnel (de Jesús a la junta con el Condebamba) | 50,9 | 7,13 | 8,63 | 2,9 |
+| jequetepeque | la estación Yónan Gore | 60 | 5,21 | 6,51 | 1,7 |
+| santa | el valle bajo del Santa (de Condorcerro al mar), 60 km; la ciudad de Huaraz (de Recuay hacia Carhuaz), 60 km | 119,9 | 13,13 | 16,39 | 2,1 |
 | ica | la ciudad de Ica y la estación Los Molinos | 60 | 14,87 | 21,48 | 4,7 |
-| chili | la estación Puente del Diablo (Arequipa) | 60 | 5,15 | 5,99 | 1,8 |
+| chili | la estación Puente del Diablo (Arequipa) | 60 | 5,13 | 5,97 | 1,7 |
 | mayo | la ciudad de Moyobamba | 60 | 11,97 | 17,97 | 5,0 |
-| utcubamba | la estación Los Naranjos (Bagua Grande) | 60 | 14,54 | 20,80 | 5,2 |
-| huallaga | la estación Tingo María | 60 | 12,36 | 15,22 | 4,1 |
+| utcubamba | la estación Los Naranjos (Bagua Grande), 60 km; la ciudad de Chachapoyas (el valle del Utcubamba, 4,5 km al noroeste), 60 km | 119,9 | 19,20 | 26,23 | 3,3 |
+| huallaga | la estación Tingo María, 60 km; la ciudad de Huánuco, 60 km | 120 | 19,27 | 23,66 | 3,2 |
 | cumbaza | la estación Cumbaza (Tarapoto) | 53,3 | 5,94 | 8,39 | 2,7 |
-| chancay_lambayeque | la estación Racarumi | 60 | 5,32 | 6,52 | 1,7 |
+| chancay_lambayeque | la estación Racarumi | 60 | 5,16 | 6,36 | 1,7 |
 | la_leche | la estación Puchaca | 60 | 7,34 | 9,51 | 2,5 |
 | zana | la estación Batan | 60 | 9,53 | 12,55 | 3,3 |
-| chicama | la estación Salinar | 36,3 | 7,67 | 9,90 | 3,9 |
-| tambo | la estación La Pascana | 60 | 10,97 | 13,81 | 3,5 |
+| chicama | la estación Salinar | 60 | 11,16 | 14,23 | 3,6 |
+| tambo | la estación La Pascana | 60 | 10,95 | 13,78 | 3,5 |
 | vilcanota | la estación Pisac | 60 | 7,97 | 11,12 | 2,7 |
+| mantaro | el valle del Mantaro en Huancayo, 60 km; la ciudad de La Oroya (el Mantaro en su junta con el Yauli), 60 km | 120 | 13,52 | 17,39 | 2,3 |
+| caplina | la ciudad de Tacna | 60 | 6,84 | 8,59 | 2,2 |
+| coata | la ciudad de Juliaca | 56,3 | 6,32 | 14,43 | 2,8 |
+| lurin | el valle bajo del Lurín (Cieneguilla, Pachacámac y Lurín) | 60 | 6,03 | 7,89 | 2,0 |
+| canete | San Vicente de Cañete (de Zúñiga al mar) | 60 | 6,17 | 7,57 | 2,0 |
+| san_juan (descartado) | la ciudad de Chincha (el río Chico, 5,2 km al sur, y el San Juan aguas arriba de Conta), 60 km; El Carmen (el río Matagente, de Conta al mar), 26,2 km | 86,2 | (18,34) | (21,38) | 4,6 |
+| pisco | la ciudad de Pisco y el valle bajo | 60 | 8,16 | 10,14 | 2,6 |
+| huaura | Huacho y Huaura (de Sayán al mar) | 60 | 7,28 | 9,21 | 2,3 |
+| chancay_huaral | la ciudad de Huaral y el valle bajo del Chancay | 60 | 6,40 | 8,26 | 2,1 |
+| moche | la ciudad de Trujillo y el valle bajo del Moche | 60 | 6,76 | 9,69 | 2,2 |
+| reque | la parte baja del Reque, al sur de Chiclayo (hasta el mar) | 60 | 17,50 | 24,89 | 5,8 |
+| huatanay | la ciudad del Cusco y el valle del Huatanay | 36,6 | 8,66 | 10,15 | 4,5 |
+| tumilaca | la ciudad de Moquegua y el valle del Tumilaca | 60 | 3,03 | 3,78 | 1,0 |
+| pachachaca | la ciudad de Abancay (el valle del Pachachaca, 6,5 km al suroeste) | 60 | 4,01 | 4,49 | 1,3 |
+| chonta | Baños del Inca (el valle del Chonta hasta su junta con el Mashcón), 17,8 km; Llacanora (el Chonta aguas abajo de su junta con el Mashcón), 8,2 km | 26,1 | 2,30 | 2,94 | 1,6 |
+| yauli | Santa Rosa de Sacco y La Oroya del lado del Yauli (todo el Yauli, hasta su junta con el Mantaro) | 57,8 | 4,46 | 5,47 | 1,5 |
+| ichu | la ciudad de Huancavelica, Ascensión y Yauli, 60 km; Acoria (el Ichu hasta su junta con el Mantaro), 60 km | 81,7 | 5,40 | 6,25 | 1,4 |
+| zarumilla (descartado) | Zarumilla y Aguas Verdes (todo el Zarumilla, de Matapalo al mar) | 42,9 | (12,49) | (17,77) | 6,5 |
 
-Total: 213 km² bajo ~2 m y 286 km² bajo ~3 m; 20 archivos + `_indice.json` = 3,1 MB (versionados:
+Total de los 36 con archivo: 330,7 km² bajo ~2 m y 451,6 km² bajo ~3 m (con los dos descartados eran 361,5
+y 490,8); 36 archivos + `_indice.json` = 6,0 MB (versionados:
 excepción `!/backend/data/cauces_zonas/*.geojson` en `.gitignore` y `.dockerignore`, así la imagen
-del worker puede recargarlos). Se revisaron en el navegador Cajamarca, Piura y Rímac (zonas pegadas al
-cauce; en Piura ciudad la zona queda angosta porque el DSM incluye edificios); los otros 17 no tuvieron
-captura.
+del worker puede recargarlos). `_indice.json` tiene 45 entradas: 36 ríos hechos y 9 descartados (los 7
+de selva baja, con el Marañón y Madre de Dios, y desde el 22-12-2026 el San Juan y el Zarumilla). Por
+su fecha en el índice, 6 ríos son del 24-10-2026 (Ica, Mayo, Cumbaza, La Leche, Zaña y Vilcanota), 8
+del 19-12, 18 del 21-12 y 4 del 22-12 (Mantaro, Chonta, Yauli e Ichu);
+recalculados los 38 el 22-12-2026 en otra carpeta con el código de hoy, salen idénticos (geometría y
+propiedades). Cajamarca, Piura y Rímac se revisaron en el navegador el 24-10-2026 (zonas pegadas al
+cauce; en Piura ciudad la zona queda angosta porque el DSM incluye edificios); desde el 19-12-2026 los
+ríos nuevos o recalculados se miraron sobre todo en imágenes hechas sin conexión, fuera del repo.
 
 **Límites** (y lo que la web nunca dice): es una estimación, no un mapa oficial; el error vertical del
 DSM (2-3 m) es del orden de los umbrales, por eso nunca se muestran metros al usuario; en ciudades el
 modelo de superficie incluye edificios y la zona **queda corta** (Piura, Sullana, Lima); no considera
 muros, defensas ribereñas, puentes ni drenajes; en zonas muy planas el HAND no distingue nada y no se
 calcula; el trazo de ANA es la línea central de 2018 o la Carta Nacional, no la orilla de hoy; nunca
-se relacionan m³/s con la extensión de la zona.
+se relacionan m³/s con la extensión de la zona. Cada río tiene zona solo en sus tramos (hasta 60 km
+alrededor de cada centro): más allá no hay zona y la web no dice "Fuera" (abajo). Dos ríos calculados
+quedaron descartados el 22-12-2026 porque la zona dejaba fuera a pueblos que están al nivel del río y la
+web les decía "Fuera de la zona" (peor que no tener zona): el **San Juan**, porque en el delta de Chincha
+el Chico y el Matagente corren elevados sobre la llanura y el HAND no la ve (Puquio Santo Alto, 0,3 m
+sobre el cauce, con HAND 23 m; Punta La Isla, 0,9 m bajo el cauce, sin drenar al río; a Tambo de Mora,
+a 240 m del río, "a 160 m" de la zona), y el **Zarumilla**, porque los techos y los árboles del modelo de
+superficie suben los pueblos 4 a 5 m (Aguas Verdes, HAND 4,2 m con el suelo a 0-0,9 m sobre el río;
+ninguno de sus 21 centros poblados quedaba dentro). Volver a calcularlos pide otro método (la altura
+sobre el punto más cercano del cauce no basta en Tambo de Mora, donde los techos también suben la
+celda) o un modelo sin techos ni árboles; el Zarumilla es además la frontera con Ecuador en su parte
+baja y su zona no se recortaba en la frontera (57 % quedaba en Ecuador): si vuelve, falta decidir eso.
+En el Huatanay, el tramo entero (36,6 km, hasta el Vilcanota) suma el humedal de Huacarpay: 1,73 de los
+8,66 km² de la zona de 2 m son el humedal ("bog" en OpenStreetMap), tierra baja y anegadiza junto al
+río; no es un lago (la máscara de agua no lo marca y las lagunas Waton y Muyna, el agua abierta, suman
+0,04 km² de la zona), así que queda en la zona.
 
 **BD** (migración `20261020165455_rio_cauce_zona`, sección I de `supabase/schema.sql`): tabla
 `rio_cauce_zona` (`clave` PK `'<rio_ana>:relieve:<n>'`, `rio_ana` sin FK a `rio_cauce` porque los
@@ -1563,12 +1883,22 @@ cargadores son independientes, `subtipo` en `bajo_2m | bajo_3m`, `geom` MultiPol
 único `(rio_ana, subtipo)`; GIST) y vista `security_invoker` **`rio_cauce_zona_mapa`** (las mismas
 columnas y `geojson` con la geometría simplificada a ~6 m, 5 decimales). RLS con lectura pública
 (política `lectura publica rio cauce zona`), `revoke all` + `grant select` a `anon` y
-`authenticated`; escribe solo el cargador (rol `postgres`). Al 24-10-2026: **40 filas de 20 ríos**,
-4,9 MB.
+`authenticated`; escribe solo el cargador (rol `postgres`). Al 24-10-2026: 40 filas de 20 ríos,
+4,9 MB. **Al 22-12-2026 (leído por PostgREST): 72 filas de 36 ríos**, 330,7 km² bajo ~2 m y 451,6 bajo
+~3 m (las áreas del repo), cargadas ese día a las 06:55 de Lima con `cargar_cauces_zonas --aplicar`
+(`cargado_en` 11:55 UTC), después de recargar `rio_cauce` (§5.6.8: Chonta, Ichu y Yauli no tenían fila,
+y el cargador de zonas no escribe nada si a algún río le falta el trazo). Entraron 10 filas nuevas
+(Chonta, Ichu, Pachachaca, Tumilaca y Yauli) y las 62 que había se reescribieron con el cálculo del
+repo; ninguna se borra sin `--podar`. Antes de esa carga había 62 filas de 31 ríos (308,4 y 423,0 km²):
+14 ríos iguales al repo y 17 de un cálculo anterior, sin la máscara de lagos, el arreglo de la ventana,
+el encadenado de islas o el segundo tramo (Jequetepeque 19,19 km² de 2 m frente a 5,21, Cajamarca 3,47
+frente a 7,13, Chicama 7,67 frente a 11,16, Huatanay 5,99 frente a 8,66; Utcubamba y Mantaro con un
+tramo menos). El San Juan y el Zarumilla no tienen zona (descartados, sin archivo).
 
 **Franja de atención** (migración `20261020164715_rio_cauce_mapa_franja`, sección H del schema): la
 vista `rio_cauce_mapa` gana al final dos columnas, `ancho_m` (60 si `km < 50`, 120 si `km < 200`,
-250 si `km >= 200`) y `franja` (GeoJSON del `st_buffer` de `geom_lejos` en geografía con ese ancho,
+250 si `km >= 200`, o `ancho_min_m` si es mayor: migración `20261222130000_rio_cauce_ancho_min`, §5.6.8) y
+`franja` (GeoJSON del `st_buffer` de `geom_lejos` en geografía con ese ancho,
 simplificado a ~6 m). Es una **banda referencial de ancho fijo junto al trazo**, no sale del relieve
 ni de un estudio y **no es un mapa de inundación**; el frontend la pide por río
 (`select=rio_ana,ancho_m,franja&rio_ana=eq.X`) solo cuando el río está en alerta o emergencia y la
@@ -1577,44 +1907,81 @@ pedidas (4 ríos con el Marañón incluido, ~140 ms en la BD; Marañón 158 KB, 
 
 **Qué pide el frontend** (`lib/queries.js`, detalle en `frontend/README.md`): `getCaucesZonas(rioAnas)`
 (`rio_cauce_zona_mapa` con `rio_ana=in.(...)`, caché por río 60 min, `null` si la vista no existe) para
-los ríos cuya caja toca la vista desde zoom 12 (`lib/cauces.js riosParaZonas`, `ZONAS_DESDE`), visibles
-desde zoom 13 con los estilos del Mashcón; `getFranjaRio(rioAna)` (caché 60 min) solo con el río fuerte;
-y la tarjeta "Tu zona ahora" pide las zonas del río más cercano para el chip "Dentro/Fuera de la zona
-que podría inundarse (estimación SIFEC con el relieve)". Medido el 20-10-2026: zonas por río 320-850
-ms (vista vacía), trazo fino 240-580 ms.
+los ríos con trazo cuya caja toca la vista desde zoom 12 (`lib/cauces.js riosParaZonas`, `ZONAS_DESDE`),
+visibles desde zoom 13 (`ZONAS_SE_VEN_DESDE`) con los estilos del Mashcón. Desde el 22-12-2026 son todos
+los ríos con trazo, con o sin medición (antes, solo los que tenían lectura de ANA o aviso hidrológico),
+y las zonas de un río cuyo trazo queda fuera de la vista ampliada 3 veces, o con el mapa en zoom 11 o
+menos, se quitan del mapa y vuelven de la caché (`map/layers/zonasRio.js`). `getFranjaRio(rioAna)`
+(caché 60 min) solo con el río fuerte; su ancho es el de `anchoFranja(km, ancho_min_m)` (§5.6.8).
+
+**Tono de las zonas** (`lib/cauces.js tonoZona`): con señales, el color de su nivel (ámbar, naranja o
+rojo, como antes); sin señales, azul (sigue siendo una zona que podría inundarse) **solo** si algo dice
+que el río está tranquilo: una medición de ANA de la ventana de la capa (30 h, `VENTANA_CON_DATO_H`; 3 h
+con ANA atrasada en el país, `VENTANA_MEDIDOS_H` y `lib/salud.js anaAtrasada`) con nivel de alerta
+publicado o, sin ella, una estación de la red hidrométrica de SENAMHI del mismo río a 40 km o menos de
+ese pedazo de la zona (`SENAMHI_CERCA_KM`; `zonasRio.js senamhiCerca` y `partirPorSenamhi`) en nivel
+normal y ninguna de su departamento en amarillo o más (`lib/zonaAhora.js senamhiDeZona`, la regla de la
+calma de la tarjeta y del titular). Si no, gris (`sin_dato`: relleno `#8A97A8` y borde `#5F6068`,
+`map/palette.js ZONA_HEX`): no sabemos si está crecido, y el popup dice por qué (`motivoGris`,
+`lineasGris`, `TEXTOS_GRIS`). La nota de la capa (`notaZonasPais`) dice qué ríos hay a la vista y
+cuáles van en gris o en azul por SENAMHI, y sigue al dibujo que está en pantalla (`map/cargaCapa.js
+cargar`, que usa `MapView`); la de los ríos en alerta o emergencia la arma `notaAuras` (aura y franja
+en una sola oración).
+
+**La tarjeta "Tu zona ahora"** pide las zonas del río más cercano. Adentro: "Dentro de la zona que podría
+inundarse (estimación SIFEC con el relieve)", con el color del nivel del río solo si es aviso o más (si
+no, relleno neutro, nunca verde). Afuera, solo a cuánto queda y sin color: "A 680 m de la zona que
+podría inundarse (estimación SIFEC con el relieve)" (`chipsDistancia`, `FRASES_RIO_PAIS.aZona`). Desde
+el 22-12-2026 nunca dice "Fuera de la zona": la zona es una estimación y no se afirma que ahí no llega
+el agua (en 2017 el río Piura se desbordó dentro de la ciudad). La distancia a la zona sale solo si la
+zona cubre el lugar: estás dentro, o no queda más de 2 km más lejos que el río (`lib/zonaAhora.js
+zonaCubre`, `MARGEN_TRAMO_M`); si no, la zona es de otro tramo y un chip punteado lo dice
+(`chipSinZonas`). Por eso un tramo que falta junto a un pueblo daba una calma falsa y se calculan
+varios tramos (método, paso 1). Medido el 20-10-2026: zonas por río 320-850 ms (vista vacía), trazo
+fino 240-580 ms.
 
 **Cómo repetirlo para otro río** (fuera del contenedor; el venv va fuera del repo):
 ```bash
 python -m venv /ruta/fuera/del/repo/venv-relieve
 /ruta/.../venv-relieve/bin/pip install -r backend/requirements-relieve.txt     # numpy, scipy, shapely, pyproj, tifffile, imagecodecs
 # el trazo tiene que estar en backend/data/cauces/<rio>.geojson (lo guarda cargar_cauces.py)
-python -m backend.mapas.zonas_relieve --rio <rio> --centro LAT,LON --etiqueta "la estación X" --dem-dir /ruta/teselas [--visor]
-python -m backend.mapas.zonas_relieve --todos --dem-dir /ruta/teselas          # los 20 de TRAMOS (~6-8 min con las 12 teselas bajadas)
-# revisar la línea de resumen y <salida>/_visor_<rio>.html; luego cargar:
-docker compose run --rm worker python -m backend.mapas.cargar_cauces_zonas              # prueba en seco: valida los archivos
+python -m backend.mapas.zonas_relieve --rio <rio> --centro=LAT,LON --etiqueta "la estación X" --dem-dir /ruta/teselas [--visor]
+python -m backend.mapas.zonas_relieve --rio <rio> --centro=LAT,LON --etiqueta "A" --centro=LAT,LON --etiqueta "B" --dem-dir /ruta/teselas   # dos tramos
+python -m backend.mapas.zonas_relieve --todos --dem-dir /ruta/teselas          # los 38 de TRAMOS (36 se calculan, 43 tramos; San Juan y Zarumilla quedan descartados) (~10 min con las 38 teselas y sus máscaras bajadas, ~1,3 GB)
+# --centro con "=" (con espacio, el Python 3.11 del venv toma "-7.1,..." por otra opción); --rio se repite; --tramo-km KM;
+# --salida DIR; --descartes DIR (GeoJSON de los que no pasan, para mirarlos); --visores DIR (con --visor, las páginas fuera de los datos)
+# revisar la línea de resumen (una por río y una por tramo) y _visor_<rio>.html; luego cargar, después de cargar_cauces:
+docker compose run --rm worker python -m backend.mapas.cargar_cauces_zonas              # prueba en seco: valida los archivos (22-12: 36 ríos válidos, 72 zonas)
 docker compose run --rm worker python -m backend.mapas.cargar_cauces_zonas --aplicar    # escribe (upsert por clave)
 # opciones del cargador: --rio <rio_ana> · --datos DIR · --podar (con --aplicar: borra las zonas que ya no están en los archivos; nunca borra solo)
 ```
 El cargador valida (rio_ana igual al nombre del archivo, claves sin repetir, cada subtipo una vez,
 geometría válida dentro del Perú, `area_km2` positivo, campos de fuente no vacíos, fecha AAAA-MM-DD; un
-archivo `descartado` no se carga) y escribe en una transacción; códigos de salida 0 bien, 1 datos
-inválidos, 2 sin `SUPABASE_DB_URL` o sin la tabla. La imagen del worker trae los archivos de cuando se
-construyó: tras cambiarlos, reconstruirla.
+archivo `descartado` no se carga) y escribe en una transacción; con `--aplicar` no escribe nada si
+algún río de los archivos no tiene fila en `rio_cauce` (`rios_sin_trazo`: la web no tendría dónde
+colgar la zona). Códigos de salida 0 bien, 1 datos inválidos o carga cancelada, 2 sin `SUPABASE_DB_URL`
+o sin la tabla. La imagen del worker trae los archivos de cuando se construyó: tras cambiarlos,
+reconstruirla.
 
 Consultas de control (solo lectura):
 ```sql
-select rio_ana, subtipo, area_km2 from rio_cauce_zona order by 1, 2;                 -- 40 filas, 20 ríos
-select count(*), count(distinct rio_ana), pg_size_pretty(pg_total_relation_size('rio_cauce_zona')) from rio_cauce_zona;   -- 40, 20, ~4,9 MB
+select rio_ana, subtipo, area_km2 from rio_cauce_zona order by 1, 2;                 -- 22-12: 72 filas, 36 ríos (62 y 31 antes de la carga de las 06:55)
+select count(*), count(distinct rio_ana), pg_size_pretty(pg_total_relation_size('rio_cauce_zona')) from rio_cauce_zona;   -- 24-10: 40, 20, ~4,9 MB; 22-12: 72, 36
 select rio_ana, subtipo, length(geojson::text) from rio_cauce_zona_mapa where rio_ana = 'rimac';
-select rio_ana, km, ancho_m, length(franja::text) from rio_cauce_mapa where rio_ana in ('rimac', 'maranon');   -- 60/250 m
+select rio_ana, km, ancho_m, length(franja::text) from rio_cauce_mapa where rio_ana in ('rimac', 'maranon');   -- 120/250 m (135,3 y 1723,3 km)
 ```
 
 ### 5.6.12. Avisador push por Firebase Cloud Messaging (tarea `push`, HU-20)
 
 `backend/ingesta/push.py` (tarea Celery `push`, cada 300 s, `soft_time_limit` 60 s / `time_limit`
-90 s; al arrancar se encola con 420 s de espera, después de `titular`; 44 pruebas en `test_push.py`).
-Manda una notificación a la app Android cuando el nivel de un departamento **cambia de verdad**, y
-nada más. Verificado de extremo a extremo el 24-10-2026 (ver abajo).
+90 s; su primera corrida sale 420 s después de las demás, a los 540 s de arrancar (en local, a los
+420), después de `titular`; 106 pruebas en `test_push.py` y 15 de punta a punta con la tarea `titular`
+en `test_titular_push.py`).
+Manda una notificación a la app Android cuando el nivel de un departamento **cambia de verdad** o
+SENAMHI prevé un día que lo subiría a alerta o emergencia, y nada más. Solo cuentan los titulares
+revisados en los últimos 90 min (`TITULAR_FRESCO_MIN`): si `titular` se detiene, el avisador no decide
+con un nivel viejo. Verificado de extremo a extremo el 24-10-2026 (ver abajo); la bajada confirmada, la
+previsión y la línea base de reglas nuevas (`VERSION_PUSH` 2) son del 21-12-2026.
 
 **Qué envía y cuándo** (`decidir()`; el nivel es el de `titular_zona`, que es el mismo semáforo del
 frontend, así que la lluvia medida y un río muy bajo nunca llegan a `alerta`):
@@ -1622,15 +1989,31 @@ frontend, así que la lluvia medida y un río muy bajo nunca llegan a `alerta`):
 | Cambio de nivel | Mensaje | `android.priority` |
 |---|---|---|
 | sube a `alerta` o `emergencia` (o pasa de alerta a emergencia) | título "SIFEC: ALERTA en Cajamarca" / "SIFEC: EMERGENCIA en Cajamarca", cuerpo = `titular_corto` | `high` |
-| baja de alerta o emergencia a `normal` o `aviso` | "SIFEC: vuelve la calma en Cajamarca" | `normal` |
+| baja de alerta o emergencia a `aviso`, confirmada | "SIFEC: Cajamarca baja a AVISO", cuerpo = `titular_corto` (sigue habiendo avisos: no es calma) | `normal` |
+| baja de alerta o emergencia a `normal`, confirmada | "SIFEC: vuelve la calma en Cajamarca" | `normal` |
+| un día que viene de un aviso de SENAMHI subiría la zona a alerta o emergencia, por encima de su nivel de ahora | "SIFEC: SENAMHI prevé lluvias de nivel rojo en Cajamarca el domingo 20", una sola vez por aviso, día y nivel | `normal` |
+| baja con una fuente que falta (`insumos.faltan` con `afecta_nivel`) | nada: la bajada puede ser solo porque la fuente no respondió | |
 | actual `sin_dato` (fuente caída) | nada: no se toca la fila (no es calma ni alerta) | |
 | igual al previo (aunque cambie el texto) | nada | |
-| normal <-> aviso, emergencia -> alerta | se anota el nivel sin enviar | |
+| normal <-> aviso, emergencia -> alerta | se anota el nivel sin enviar (de emergencia a alerta, salvo que la previsión traiga emergencia para un día que empieza dentro de 24 h: entonces el nivel avisado no baja) | |
 
 Sin fila previa en `push_estado` la línea base es `normal`: una alerta vigente al activar el avisador
-se notifica **una vez** y nada por debajo de alerta se notifica nunca. `data` =
-`{nivel, zona, generado_en, ruta: "/alertas"}` (todo texto, como exige FCM); la app abre la pestaña
-Alertas con `ruta`.
+se notifica **una vez** y nada por debajo de alerta se notifica nunca. **Bajada confirmada:** la primera
+vez que se ve, la bajada se anota en `push_estado.pendiente` (con `pendiente_desde`, el `revisado_en`
+del titular) y el mensaje sale cuando un titular revisado después (al menos otra corrida de `titular`)
+sigue en normal o aviso sin fuentes que falten; cualquier otra cosa en medio (`sin_dato`, alerta otra
+vez, una fuente caída) borra el pendiente. **Retención:** si la previsión del titular trae alerta o
+emergencia para un día que empieza (00:00 de Lima) dentro de 24 h (`RETENER_H`), o que ya empezó, la
+bajada confirmada no se envía y el nivel avisado no baja (sin esta regla, en La Libertad el 18-12-2026
+salió "vuelve la calma" a las 23:17, media hora después de una previsión naranja, y ALERTA a las
+00:05). **Línea base de reglas nuevas:** si el latido anterior no trae `version` o trae una menor que
+`VERSION_PUSH`, esa corrida rehace `push_estado` sin enviar bajadas ni previsiones (las subidas sí
+salen), y las zonas que todavía no puede juzgar esperan en `rebase_pendiente` hasta 24 h
+(`REBASE_PENDIENTE_H`). `data` = `{nivel, zona, generado_en, ruta: "/alertas", tipo}` (`tipo`:
+`alerta | calma | baja | prevision | prueba`; todo texto, como exige FCM); la app abre la pestaña
+Alertas con `ruta`. En Android, `collapse_key` y `notification.tag` son el tema de la zona: un mensaje
+nuevo de la zona reemplaza al anterior en la bandeja (la previsión va con `<tema>_prevision` y la
+prueba con `<tema>_prueba`, así no reemplazan una alerta).
 
 **Temas (el contrato con la app):** `pais` y `zona_<slug>`, donde el slug es el departamento en
 minúsculas, sin tildes y con los espacios como guion bajo (`zona_cajamarca`, `zona_la_libertad`,
@@ -1656,31 +2039,41 @@ crean en la consola: existen cuando un teléfono se suscribe.
 cuenta (`google-auth` solo para firmar; `POST https://oauth2.googleapis.com/token` con
 `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`), cacheado ~1 h en memoria del worker; luego
 `POST https://fcm.googleapis.com/v1/projects/<id>/messages:send` con `urllib` (como en `titular.py`).
-La clave nunca se registra: los avisos del latido llevan solo el código HTTP y el motivo. Todo va en
-una transacción con `pg_advisory_xact_lock(hashtext('push'))`: leer, enviar, anotar y el latido;
-`PLAZO_S` (40 s) corta los envíos antes del soft limit y lo que queda va a `pendientes` para la
-próxima corrida. Caso raro conocido: si la corrida se corta por el soft limit después de enviar y
-antes de confirmar la transacción, el estado se revierte y la próxima corrida repite ese mensaje.
+La clave nunca se registra: los avisos del latido llevan solo el código HTTP y el motivo. La lectura,
+las decisiones y lo que se anota sin enviar van en una transacción con
+`pg_advisory_xact_lock(hashtext('push'))` que se confirma antes de enviar; después cada mensaje va en
+su propia transacción corta (`pg_try_advisory_xact_lock`: si otro worker tiene el candado, el resto
+queda para la próxima corrida; se vuelve a leer la fila de la zona y a decidir, se envía y se anota
+con commit), así lo enviado queda anotado aunque la tarea muera a mitad y no se repite. `PLAZO_S`
+(30 s: `LIMITE_S`, los 60 s del soft limit, menos dos veces el `TIMEOUT_S` de 15 s, margen para el
+token y un envío) corta los envíos y lo que queda va a `pendientes` para la próxima corrida.
 
 **Tabla `push_estado`** (migración `20261020164538_push_estado`, sección G del schema): `zona` PK
 (departamento canónico), `nivel` (último nivel conocido por el avisador), `titular` (cuerpo del último
 mensaje), `enviado_en`, `mensaje_id` (`projects/<proyecto>/messages/<id>` que devuelve FCM),
-`actualizado_en`. **No es un dato público**: RLS activo, sin políticas ni grants (la lee y escribe solo
-el worker, rol `postgres`).
+`actualizado_en` y, desde la migración `20261219010000_alerta_desde`, `prevision` y `prevision_en` (la
+última previsión enviada: clave del aviso, día y nivel) y `pendiente` y `pendiente_desde` (una bajada
+vista y todavía no confirmada). **No es un dato público**: RLS activo, sin políticas ni grants (la lee
+y escribe solo el worker, rol `postgres`).
 
 Claves del latido `push`:
 
 | Clave | Qué es |
 |---|---|
-| `zonas` | filas de `titular_zona` evaluadas (25) |
+| `zonas` | filas de `titular_zona` evaluadas (las revisadas en los últimos 90 min; 25) |
 | `enviados` | mensajes que FCM aceptó en esta corrida |
-| `mensajes` | `[{zona, nivel, tema, tipo: alerta \| calma, mensaje_id}]` |
+| `mensajes` | `[{zona, nivel, tema, tipo: alerta \| calma \| baja \| prevision, mensaje_id}]` |
 | `temas` | temas `zona_<slug>` a los que se envió |
-| `anotados` | cambios de nivel por debajo de alerta anotados sin enviar |
+| `anotados` | cambios de nivel por debajo de alerta (o de emergencia a alerta) anotados sin enviar |
+| `por_confirmar` | zonas que bajaron de alerta y esperan otra revisión del titular para avisar la bajada |
+| `retenidas` | zonas cuya bajada no se avisa ni se anota por la previsión (alerta o emergencia para un día que empieza dentro de 24 h) |
+| `omitidos` | mensajes que ya no hacía falta enviar al volver a leer `push_estado` (otro worker) |
 | `pendientes` | `[{zona, nivel, tipo}]` lo que tocaba enviar y no se envió (sin credenciales, falla o plazo) |
 | `proyecto`, `credenciales` | id del proyecto Firebase y si las credenciales se pudieron leer |
+| `version`, `rebase`, `rebase_pendiente` | con qué reglas está la línea base (`VERSION_PUSH`), si esta corrida la rehízo y las zonas que todavía esperan para juzgarse |
+| `silenciados`, `silenciados_por_tipo` | lo que la línea base nueva anotó sin enviar (calma, baja, previsión) y cuántos de cada tipo |
 | `fallas` | `migracion` (falta `push_estado`), `credenciales` (ilegibles o FCM las rechazó: 401/403), `token` (no se obtuvo el token OAuth2), `envio` (FCM respondió error o no respondió) |
-| `avisos` | detalle de las fallas (nunca la clave ni el token) |
+| `avisos` | detalle de las fallas y notas de la corrida (nunca la clave ni el token) |
 
 **Verificado el 24-10-2026** (worker reconstruido con `google-auth`, secreto montado de 2367 bytes):
 beat registra 10 tareas y `push` corre al arrancar y cada 300 s. Primera corrida con credenciales
@@ -1696,9 +2089,10 @@ el 20-10, se había verificado la corrida sin credenciales (latido con el aviso,
 envíos, `push_estado` sin tocar) y la firma del JWT contra una clave RSA de prueba.
 
 **Costo y volumen:** FCM es gratis sin límite de mensajes (plan Spark, sin tarjeta). SIFEC manda
-como mucho un mensaje por cambio de nivel por departamento (25 zonas): decenas al día en temporada de
-lluvias. El push llega como mucho ~35 min después de que SENAMHI o ANA publiquen (`titular` cada 30
-min + `push` cada 5). La web no recibe push (no hay Web Push).
+como mucho un mensaje por cambio de nivel por departamento (25 zonas) y una previsión por aviso, día y
+nivel: decenas al día en temporada de lluvias. Una subida llega como mucho ~35 min después de que
+SENAMHI o ANA publiquen (`titular` cada 30 min + `push` cada 5); una bajada, al menos una revisión del
+titular después (~30 min más). La web no recibe push (no hay Web Push).
 
 **Activarlo en otro servidor:** 1) consola de Firebase > Configuración del proyecto > Cuentas de
 servicio > Generar nueva clave privada (JSON del Admin SDK); 2) guardarlo fuera del repo y poner la
@@ -1719,12 +2113,16 @@ En la consola de Firebase, Cloud Messaging > Informes muestra los envíos. Corri
 ### 5.6.13. SENAMHI — red hidrométrica, respaldo de los caudales de ANA (tarea `hidrometria`)
 
 `connectors/senamhi_hidrometria.py` + `ingesta/hidrometria.py`, tarea Celery `hidrometria` cada hora
-(`soft_time_limit` 360 s / `time_limit` 420 s; se encola al arrancar). 85 pruebas en
-`test_hidrometria.py`, con respuestas reales del 18-12-2026 en `tests/muestras/senamhi_api_hidrometria_*.json`.
+(`soft_time_limit` 360 s / `time_limit` 420 s; su primera corrida sale a los `SIMPAC_ARRANQUE_S` s de
+arrancar). 103 pruebas en `test_hidrometria.py`, con respuestas reales del 18-12-2026 en
+`tests/muestras/senamhi_api_hidrometria_*.json` y la capa del GeoServer del 21-12-2026
+(`senamhi_geoserver_estaciones_20261221.json`).
 Existe porque ANA no le responde al worker en Railway desde el 02-12-2026 (§5.2). Es la API que usa el
 Observatorio de SENAMHI ("Monitoreo hidrológico", observatorio.senamhi.gob.pe/investigadores/agua/monitoreo-hidrologico):
-JSON público, GET simple, responde desde cualquier lado. `robots.txt`: el de servicios.senamhi.gob.pe da
-404 (sin reglas) y el del observatorio dice `Allow: /`.
+JSON público, GET simple. Desde fuera del Perú no deja conectar (21-12-2026: desde Railway, en EE. UU.,
+y desde AWS São Paulo la conexión agota el plazo); ahí la tarea usa el respaldo de la capa de
+estaciones del GeoServer de SENAMHI, que sí responde (abajo). `robots.txt`: el de
+servicios.senamhi.gob.pe da 404 (sin reglas) y el del observatorio dice `Allow: /`.
 ```
 GET https://servicios.senamhi.gob.pe/api/hydrology/stations?product=MONITORING          lista (~41 KB)
 GET https://servicios.senamhi.gob.pe/api/hydrology/reports/daily?date=AAAA-MM-DD&time=HH:00   reporte (~24 KB)
@@ -1748,6 +2146,24 @@ false` con `validations`, y un código de estación que no existe, HTTP 404 con 
   HTTP (403, 408, 429, un 404 sin el JSON de la API, de un proxy) o con otra forma, en la próxima
   corrida. Un 403 o 429 además corta los detalles de esa corrida.
 - **Resumen:** total y estaciones por nivel; solo sirve para avisar si no cuadra con la lista.
+- **Respaldo (21-12-2026):** si la lista no responde (o viene con otra forma), la misma corrida lee la
+  capa `g_dbphisis:estaciones_monitoreo` del GeoServer de SENAMHI (idesep.senamhi.gob.pe; ~77 KB, 2
+  intentos): nivel de alerta y hora de la última lectura de sus 145 estaciones, sin el valor medido. El
+  código sale de la coordenada (4 decimales) contra `hidro_senamhi_estacion` y el id del punto
+  (`estaciones_monitoreo.105136`, no documentado) solo lo corrobora: calzan 144 de 144 y TAMSHIYACU
+  (240103, que no está en la lista de la API) va a `sueltas`. Un id que no está en el catálogo, en el
+  punto exacto de una estación que sí está, es un código nuevo: vale el punto, con una nota; uno de otra
+  estación del catálogo la descarta; sin la coordenada exacta, el id vale si es del catálogo y su punto
+  está a 1 km o menos. No se piden reportes, resumen ni detalles. Las lecturas van sin valor: no pisan
+  el valor guardado de la misma hora (la API lo completa cuando vuelve), pero el nivel de la capa sí
+  reemplaza al de esa hora (cuadró con los umbrales en 161 de 161 series; la API no, en HUALLAPE). Del
+  catálogo no se pierde nada: un departamento guardado no se toca (de la capa solo se toma si no hay) y
+  la cuenca es la de la capa. Hasta 6 h después de caer la API, la vista da el último valor de la API
+  con su hora y el nivel de la capa; como la web y `titular.py` miden la frescura con esa hora (3 h),
+  entre las 3 y las 6 h la estación queda fuera del semáforo (sin datos recientes, nunca calma). Si la
+  capa tampoco sirve (caída, con otra forma, recortada, con menos de 100 estaciones reconocidas o
+  vieja: menos de la cuarta parte con una lectura de 3 h o menos, o la mitad o menos con una de 14 h o
+  menos) es la falla `estaciones`.
 
 **Trampas verificadas (18-12-2026):**
 - El reporte de la hora H trae la **última lectura del día hasta H** de cada estación, no la de H, y
@@ -1800,7 +2216,8 @@ escritura solo del worker, como `lluvia_senamhi`):
   `actualizado_en`). Una corrida sin el dato no borra lo que ya se sabía.
 - `hidro_senamhi_lectura`: una fila por (`codigo`, `fecha_hora` = `lastDate`) con `valor`, `unidad`,
   `umbral_rojo`, `tendencia`, `anomalia_pct`, `nivel_alerta` y `ts_captura`. Un null nunca pisa un
-  valor guardado. Se purgan las de más de 30 días (solo en corridas en que la lista respondió).
+  valor guardado. Se purgan las de más de 30 días (solo en corridas que escriben: con la lista o con
+  el respaldo).
 - Vista **`hidro_senamhi_actual`** (`security_invoker`), la que deben leer la web y la app: una fila
   por estación con alguna lectura **de las últimas 48 h**, con su catálogo. Columnas: `codigo, estacion,
   rio, cuenca, departamento, lat, lon, fecha_hora, valor, unidad, umbral_rojo, tendencia, anomalia_pct,
@@ -1817,7 +2234,8 @@ Claves del latido `hidrometria`:
 
 | Clave | Qué es |
 |---|---|
-| `estaciones` | estaciones válidas de la lista (null: no se pudo leer) |
+| `via` | `api` (la lista de la API), `geoserver` (el respaldo: niveles y horas, sin valores) o null (no se pudo leer ninguna) |
+| `estaciones` | estaciones válidas de la lista o, con el respaldo, de la capa (null: no se pudo leer) |
 | `en_reporte`, `reporte` | filas y hora (`AAAA-MM-DD HH:00`) del reporte de la hora en curso (null: no respondió) |
 | `reporte_anterior` | el de las 23:00 de ayer, si se pidió (00:00 a 02:59) y respondió |
 | `con_valor`, `sin_hora` | lecturas con un valor fechado; lecturas de estaciones del reporte que quedaron sin valor (`lastDate` más nueva que el reporte de su día, o falló el de las 23:00 de ayer) |
@@ -1827,13 +2245,15 @@ Claves del latido `hidrometria`:
 | `solo_en_reporte` | códigos del reporte que no están en la lista (hoy TAMSHIYACU, sin aviso; uno nuevo sí avisa) |
 | `viejas` | estaciones cuya última lectura es de hace más de 30 días (no se guarda; sin aviso) |
 | `nivel_desconocido` | estaciones con un `alertLevel` desconocido (quedan sin nivel) |
+| `sueltas` | con el respaldo, estaciones de la capa que no calzan con el catálogo, con el motivo (hoy TAMSHIYACU, 240103); no se guardan |
 | `escritas`, `purgadas` | lecturas insertadas o cambiadas; borradas por antigüedad |
 | `atribucion`, `fallas`, `avisos` | leyenda de SENAMHI; `migracion`, `estaciones`, `reporte`, `nivel` o `detalle`; detalle |
 
-Con la falla `migracion` (faltan las tablas) no se consulta a SENAMHI; con `estaciones` no se escribe
-nada; con `reporte` (el de la hora en curso caído, o ningún reporte con valores) se guardan solo los
-niveles; con `nivel` se guarda todo y esa estación queda sin nivel. En esos cuatro casos la tarea
-termina con excepción después del latido; `detalle` solo avisa.
+Con la falla `migracion` (faltan las tablas) no se consulta a SENAMHI; con `estaciones` (la lista y el
+respaldo caídos, o la capa vieja) no se escribe nada; con `via` = `geoserver` no se piden reportes y no
+hay falla `reporte`; con `reporte` (el de la hora en curso caído, o ningún reporte con valores) se
+guardan solo los niveles; con `nivel` se guarda todo y esa estación queda sin nivel. En esos cuatro
+casos la tarea termina con excepción después del latido; `detalle` solo avisa.
 
 **Cobertura** (en vivo el 18-12-2026 a las 19:43 y a las 21:02, solo lectura): 144 estaciones, 74 con
 valor (61 en m3/s, 10 en m, 3 en m s. n. m.), 2 en amarillo (Puerto Inca, río Pachitea, y Requena, río
@@ -2002,23 +2422,30 @@ acumulación propia en la BD) se puede:
 ### 7.1. Producción (Supabase + worker)
 
 **Ingesta** (`backend/ingesta/`, la corre el worker cada hora):
-1. `recolectar()` baja, en paralelo, el inventario de los 24 departamentos de SENAMHI (982
-   estaciones; ojo, un slug mal escrito no da error: SENAMHI devuelve todo el país), la lluvia
+1. `recolectar()` baja, en paralelo, el inventario de SENAMHI de los departamentos de
+   `SIMPAC_LLUVIA_DEPTS`, de los que no tienen nada guardado y el del turno (uno por hora: los 24 en un
+   día; 991 estaciones el 21-12-2026; los demás siguen con lo guardado; ojo, un slug mal escrito no da
+   error: SENAMHI devuelve todo el país, y eso es falla), la lluvia
    horaria de las estaciones automáticas de `SIMPAC_LLUVIA_DEPTS`, el reporte de ANA de **ayer y
    hoy** (fechas de Perú; el de un día solo trae las estaciones que ya midieron, y de madrugada
    viene casi vacío) y los índices IGP/NOAA. Cada fuente va protegida por separado: si una
-   falla, queda anotada en `Pasada.fallas` y la corrida sigue.
+   falla, queda anotada en `Pasada.fallas` y la corrida sigue. Una página del inventario que no
+   responde no es falla si su departamento tiene estaciones guardadas: se sigue con ellas y queda una
+   sola nota en `avisos`; si no responde ninguna, además no se piden las series (falla
+   `senamhi:series:N/N`).
 2. `guardar()` escribe todo en una transacción. Las horas de SENAMHI se guardan con zona horaria
    (`medido_en`, UTC-5). **Regla de alertas de ríos** (`caudal`, `nivel_bajo`): solo se
    reemplazan las de las estaciones que se volvieron a evaluar con dato (si ANA o una estación no
    respondió, su alerta se queda) y las que nadie refresca caducan a las 6 h. La ingesta ya no
    evalúa ni borra las de lluvia: las escribe la tarea `lluvia_nacional` (§5.6.2).
-3. El resultado de la tarea Celery es el resumen: `estaciones`, `lluvia`, `caudal`, `alertas` (de
-   ríos), `icen_serie`, `fallas`, `avisos`. Corrida suelta: `docker compose run --rm worker python -m backend.ingesta`.
+3. El resultado de la tarea Celery es el resumen: `estaciones` (las del inventario renovadas en la
+   corrida), `lluvia`, `caudal`, `alertas` (de ríos), `icen_serie`, `fallas`, `avisos`. Corrida
+   suelta: `docker compose run --rm worker python -m backend.ingesta`.
 
-**Tareas del worker** (`backend/celery_app.py`; todas menos `refresh_cache` también corren al
-arrancar, porque el beat pierde su programación al recrear el contenedor; `titular` arranca con 300 s
-de espera). Cada una deja su latido en la tabla `latido` (servicio = nombre de la tarea) con lo que
+**Tareas del worker** (`backend/celery_app.py` y `backend/tareas.py`; todas corren una vez a los
+`SIMPAC_ARRANQUE_S` segundos de arrancar, porque el beat pierde su programación al recrear el
+contenedor; `titular` y `push`, 300 y 420 s después). Cada una deja su latido en la tabla `latido`
+(servicio = nombre de la tarea) con lo que
 escribió, `fallas` y `avisos`. Corrida del 20-10-2026 al reconstruir (celery 5.6.3, 9 tareas
 registradas, sin ningún Traceback): nowcast 2,7 s, pronostico 2,9 s (277 localidades, 831 filas), rios
 4,3 s (1695 filas, 9 vigentes, 0 indeterminados), lluvia_nacional 4,9 s (154 estaciones, 6 lloviendo),
@@ -2032,10 +2459,12 @@ de lluvia, 127 caudales, 5 alertas), refresh_cache 1,2 s, titular a los 5 min (2
 | `avisos` | 1 h | avisos oficiales de SENAMHI como áreas, con ícono y lectura del texto + alertas tipo `aviso` (§5.6.1) |
 | `lluvia_nacional` | 30 min | lluvia de la última hora en ~216 estaciones del país + alertas de lluvia con la referencia de SENAMHI (§5.6.2) |
 | `pronostico` | 1 h | pronóstico oficial de SENAMHI en ~277 localidades, 3 a 5 días (§5.6.4); límite de 300 s |
-| `nowcast` | 10 min | nowcasting de SENAMHI para ahora, +1 h y +2 h (§5.6.5); límite de 240 s y `expires` de 540 s |
+| `nowcast` | 5 min | nowcasting de SENAMHI para ahora, +1 h y +2 h (§5.6.5); límite de 240 s y `expires` de 270 s |
 | `rios` | 1 h | avisos hidrológicos de SENAMHI: la lista del país y el detalle de todos los avisos vigentes (los de los ríos vigilados primero, 10 por corrida), con su sentido crecida/descenso, para las señales del Mashcón (`rio_senal`) y de los ríos del país (`rio_cauce_senal`) (§5.6.7); límite de 240 s. No crea alertas |
 | `titular` | 30 min | titular en lenguaje claro por departamento (tabla `titular_zona`, 24 + Callao) a partir de `alerta_actual`, `caudal_actual`, `lluvia_senamhi_actual`, `aviso_vigente`, `rio_senal` y `comunicado_enfen`; con `SIMPAC_LLM_KEY` lo redacta un modelo de lenguaje a partir de cifras ya calculadas y se valida, si no, reglas fijas (origen `reglas`); `titular_corto` siempre por reglas (§5.6.10); límite de 120 s (deja de pedir al modelo a los 90 s). No crea alertas |
-| `push` | 5 min | avisos por Firebase Cloud Messaging a la app Android (temas `pais` y `zona_<slug>`) cuando el nivel de `titular_zona` de un departamento sube a alerta o emergencia o vuelve la calma; memoria en `push_estado`; nunca por aviso amarillo ni lluvia medida; sin credenciales solo deja su latido (§5.6.12); límite de 60 s (deja de enviar a los 40 s); al arrancar se encola 7 min después (420 s), tras `titular`. Desde el 24-10-2026: 10 tareas registradas |
+| `push` | 5 min | avisos por Firebase Cloud Messaging a la app Android (temas `pais` y `zona_<slug>`) cuando el nivel de `titular_zona` de un departamento sube a alerta o emergencia, baja (confirmado: vuelve la calma o baja a aviso) o SENAMHI prevé un día que lo subiría; memoria en `push_estado`; nunca por aviso amarillo ni lluvia medida; sin credenciales solo deja su latido (§5.6.12); límite de 60 s (deja de enviar a los 30 s); su primera corrida sale 420 s después de las demás, tras `titular`. Desde el 24-10-2026: 10 tareas registradas |
+| `hidrometria` | 1 h | red hidrométrica de SENAMHI (~144 estaciones con su nivel de alerta), respaldo de los caudales de ANA (§5.6.13); límite de 360 s |
+| `quebradas` | 30 min | aviso de SENAMHI de corto plazo ante posible activación de quebradas (huaicos), de la GeoServer de IDESEP: tablas `aviso_quebrada_dia`, `aviso_quebrada` (por distrito) y `aviso_quebrada_nivel` (por nivel), vista `aviso_quebrada_mapa` y función `quebrada_en(lon, lat)`, que leen la web y la app (migración `20261222000000_aviso_quebrada`, aplicada el 22-12-2026); límite de 420 s. No crea alertas ni sube el semáforo: `titular` y `push` no lo leen. Al 22-12-2026: 12 tareas |
 | `refresh_cache` | 5 min | snapshot en Redis para la API |
 
 **Despliegue de avisos con ícono, pronóstico y nowcasting**, en este orden (todo es aditivo: si
@@ -2052,7 +2481,7 @@ algo sale mal, el worker y el frontend anteriores siguen funcionando):
 4. El frontend, **solo después** del paso 1: pide las columnas nuevas de `aviso_vigente` (si no
    existen, vuelve a las de antes una vez por sesión y el mapa va sin insignias) y las vistas nuevas.
 
-**BD:** la estructura está en `supabase/migrations/` (historia, 35 archivos al 24-10-2026) y
+**BD:** la estructura está en `supabase/migrations/` (historia, 44 archivos al 22-12-2026) y
 `supabase/schema.sql` (foto). `lectura_caudal` es el historial; la vista **`caudal_actual`** da la última lectura de ayer u
 hoy de cada estación (es la que usan el mapa y el snapshot). La vista **`alerta_actual`** da las
 alertas que se muestran: las vigentes, y la lluvia medida solo con 3 h o menos (§5.6.2); la leen el
@@ -2152,7 +2581,7 @@ Stack completo en `docker-compose.yml` (4 servicios):
 
 ### ¿Por qué esta arquitectura? (van a entrar varias personas a la vez)
 - **Nadie consulta las fuentes por visita:** SENAMHI/ANA solo los consulta el worker (de cada
-  10 min en el nowcasting a cada 6 h en el ENFEN), así no nos rate-limitean en picos de tráfico.
+  5 min en el nowcasting a cada 6 h en el ENFEN), así no nos rate-limitean en picos de tráfico.
   La **web lee Supabase directo** (RLS, con la llave pública, y un caché en memoria por pestaña: 60 s,
   10 min el pronóstico): cada visita hace unas pocas consultas a Supabase, más una por capa que se
   enciende, y ahí está el límite a vigilar si el tráfico crece.
@@ -2163,8 +2592,10 @@ Stack completo en `docker-compose.yml` (4 servicios):
 - **Worker (Celery + beat):** bajar datos de las fuentes es lento y a veces falla (ANA es
   intermitente). Eso corre **en segundo plano**, aparte de la web: la ingesta cada hora, la tarea
   `enfen` cada 6 h y las demás según §7.1. `beat` es el "reloj" que dispara las tareas; como su
-  programación se pierde al recrear el contenedor, al arrancar encola una vez todas menos
-  `refresh_cache` (señal `beat_init`). Cada corrida deja su **latido** (tabla `latido`) con lo que
+  programación se pierde al recrear el contenedor, corre una vez cada tarea a los
+  `SIMPAC_ARRANQUE_S` segundos de arrancar (120 s si no se pone; 0 en docker compose; `titular` y
+  `push`, 300 y 420 s después) y después una por intervalo (`Programador`, en `backend/celery_app.py`).
+  Cada corrida deja su **latido** (tabla `latido`) con lo que
   falló, y el frontend lo muestra.
 - **Backend async (FastAPI):** atiende muchas peticiones a la vez sin bloquearse esperando I/O
   (`async`/`await` + consultas en paralelo). Un backend síncrono se traba bajo concurrencia.
@@ -2324,9 +2755,9 @@ propio venv (`requirements-relieve.txt`, §5.6.11).
   (no se guardan direcciones IP). Si se suma un dominio externo nuevo hay que agregarlo a la CSP en
   los tres bloques del `nginx.conf`.
 - **Service worker** (`public/sw.js`, registrado por `src/pwa.js` solo en producción): guarda la cáscara de la app (`/assets/`, `index.html`, manifest), nunca datos de Supabase
-  ni tiles; sin red la app lo dice. Nota: en el navegador de pruebas el registro falló
-  ("An unknown error occurred when fetching the script") aunque nginx sirve `/sw.js` con 200; no se
-  pudo confirmar en Chrome (pendiente).
+  ni tiles; sin red la app lo dice. Nota: en el navegador embebido de las pruebas no se registra
+  ("An unknown error occurred when fetching the script") aunque nginx sirve `/sw.js` con 200; falta
+  confirmarlo en Chrome (§10).
 
 ### 8.2. Entrega del frontend: nginx, PWA y mapa base
 
@@ -2567,7 +2998,8 @@ filas (ya las tiene, es la BD compartida).
 7. Settings > *Deploy* > *Serverless*: apagado en los dos (abajo). Región (Settings > *Deploy* > *Regions*,
    si el plan deja elegir): la más cercana a São Paulo, donde está el pooler de Supabase.
 8. Desde ahí, cada push a `main` que toque `backend/**` redespliega `api` y `worker` (build de 2 a 4 min;
-   el worker, al arrancar, encola todas sus tareas como en local).
+   el worker corre todas sus tareas a los 120 s de arrancar, `SIMPAC_ARRANQUE_S`, para que no las tome
+   el contenedor viejo, que sigue unos segundos conectado al mismo Redis).
 
 **Comprobación** (PowerShell usa `curl.exe`; en `cmd` y Git Bash, `curl`):
 ```bash
@@ -2578,9 +3010,10 @@ curl -sI -H "Origin: https://<proyecto>.vercel.app" https://<api>.up.railway.app
 `/api/snapshot` responde `503` solo si Redis está vacío y Supabase no responde (p. ej. proyecto pausado).
 Logs del worker (*Deployments* > *View Logs*): al arrancar, la lista `[tasks]` con las 10 tareas
 (`ingesta`, `refresh_cache`, `enfen`, `avisos`, `lluvia_nacional`, `pronostico`, `nowcast`, `rios`,
-`titular`, `push`), `beat: Starting...`, `Connected to redis://...railway.internal:6379/0` y en el primer
-minuto una línea `Task backend.celery_app.<nombre>[...] succeeded` por tarea (`titular` a los 5 min,
-`push` a los 7); después, `refresh_cache` cada 5 min, `nowcast` cada 10, `lluvia_nacional` y `titular`
+`titular`, `push`), `beat: Starting...`, `Connected to redis://...railway.internal:6379/0` y a los 2 min
+(`SIMPAC_ARRANQUE_S`) una línea `Task backend.celery_app.<nombre>[...] succeeded` por tarea
+(`titular` a los 7 min,
+`push` a los 9); después, `refresh_cache` y `nowcast` cada 5 min, `lluvia_nacional` y `titular`
 cada 30, `ingesta`, `avisos`, `pronostico` y `rios` cada hora, `enfen` cada 6 h. En Supabase (SQL
 Editor): `select servicio, max(ts) from latido group by servicio order by 2 desc` tiene que mostrar
 los 9 servicios que dejan latido (`refresh_cache` no escribe en la BD: se ve en `/api/snapshot`) con
@@ -2603,9 +3036,10 @@ van en la suscripción. Antes de desplegar, poner un límite de gasto (Workspace
 Limits*: alerta por correo a un monto, y *hard limit* desde USD 10 que apaga los servicios). Railway
 **no duerme** los servicios por defecto: el modo *Serverless* (antes *App Sleeping*, Settings > Deploy)
 es opcional y apaga el contenedor a los 5 a 10 min sin tráfico de salida; dejarlo apagado en el worker
-(debe correr siempre: ingesta horaria, `nowcast` cada 10 min, `push` cada 5; además sus pedidos a
+(debe correr siempre: ingesta horaria, `nowcast` y `push` cada 5 min; además sus pedidos a
 SENAMHI lo mantendrían despierto) y también en la API (la app esperaría el arranque en frío en cada
-consulta). Un redespliegue reinicia el beat y encola todas las tareas al arrancar (igual que en local):
+consulta). Un redespliegue reinicia el beat y corre todas las tareas a los `SIMPAC_ARRANQUE_S`
+segundos de arrancar (120 s; en local, 0):
 con pushes muy seguidos a `main`, SENAMHI recibe esa ráfaga cada vez; `watchPatterns` lo limita a
 cambios de `backend/`.
 
@@ -2712,7 +3146,7 @@ Reglas:
   - ODbL: el trazo de OSM y lo derivado de él se leen por la API pública, así que hay que ofrecerlos
     bajo ODbL con atribución, o pasar a un cauce derivado de Copernicus (mediana de 17 m de OSM).
   - Si el aviso hidrológico de SENAMHI debe sumar al contador y al badge (hoy no crea filas en `alerta`).
-  - Validar con usuarios si el rayado ámbar sobre un aviso naranja se lee bien y si la zona azul (sin
+  - Validar con usuarios si la zona ámbar sobre un aviso naranja se lee bien y si la zona azul (sin
     señales) debe verse siempre desde zoom 13.
 - [ ] **Tramos críticos de ANA** junto a los ríos vigilados: hoy fuera (están en los afluentes y los
       conjuntos de datos no coinciden, §5.2).
@@ -2734,11 +3168,21 @@ Reglas:
       20-10-2026. **Reemplazada el 20-10 por la app nativa en Kotlin + Compose** (§8.4, integrada el
       24-10: 22 pruebas JVM, APK de 15,1 MiB, push recibido en el emulador); Capacitor retirado del
       repo el 24-10; falta firmar y publicar.
-- [ ] **Cargar los 4 ríos nuevos de ANA** (Quiroz, Sisa, Yauca, Acarí; copias ya en
-      `backend/data/cauces/`): `cargar_cauces --desde-copia --aplicar` (§5.6.8). Y el **alias del río
-      Piura** en `cauces_alias.json` (su estación "Puente Sanchez Cerro" no quedó emparejada:
-      `estaciones = []`, el mapa no lo resalta y la tarjeta desde Piura dice "El río con trazo más
-      cercano está a 34 km (Chira)"); Moche y Reque no tienen fila en `rio_cauce`.
+- [x] **Recargar `rio_cauce` con las copias del 22-12-2026** (§5.6.8, "Revisión del 22-12-2026"): hecho
+      el 22-12-2026 a las 06:55 de Lima: 124 filas (11 nuevas: Sisa, Colca, Limbani, Maygasbamba,
+      Pallanga, Rumichaca, Sumbay, Chunchuca, Yauli, Chonta e Ichu), el `km` de 10 filas de IGN con una
+      orilla (el San Juan llega al mar y se muestra "Río San Juan (Chico y Matagente)") y 42 filas con
+      más estaciones; después `cargar_cauces_zonas --aplicar` (§5.6.11: 72 filas de 36 ríos). Del
+      pendiente del 20-10 ya estaban Quiroz, Yauca y Acarí (19-12), la estación del Piura emparejada y
+      Moche y Reque con fila (21-12).
+- [ ] **Ancho mínimo de la franja de San Alejandro y Tulumayo** (§5.6.8, "Ancho mínimo de la franja"):
+      aplicar `20261222130000_rio_cauce_ancho_min` con `psql -1 -v ON_ERROR_STOP=1 -f ...` y cargar los dos
+      ríos con `cargar_cauces --desde-copia --sin-copia --rio <r> --aplicar`; hasta entonces su franja es
+      la de su largo (120 y 60 m) y deja fuera a poblados junto al río.
+- [ ] **Caudales de ANA en producción** (§5.2): desde diciembre de 2026 ANA solo atiende conexiones desde
+      el Perú y el worker de Railway no la alcanza (última lectura en la BD: 19-12-2026). Las opciones
+      para volver a leerla están en estudio; mientras tanto el respaldo es la hidrometría de SENAMHI
+      (§5.6.13).
 - [x] **`titular_corto` en la tarjeta** (20/24-10-2026): `getTitular` pide `titular_corto` y la tarjeta
       lo usa con la misma regla de frescura y nivel (§5.6.10).
 - [ ] **Activar el modelo del titular** (`SIMPAC_LLM_KEY`) si el equipo lo decide; costo estimado en
@@ -2759,22 +3203,28 @@ Reglas:
       calculados y cargados (`rio_cauce_zona`, 40 filas), franja de atención referencial en
       `rio_cauce_mapa`, capa y tarjeta de la web las usan.
 - [ ] **Más ríos con zonas de relieve:** el tramo alto del Marañón (Balsas, Corral Quemado) con
-      `--centro`, y revisar en el navegador los 17 ríos que no tuvieron captura (§5.6.11). Los 6 de
-      selva baja no se calculan.
+      `--centro`, y revisar en el navegador los ríos que solo se miraron en imágenes sin conexión
+      (§5.6.11). Los 7 de selva baja (con Madre de Dios) no se calculan. El San Juan (delta) y el
+      Zarumilla (techos del modelo de superficie) quedaron descartados el 22-12-2026: piden otro método
+      o un modelo sin techos ni árboles; si el Zarumilla vuelve, decidir si su zona se recorta en la
+      frontera con Ecuador.
 - [ ] **Mover el JSON de la cuenta de servicio de Firebase fuera del repo** (hoy en la raíz de la PC de
       desarrollo, ignorado por git) y apuntar `FIREBASE_CREDENCIALES_ARCHIVO` ahí (§5.6.12).
 - [ ] **A dónde acudir:** albergues y zonas seguras oficiales (mesa de partes de la municipalidad), número
       del COER Cajamarca, servidores de INDECI caídos; refrescar RENIPRESS cada mes (`--descargar`).
-- [ ] Confirmar en Chrome el registro del service worker (en el navegador de pruebas falló).
+- [ ] Confirmar en Chrome el registro del service worker (en el navegador embebido de las pruebas no se registra).
 - [ ] **Recargar cauces y acudir en la imagen del worker** cada vez que cambien los datos de `backend/data/`.
 
 ---
 
 *Endpoints capturados por inspección de red de sitios públicos el 2026-09-06; GeoSNIRH, RENIPRESS,
 CENEPRED, CGBVP y gob.pe verificados el 2026-10-14; Copernicus DEM (AWS) y FCM v1 el 2026-10-20.
-Documento actualizado el 2026-10-14 con la verificación y los arreglos del 19 y 20-10-2026, y el
+Documento actualizado el 2026-10-14 con la verificación y los arreglos del 19 y 20-10-2026, el
 2026-10-24 con la integración de la app Kotlin, el push y las zonas de relieve (§5.6.11, §5.6.12,
-§8.4). Sujetos a cambios del lado de cada organismo; por eso cada fuente vive en su propio conector con
+§8.4), y el 2026-12-22 con ANA solo desde el Perú (§5.2), los ríos y las zonas recargados, el gris de
+las zonas sin medición y el ancho mínimo de la franja (§5.6.8, §5.6.11), el titular con la fecha de
+cada departamento (§5.6.10), el push de diciembre (§5.6.12) y las tareas `hidrometria` y `quebradas`
+(§7.1). Sujetos a cambios del lado de cada organismo; por eso cada fuente vive en su propio conector con
 tests.*
 
 ## 11. Integración del 24-10-2026: push, zonas de relieve y app Kotlin

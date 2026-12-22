@@ -636,15 +636,26 @@ zonas (`riosParaZonas`, `ZONAS_DESDE = 12`), el ancho de la franja (`anchoFranja
    20 % de margen) desde zoom 12 (`getCaucesZonas(rioAnas)`, `rio_ana=in.(...)`, una consulta por río,
    caché 60 min, nunca el país entero; `null` si la vista no existe) y las dibuja desde zoom 13 con los
    mismos estilos del Mashcón: relleno suave con línea punteada de 1 px (`bajo_2m` más intensa,
-   `bajo_3m` más tenue), color por `estadoRio` (azul sin señales). Popup en lenguaje claro con el
-   método, la fuente, la licencia y "Estimación de SIFEC con el relieve; no es un mapa oficial."
-   (`FRASES_RIO_PAIS.metodo`); nunca metros. Hoy 20 ríos tienen zonas
-   (`backend/mapas/zonas_relieve.py`, `README-tecnico.md` §5.6.11); un río sin filas no dibuja nada y
-   la nota de la capa (`notaZonasPais`, actualizada en vivo con `avisar`) dice cuántos ríos a la
-   vista tienen zonas y cuántos franja.
+   `bajo_3m` más tenue), color por `estadoRio` y `tonoZona` de `lib/cauces.js`: con señales, el de su
+   nivel; azul sin señales solo si una medición de ANA que vale dice que el río está tranquilo (de las
+   últimas 30 h, o de 3 h con ANA atrasada: la ventana de la tarjeta) o, sin ella, la hidrometría de
+   SENAMHI en nivel normal (`senamhiDeZona` de `lib/zonaAhora.js`, la regla de la calma de la tarjeta y
+   del titular) con una estación del río a 40 km o menos de cada pedazo de la zona (`senamhiCerca` y
+   `partirPorSenamhi` de la capa, `SENAMHI_CERCA_KM`: los 50 km de la tarjeta menos los 10 km a que queda
+   una zona junto a su ciudad); si no, gris ("no sabemos si está crecido"). Una zona puede quedar en
+   pedazos de dos tonos (el Vilcanota en Pisac en gris y junto a Chilca en azul), cada uno con su popup
+   y su área ("menos de 0,1 km²" si es chico). Popup en lenguaje claro con el método, la fuente, la licencia y "Estimación de SIFEC con
+   el relieve; no es un mapa oficial." (`FRASES_RIO_PAIS.metodo`); nunca metros. Hoy 36 ríos tienen
+   zonas (72 filas; `backend/mapas/zonas_relieve.py`, `README-tecnico.md` §5.6.11); un río sin filas
+   no dibuja nada y la nota de la capa (`notaZonasPais`, actualizada en vivo con `avisar`, que sigue
+   llegando mientras el dibujo esté a la vista: `map/cargaCapa.js`) dice qué ríos a la vista tienen
+   zonas y por qué van en gris o en azul por SENAMHI; la franja la nombra la oración del aura
+   (`notaAuras`). Las zonas de los ríos cuyo trazo queda fuera de la vista ampliada 3 veces, o con el
+   mapa en zoom 11 o menos, se quitan del mapa (vuelven de la caché).
 9. **Franja de atención** (24-10-2026): solo con el río en **alerta o emergencia**, `getFranjaRio(rioAna)`
    pide `rio_cauce_mapa` (`select=rio_ana,ancho_m,franja&rio_ana=eq.X`, caché 60 min) y la capa dibuja la
-   banda de `ancho_m` a cada lado del trazo (60 / 120 / 250 m según el largo del río) con contorno
+   banda de `ancho_m` a cada lado del trazo (60 / 120 / 250 m según el largo del río, o `ancho_min_m` si es
+   mayor: `anchoFranja` de `lib/cauces.js`) con contorno
    punteado y relleno al 10 % del color del nivel, desde zoom 13 (`.zona-franja` se oculta en z10/z12; en
    z13 el aura del río lleva `.con-franja` y se oculta; con el mapa más lejos sigue el aura). Popup propio
    (`FRASES_RIO_PAIS.franjaPopup`) y leyenda "Franja de atención junto al río (referencial, no es un mapa
