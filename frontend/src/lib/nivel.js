@@ -146,15 +146,15 @@ const contar = (lista) =>
 
 // --- Avisos hidrológicos (tipo 'aviso_hidro', backend/ingesta/rios.py) ---------------------------
 // Su color oficial es el de su detalle ("SENAMHI emitió un aviso hidrológico rojo ..."): rios.py escribe
-// con nivel "aviso" los naranja y rojo que no dicen si el río crece o baja, así que su nivel no es su
-// color. Sin color en el detalle, el del nivel (titular.py _color_hidro).
+// con nivel "aviso" los que no dicen si el río crece o baja, de cualquier color (el amarillo desde el
+// 22-12-2026), así que su nivel no es su color. Sin color en el detalle, el del nivel (titular.py _color_hidro).
 const COLOR_DETALLE = /aviso hidrol[oó]gico (amarillo|naranja|rojo)\b/i;
 export const SIN_SENTIDO = "no indica si es crecida o descenso";
 export function colorHidro(a) {
   const m = COLOR_DETALLE.exec(a?.detalle ?? "");
   return m ? m[1].toLowerCase() : COLOR_AVISO[a?.nivel] ?? a?.nivel ?? null;
 }
-// el aviso no dice si el río crece o baja (rios.py lo deja en "aviso" aunque sea naranja o rojo)
+// el aviso no dice si el río crece o baja (rios.py lo deja en "aviso", sea del color que sea)
 export const sinSentido = (a) => String(a?.detalle ?? "").toLowerCase().includes(SIN_SENTIDO);
 
 // El río que nombra un aviso hidrológico, de su detalle o su referencia, como nombre propio
