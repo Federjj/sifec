@@ -1017,17 +1017,17 @@ class TestFuentes(unittest.TestCase):
         self.assertEqual(i["rios"]["con_nivel_de_alerta"], 0)       # la lectura de las 03:00 ya no vale
         titular, _ = tarea.titular_reglas(i)
         self.assertTrue(titular.startswith("Piura: sin avisos de SENAMHI; su estación de lluvia con dato reciente no pasa la "
-                                           "referencia de SENAMHI. No sabemos cómo están los ríos: ANA no responde desde las "
-                                           "03:40."), titular)
+                                           "referencia de SENAMHI. No sabemos cómo están los ríos: ANA no envía mediciones de "
+                                           "sus ríos desde las 03:00."), titular)
         corto = tarea.titular_corto(i)
-        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:40; sin avisos de SENAMHI vigentes.")
+        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:00; sin avisos de SENAMHI vigentes.")
         for texto in (titular, corto):
             self.assertEqual(tarea.validar(texto, i), texto)
             self.assertNotIn("normal", texto.lower())
 
     def test_sin_falla_en_el_latido_dice_que_no_llegan_datos(self):
         i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA)
-        self.assertIn("No sabemos cómo están los ríos: no llegan datos nuevos de ANA desde las 03:40.", tarea.titular_reglas(i)[0])
+        self.assertIn("No sabemos cómo están los ríos: no llegan mediciones de ANA de sus ríos desde las 03:00.", tarea.titular_reglas(i)[0])
 
     def test_con_alertas_el_nivel_se_queda_y_se_agrega_la_nota(self):
         i = _insumos(caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=_latidos(ingesta=LATIDO_ANA_CAIDA))
@@ -1035,8 +1035,8 @@ class TestFuentes(unittest.TestCase):
         titular, _ = tarea.titular_reglas(i)
         self.assertTrue(titular.startswith("Cajamarca: aviso naranja de SENAMHI por lluvias, 1 río en alerta según ANA y lluvia "
                                            "por encima de la referencia de SENAMHI en 1 estación. No sabemos cómo están los "
-                                           "ríos: ANA no responde desde las 03:40."), titular)
-        self.assertIn("ríos sin datos de ANA desde las 03:40", tarea.titular_corto(i))
+                                           "ríos: ANA no envía mediciones de sus ríos desde las 03:00."), titular)
+        self.assertIn("ríos sin datos de ANA desde las 03:00", tarea.titular_corto(i))
         # con una fuente caída el modelo tampoco puede decir que algo está normal
         with self.assertRaises(tarea.RespuestaInvalida):
             tarea.validar("Cajamarca: aviso naranja de SENAMHI; los ríos están normales según ANA.", i)
@@ -1110,13 +1110,13 @@ class TestFuentes(unittest.TestCase):
         self.assertEqual(i["nivel"], "sin_dato")
         [falta] = i["faltan"]
         self.assertEqual((falta["fuente"], falta["afecta_nivel"]), ("ana", True))
-        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: ANA no responde desde las 03:40. SENAMHI marca en "
-                                         "rojo su estación Pte. Sanchez Cerro, del río Piura.")
+        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: ANA no envía mediciones de sus ríos desde las 03:00. "
+                                         "SENAMHI marca en rojo su estación Pte. Sanchez Cerro, del río Piura.")
         self.assertEqual(falta["senamhi"], [{"estacion": "PTE. SANCHEZ CERRO", "rio": "Piura", "nivel": "rojo"}])
         titular, _ = tarea.titular_reglas(i)
         self.assertIn("SENAMHI marca en rojo su estación Pte. Sanchez Cerro, del río Piura.", titular)
         corto = tarea.titular_corto(i)
-        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:40; SENAMHI marca en rojo el río Piura.")
+        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:00; SENAMHI marca en rojo el río Piura.")
         for texto in (titular, corto):
             self.assertEqual(tarea.validar(texto, i), texto)
             self.assertNotIn("normal", texto.lower())
@@ -1247,13 +1247,16 @@ class TestFuentes(unittest.TestCase):
 
 class TestAnaRespondio(unittest.TestCase):
     """
-    Por qué faltan los ríos de ANA (Piura sin lecturas nuevas desde las 03:40): ANA respondió si el latido
+    Por qué faltan los ríos de ANA (Piura sin lecturas nuevas desde las 03:00; lo último de ANA llegó a las 03:40):
+    ANA respondió si el latido
     'ingesta' de las últimas LATIDO_VIEJO_H horas trae caudal o el relevo de ANA (latido 'ana') está fresco con
     esa misma ventana. Si no, se dice que no pudimos leer los datos de ANA (el relevo dejó de escribir: la falla es
     nuestra) o que ANA no responde.
     """
-    NO_LLEGAN = "No sabemos cómo están los ríos: no llegan datos nuevos de ANA desde las 03:40."
-    NO_RESPONDE = "No sabemos cómo están los ríos: ANA no responde desde las 03:40."
+    # con la hora de la lectura de Piura y las palabras de la web (lib/zonaAhora.js titularCorto), aunque sea la más
+    # nueva del país: la tarjeta dice la misma hora
+    NO_LLEGAN = "No sabemos cómo están los ríos: no llegan mediciones de ANA de sus ríos desde las 03:00."
+    NO_RESPONDE = "No sabemos cómo están los ríos: ANA no envía mediciones de sus ríos desde las 03:00."
     # el relevo se detuvo: el texto no dice "relevo" ni culpa a ANA, y la hora es la de lo último que llegó de ANA
     RELEVO_PARADO = "No sabemos cómo están los ríos: no pudimos leer los datos de ANA desde las 03:40."
 
@@ -1420,12 +1423,13 @@ class TestCorteLargoDeAna(unittest.TestCase):
     def test_largo_pasadas_las_30_horas(self):
         # el mismo límite con el que deja de valer una lectura diaria (DIARIA_H; VENTANA_CON_DATO_H de lib/salud.js)
         self.assertEqual(tarea.DIARIA_H, 30)
-        # la lectura más nueva del país tiene justo 30 h (01:00 del 13 oct en Lima): corte corto, el texto de siempre
+        # la lectura más nueva del país tiene justo 30 h (01:00 del 13 oct en Lima): corte corto, con la hora de esa
+        # lectura y las palabras de la web
         justo = [{**f, "ultima": "2026-10-13 01:00", "captura": datetime(2026, 10, 13, 6, 30, tzinfo=timezone.utc)}
                  for f in ANA_LARGA]
         [falta] = self.larga(ana=justo)["faltan"]
-        self.assertEqual((falta["texto"], falta["corto"]), ("No sabemos cómo están los ríos: ANA no responde desde las "
-                                                            "01:30 del 13 oct.", "ríos sin datos de ANA desde las 01:30 del 13 oct"))
+        self.assertEqual((falta["texto"], falta["corto"]), ("No sabemos cómo están los ríos: ANA no envía mediciones de sus "
+                                                            "ríos desde ayer a la 01:00.", "ríos sin datos de ANA desde ayer a la 01:00"))
         # un minuto más: corte largo
         pasado = [{**f, "ultima": "2026-10-13 00:59"} for f in justo]
         i = self.larga(ana=pasado)
@@ -1508,8 +1512,8 @@ class TestCorteLargoDeAna(unittest.TestCase):
         # con otra nota primero que no nombra el departamento, como antes (corte corto)
         i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, lluvia=[],
                      latidos=_latidos(ingesta=LATIDO_ANA_CAIDA, avisos=viejo))
-        self.assertTrue(tarea.titular_reglas(i)[0].startswith("Piura: no sabemos cómo están los ríos: ANA no responde desde "
-                                                              "las 03:40. No pudimos leer los avisos de SENAMHI"))
+        self.assertTrue(tarea.titular_reglas(i)[0].startswith("Piura: no sabemos cómo están los ríos: ANA no envía mediciones "
+                                                              "de sus ríos desde las 03:00. No pudimos leer los avisos de SENAMHI"))
 
     def test_con_el_anio_si_la_lectura_es_de_otro_anio(self):
         # como las fechas de la web (lib/tiempo.js): visto desde enero, '19 dic 2026'; el año es el de Perú
@@ -1526,6 +1530,171 @@ class TestCorteLargoDeAna(unittest.TestCase):
                          [(_nota_larga("Piura", "19 dic 2026"), "ríos sin datos de ANA desde el 19 dic 2026")])
         titular = tarea.titular_reglas(i)[0]
         self.assertEqual(tarea.validar(titular, i), titular)
+
+
+# ANA atrasada en el país (lo último llegó a las 03:40, con la lectura de Piura de las 03:00) y Cajamarca sin
+# lecturas desde antes: la suya más nueva es del 12 oct a las 07:00, más de DIARIA_H horas antes de AHORA.
+ANA_DEPTO_VIEJO = [{"departamento": "CAJAMARCA", "ultima": "2026-10-12 07:00", "captura": CAPTURA_VIEJA},
+                   {"departamento": "PIURA", "ultima": "2026-10-14 03:00", "captura": CAPTURA_VIEJA}]
+SIN_LECTOR = "no llegan mediciones de ANA de sus ríos"      # lib/zonaAhora.js SIN_LECTOR.depto
+ANA_NO_ENVIA = "ANA no envía mediciones de sus ríos"
+
+
+def _ana_cajamarca(ultima):
+    """ANA_DEPTO_VIEJO con otra lectura más nueva de Cajamarca ('AAAA-MM-DD HH:MM', hora de Perú)."""
+    return [{**ANA_DEPTO_VIEJO[0], "ultima": ultima}, ANA_DEPTO_VIEJO[1]]
+
+
+class TestDepartamentoAtrasado(unittest.TestCase):
+    """
+    Con ANA atrasada en el país (más de FRESCO_H horas; en un corte largo, solo con el relevo detenido), cada
+    departamento dice la fecha de su lectura más nueva, con las palabras y la forma de fecha de la web
+    (lib/zonaAhora.js: 'En Cajamarca: no llegan mediciones de ANA de sus ríos desde el 12 oct.'; lib/tiempo.js
+    desdeCuando), también el que tiene la lectura más nueva del país. Antes decía la hora de lo último que llegó al
+    país ('desde las 03:40'), que no es la suya ni la de la tarjeta. Ningún nivel cambia.
+    """
+
+    def insumos(self, ana=ANA_DEPTO_VIEJO, depto="Cajamarca", **kw):
+        kw = {"alertas": [], "caudales": CAUDALES_VIEJOS, "rios": [], **kw}
+        return _insumos(depto, ana=ana, **kw)
+
+    def texto(self, ana=ANA_DEPTO_VIEJO, **kw):
+        [falta] = self.insumos(ana, **kw)["faltan"]
+        self.assertEqual(falta["fuente"], "ana")
+        return falta["texto"]
+
+    def test_su_fecha_si_es_anterior_a_la_del_pais(self):
+        # sin que nadie anote que ANA no respondió no se culpa a nadie; si la ingesta lo anotó, 'ANA no envía'
+        for latidos, que in ((_latidos(), SIN_LECTOR), (_latidos(ingesta=LATIDO_ANA_CAIDA), ANA_NO_ENVIA)):
+            with self.subTest(que=que):
+                i = self.insumos(latidos=latidos)
+                [falta] = i["faltan"]
+                self.assertEqual((falta["texto"], falta["corto"], falta["afecta_nivel"]),
+                                 (f"No sabemos cómo están los ríos: {que} desde el 12 oct.",
+                                  "ríos sin datos de ANA desde el 12 oct", True))
+                titular, detalle = tarea.titular_reglas(i)
+                corto = tarea.titular_corto(i)
+                self.assertIn(f"{que} desde el 12 oct.", titular)
+                self.assertTrue(corto.startswith("Cajamarca: ríos sin datos de ANA desde el 12 oct"), corto)
+                for texto in (titular, detalle, corto):
+                    self.assertNotIn("03:40", texto)        # la hora de lo último que llegó al país no es la suya
+                    self.assertNotIn("responde", texto)
+                    self.assertNotIn("normal", texto.lower())
+                for texto in (titular, corto):
+                    self.assertEqual(tarea.validar(texto, i), texto)
+
+    def test_ningun_nivel_cambia(self):
+        # el nivel y las fuentes que faltan son los mismos que con la lectura de Cajamarca igual a la del país
+        rojo = [_hidro("CHILETE", "Jequetepeque", "Cajamarca", "rojo")]
+        for kw in ({}, {"alertas": [AVISO]}, {"alertas": [AVISO, CAUDAL_ALERTA, LLUVIA], "rios": RIOS}, {"rios": RIOS},
+                   {"hidro": rojo}, {"latidos": _latidos(ingesta=LATIDO_ANA_CAIDA)}):
+            with self.subTest(kw=sorted(kw)):
+                viejo, igual = self.insumos(**kw), self.insumos(ANA_CAIDA, **kw)
+                self.assertEqual((viejo["nivel"], [(f["fuente"], f["afecta_nivel"]) for f in viejo["faltan"]]),
+                                 (igual["nivel"], [(f["fuente"], f["afecta_nivel"]) for f in igual["faltan"]]))
+                self.assertIn("desde el 12 oct", viejo["faltan"][0]["texto"])
+                self.assertIn("desde las 03:00", igual["faltan"][0]["texto"])
+        # lo que marca la hidrometría de SENAMHI va después, como siempre
+        self.assertEqual(self.texto(hidro=rojo), f"No sabemos cómo están los ríos: {SIN_LECTOR} desde el 12 oct. SENAMHI "
+                                                 "marca en rojo su estación Chilete, del río Jequetepeque.")
+
+    def test_igual_a_la_del_pais_tambien_la_suya(self):
+        # Piura tiene la lectura más nueva del país (03:00): también su hora y las palabras de la web, como la tarjeta
+        # ('En Piura: ANA no envía mediciones de sus ríos desde las 03:00.'), no la de lo último que llegó (03:40)
+        self.assertEqual(self.texto(depto="Piura"), f"No sabemos cómo están los ríos: {SIN_LECTOR} desde las 03:00.")
+        self.assertEqual(self.texto(depto="Piura", latidos=_latidos(ingesta=LATIDO_ANA_CAIDA)),
+                         f"No sabemos cómo están los ríos: {ANA_NO_ENVIA} desde las 03:00.")
+        self.assertEqual(self.texto(_ana_cajamarca("2026-10-14 03:00")), f"No sabemos cómo están los ríos: {SIN_LECTOR} "
+                                                                         "desde las 03:00.")
+        # un minuto antes que la del país, lo mismo: no hay un borde en el que cambien las palabras
+        self.assertEqual(self.texto(_ana_cajamarca("2026-10-14 02:59")), f"No sabemos cómo están los ríos: {SIN_LECTOR} "
+                                                                         "desde las 02:59.")
+        for texto in (self.texto(depto="Piura"), self.texto(_ana_cajamarca("2026-10-14 03:00"))):
+            self.assertNotIn("03:40", texto)
+            self.assertNotIn("responde", texto)
+
+    def test_la_forma_de_fecha_de_la_web(self):
+        # lib/tiempo.js desdeCuando: hoy 'las 02:59' ('la 01:05' a la una), ayer 'ayer a las 18:09', antes 'el 12 oct'
+        for ultima, cuando in (("2026-10-14 02:59", "desde las 02:59"), ("2026-10-14 00:30", "desde las 00:30"),
+                               ("2026-10-14 01:05", "desde la 01:05"), ("2026-10-13 23:30", "desde ayer a las 23:30"),
+                               ("2026-10-13 01:00", "desde ayer a la 01:00"), ("2026-10-13 00:00", "desde ayer a las 00:00"),
+                               ("2026-10-12 23:59", "desde el 12 oct"), ("2026-10-02 10:00", "desde el 2 oct"),
+                               ("2025-12-30 08:00", "desde el 30 dic 2025")):
+            with self.subTest(ultima=ultima):
+                i = self.insumos(_ana_cajamarca(ultima))
+                [falta] = i["faltan"]
+                self.assertEqual((falta["texto"], falta["corto"]), (f"No sabemos cómo están los ríos: {SIN_LECTOR} {cuando}.",
+                                                                    f"ríos sin datos de ANA {cuando}"))
+                for texto in (tarea.titular_reglas(i)[0], tarea.titular_corto(i)):
+                    self.assertEqual(tarea.validar(texto, i), texto)
+
+    def test_hoy_y_ayer_son_de_peru(self):
+        peru = tarea.HORA_PERU
+        # 22:00 del 14 oct en Lima (03:00 del 15 en UTC): sigue siendo el 14
+        ahora = datetime(2026, 10, 15, 3, 0, tzinfo=timezone.utc)
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 10, 14, 6, 0, tzinfo=peru), ahora), "desde las 06:00")
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 10, 13, 23, 0, tzinfo=peru), ahora), "desde ayer a las 23:00")
+        # la hora en UTC se pasa a la de Perú: 04:30 del 14 en UTC son las 23:30 del 13 en Lima
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 10, 14, 4, 30, tzinfo=timezone.utc), AHORA),
+                         "desde ayer a las 23:30")
+        # el año, el de Perú: visto desde el 1 de enero en Lima, el 31 dic es ayer y el 30 dic es del año pasado
+        ahora = datetime(2027, 1, 1, 17, 0, tzinfo=timezone.utc)
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 12, 31, 18, 9, tzinfo=peru), ahora), "desde ayer a las 18:09")
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 12, 30, 18, 9, tzinfo=peru), ahora), "desde el 30 dic 2026")
+        # todavía el 31 dic en Lima (03:00 del 1 de enero en UTC)
+        ahora = datetime(2027, 1, 1, 3, 0, tzinfo=timezone.utc)
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 12, 30, 18, 9, tzinfo=peru), ahora), "desde ayer a las 18:09")
+        self.assertEqual(tarea._desde_cuando(datetime(2026, 12, 29, 18, 9, tzinfo=peru), ahora), "desde el 29 dic")
+
+    def test_con_el_relevo_detenido(self):
+        # el relevo se detuvo hace 3 h (04:00 en Lima): si Cajamarca tenía datos entonces, la falla es nuestra y se dice
+        # como siempre, con la hora de lo último que llegó al país (la web: "SIFEC no actualiza los ríos de ANA")
+        parado = _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_relevo(hace_min=3 * 60)]
+        relevo_parado = "No sabemos cómo están los ríos: no pudimos leer los datos de ANA desde las 03:40."
+        self.assertEqual(self.texto(_ana_cajamarca("2026-10-13 18:09"), latidos=parado), relevo_parado)
+        self.assertEqual(self.texto(depto="Piura", latidos=parado), relevo_parado)
+        # si ya no los tenía DIARIA_H horas antes de que se detuviera, no es por el relevo (yaSinDato de la web): su
+        # fecha, con lo que anotó la ingesta
+        self.assertEqual(self.texto(latidos=parado), f"No sabemos cómo están los ríos: {ANA_NO_ENVIA} desde el 12 oct.")
+        for ingesta in ({}, {"resumen": LATIDO_INGESTA_SIN_ANA}):
+            with self.subTest(ingesta=ingesta):
+                latidos = _latidos(ingesta=ingesta) + [_latido_relevo(hace_min=3 * 60)]
+                self.assertEqual(self.texto(latidos=latidos), f"No sabemos cómo están los ríos: {SIN_LECTOR} desde el 12 oct.")
+        # justo DIARIA_H horas antes de que se detuviera (22:00 del 12 oct) todavía es el relevo; un minuto antes, no
+        self.assertEqual(self.texto(_ana_cajamarca("2026-10-12 22:00"), latidos=parado), relevo_parado)
+        self.assertEqual(self.texto(_ana_cajamarca("2026-10-12 21:59"), latidos=parado),
+                         f"No sabemos cómo están los ríos: {ANA_NO_ENVIA} desde el 12 oct.")
+
+    def test_corte_largo_con_el_relevo_detenido(self):
+        # con el relevo detenido no hay nota de corte largo (la web: lib/salud.js anaEnCorteLargo). El departamento que
+        # ya no tenía datos cuando se detuvo (Cajamarca, del 11 oct; el relevo paró a la 01:00 del 13) lleva su fecha
+        latidos = _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_relevo(hace_min=30 * 60)]
+        i = self.insumos(ANA_LARGA, caudales=[], latidos=latidos)
+        self.assertEqual([(f["texto"], f["corto"]) for f in i["faltan"]],
+                         [(f"No sabemos cómo están los ríos: {ANA_NO_ENVIA} desde el 11 oct.",
+                           "ríos sin datos de ANA desde el 11 oct")])
+        for texto in (*tarea.titular_reglas(i), tarea.titular_corto(i)):
+            self.assertNotIn("SIFEC", texto)
+            self.assertNotIn("12 oct", texto)
+        # Piura tenía datos: la falla es nuestra, como siempre
+        [falta] = self.insumos(ANA_LARGA, depto="Piura", caudales=[], latidos=latidos)["faltan"]
+        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: no pudimos leer los datos de ANA desde las 00:10 "
+                                         "del 13 oct.")
+        # sin el relevo detenido, la nota del corte largo con la fecha del país, como antes
+        i = self.insumos(ANA_LARGA, caudales=[], latidos=_latidos(ingesta=LATIDO_ANA_CAIDA))
+        self.assertEqual([f["texto"] for f in i["faltan"]], [_nota_larga("Cajamarca")])
+
+    def test_huella(self):
+        # el texto de la falta va en los insumos: cambia la huella (el titular se reescribe una vez) y después se queda
+        # mientras el texto sea el mismo, aunque cambie cuándo se detuvo el relevo
+        base = self.insumos()
+        self.assertNotEqual(base["huella"], self.insumos(_ana_cajamarca("2026-10-14 03:00"))["huella"])
+        crudo = _crudo(alertas=[], caudales=CAUDALES_VIEJOS, rios=[], ana=ANA_DEPTO_VIEJO)
+        despues = tarea.armar_insumos("Cajamarca", crudo, AHORA + timedelta(minutes=40))
+        self.assertEqual((despues["faltan"], tarea.huella(despues)), (base["faltan"], base["huella"]))
+        relevos = [self.insumos(latidos=_latidos() + [_latido_relevo(hace_min=m)]) for m in (3 * 60, 5 * 60)]
+        self.assertEqual(relevos[0]["faltan"], relevos[1]["faltan"])
+        self.assertEqual(relevos[0]["huella"], relevos[1]["huella"])
 
 
 # ---------------------------------------------------------------------------------------
@@ -1776,7 +1945,7 @@ class TestTareaCarrera(unittest.TestCase):
         [filas] = conn.params(tarea.SQL_TITULAR)
         piura = next(f for f in filas if f["departamento"] == "Piura")
         [falta] = json.loads(piura["insumos"])["faltan"]
-        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: no llegan datos nuevos de ANA desde las 03:40.")
+        self.assertEqual(falta["texto"], "No sabemos cómo están los ríos: no llegan mediciones de ANA de sus ríos desde las 03:00.")
 
     def test_fuentes_que_faltan_en_el_latido(self):
         conn = _Conexion(_crudo(caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA))

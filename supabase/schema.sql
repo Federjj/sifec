@@ -19,7 +19,7 @@
 --   E) ríos del país (rio_cauce y sus vistas)
 --   F) titular interpretado por departamento (titular_zona)
 --   G) avisador push (push_estado; sin lectura pública)
---   H) franja de atención de los ríos del país (rio_cauce_mapa: ancho_m y franja)
+--   H) franja de atención de los ríos del país (rio_cauce_mapa: ancho_m y franja; ancho mínimo rio_cauce.ancho_min_m)
 --   I) zonas que podrían inundarse junto a los ríos del país (rio_cauce_zona y su vista)
 --   J) red hidrométrica de SENAMHI (hidro_senamhi_*; respaldo de los caudales de ANA)
 --   K) aviso de activación de quebradas de SENAMHI (aviso_quebrada*, quebrada_en; no sube el semáforo)
@@ -64,6 +64,7 @@
 --   20261125120000 nombre_sifec  (pendiente de aplicar)  textos guardados y comentarios con el nombre SIFEC (rio_zona, rio_cauce_zona, rio_vigilado.fuentes, titular_zona, icen_serie.categoria)
 --   20261218200000 hidrometria_senamhi  (pendiente de aplicar)  hidro_senamhi_estacion, hidro_senamhi_lectura y la vista hidro_senamhi_actual (red hidrométrica de SENAMHI, respaldo de los caudales de ANA)
 --   20261222000000 aviso_quebrada  (pendiente de aplicar)  aviso_quebrada_dia, aviso_quebrada, aviso_quebrada_nivel, la vista aviso_quebrada_mapa y la función quebrada_en (aviso de activación de quebradas de SENAMHI)
+--   20261222130000 rio_cauce_ancho_min  (pendiente de aplicar)  rio_cauce.ancho_min_m (ancho mínimo de la franja de un río, de backend/data/rios/cauces_alias.json) y rio_cauce_mapa.ancho_m con ese mínimo
 -- ============================================================================
 
 create extension if not exists postgis;
@@ -980,7 +981,8 @@ create table rio_cauce (
   fecha_fuente       text,                     -- '2018-01-30' (RJ056) | '2026-04' (IGN)
   url_consulta       text check (url_consulta ~ '^https://'),   -- la consulta que trajo el río
   bytes              int,
-  ts_carga           timestamptz not null default now()
+  ts_carga           timestamptz not null default now(),
+  ancho_min_m        smallint check (ancho_min_m between 60 and 1000)   -- ancho mínimo de la franja (sección H); nulo: el de su largo
 );
 create index rio_cauce_geom_idx on rio_cauce using gist (geom);
 create index rio_cauce_geom_lejos_idx on rio_cauce using gist (geom_lejos);
@@ -1120,7 +1122,15 @@ revoke all on push_estado from anon, authenticated;
 --    (.eq('rio_ana', ...)) solo cuando el río está en alerta o emergencia y la
 --    dibuja punteada con relleno muy suave. Se calcula al vuelo: PostgREST solo
 --    evalúa las columnas que se piden (4 ríos, Marañón incluido, ~140 ms).
+--    Ancho mínimo (migración rio_cauce_ancho_min, 20261222130000): la columna
+--    rio_cauce.ancho_min_m (sección E; nula salvo que backend/data/rios/
+--    cauces_alias.json la pida con su motivo) sube ancho_m cuando el largo se
+--    queda corto: san_alejandro 250 m (llanura amazónica; el pueblo de San
+--    Alejandro a 205 m) y tulumayo 120 m (la Carta Nacional lo dibuja con sus dos
+--    orillas, a unos 63 m una de otra). Las columnas de la vista no cambian.
 -- ===========================================================================
+comment on column rio_cauce.ancho_min_m is
+  'Ancho mínimo de la franja de atención, en metros a cada lado del trazo; nulo: el que le toca por su largo. Lo pone backend/mapas/cargar_cauces.py desde backend/data/rios/cauces_alias.json (ancho_min_m, con su motivo en ancho_por_que); rio_cauce_mapa.ancho_m usa el mayor de los dos';
 create or replace view rio_cauce_mapa with (security_invoker = true) as
 select c.rio_ana, c.rio, c.nombre, c.departamento, c.estaciones, c.estaciones_senamhi, c.capa, c.nombre_capa,
        c.km, c.dist_estacion_m, c.nota, c.fuente, c.fuente_url, c.licencia, c.atribucion, c.fecha_fuente, c.ts_carga,
@@ -1130,12 +1140,14 @@ select c.rio_ana, c.rio, c.nombre, c.departamento, c.estaciones, c.estaciones_se
        a.ancho_m,
        st_asgeojson(st_simplifypreservetopology(st_buffer(c.geom_lejos::geography, a.ancho_m)::geometry, 0.00005), 5)::json as franja
 from rio_cauce c
-cross join lateral (select (case when c.km < 50 then 60 when c.km < 200 then 120 else 250 end)::int as ancho_m) a;
+cross join lateral (select greatest(case when c.km < 50 then 60 when c.km < 200 then 120 else 250 end,
+                                    coalesce(c.ancho_min_m, 0))::int as ancho_m) a;
 revoke all on rio_cauce_mapa from anon, authenticated;
 grant select on rio_cauce_mapa to anon, authenticated;
 comment on view rio_cauce_mapa is
   'Trazo de los ríos del país en GeoJSON (cauce_lejos ~50 m, cauce ~6 m) y la franja de atención referencial '
-  '(franja: banda de ancho_m a cada lado del trazo: 60 m si km < 50, 120 m si km < 200, 250 m si km >= 200). '
+  '(franja: banda de ancho_m a cada lado del trazo: 60 m si km < 50, 120 m si km < 200, 250 m si km >= 200, '
+  'o rio_cauce.ancho_min_m si es mayor). '
   'La franja no es un mapa de inundación ni sale del relieve: el frontend la muestra solo con el río en alerta o emergencia.';
 
 -- ===========================================================================

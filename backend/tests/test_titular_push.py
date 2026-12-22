@@ -152,7 +152,7 @@ class TestTitularPush(unittest.TestCase):
     def test_alerta_caducada_con_ana_atrasada_no_es_calma(self):
         fila = self.correr_titular(ANA_CAIDA)
         self.assertEqual(fila["nivel"], "sin_dato")
-        self.assertIn("No sabemos cómo están los ríos: ANA no responde desde las 03:40.", fila["titular"])
+        self.assertIn("No sabemos cómo están los ríos: ANA no envía mediciones de sus ríos desde las 03:00.", fila["titular"])
         self.assertNotIn("normal", fila["titular"].lower())
         resumen = self.correr_push(tt.AHORA)
         self.assertEqual(self.titulos(), [])

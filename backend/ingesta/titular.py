@@ -46,12 +46,16 @@ falta igual ANA (nadie convierte esos niveles en alertas) y el texto dice lo que
 ANA (_motivo_ana): ANA respondió si el latido 'ingesta' de las últimas LATIDO_VIEJO_H horas trae caudal
 o el relevo de ANA (latido 'ana', relevo_ana.py) está fresco con esa misma ventana; si no, el texto
 dice 'no pudimos leer los datos de ANA' (se detuvo el relevo, que la leía: la falla es nuestra, no de
-ANA) o 'ANA no responde'. En un corte largo (la lectura más nueva del país tiene más de DIARIA_H horas;
-desde diciembre de 2026 ANA no le responde a Railway, que está fuera del Perú) no se dice de quién es la falla y
-va una sola fecha, la de esa lectura: 'No sabemos cómo están los ríos de Cajamarca: los caudales de ANA
-no llegan a SIFEC desde el 19 dic.', la misma frase de la web (_falta_larga; con el relevo detenido se
-dice como arriba). Igual, con la fecha de su última lectura, un departamento cuyas estaciones no publican
-hace más de DIARIA_H horas mientras ANA llega al resto del país.
+ANA) o 'ANA no responde', desde lo último que llegó de ANA al país. Un departamento cuya lectura más
+nueva es anterior a la del país lleva su propia fecha, con las palabras y la forma de fecha de la web
+('No sabemos cómo están los ríos: no llegan mediciones de ANA de sus ríos desde el 20 dic.' o, si ANA no
+responde, 'ANA no envía mediciones de sus ríos'; _falta_atrasada); con el relevo detenido, solo si ya no
+tenía datos DIARIA_H horas antes de que se detuviera. En un corte largo (la lectura más nueva del país
+tiene más de DIARIA_H horas; desde diciembre de 2026 ANA no le responde a Railway, que está fuera del
+Perú) no se dice de quién es la falla y va una sola fecha, la de esa lectura: 'No sabemos cómo están los
+ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 19 dic.', la misma frase de la web
+(_falta_larga; con el relevo detenido se dice como arriba). Igual, con la fecha de su última lectura, un
+departamento cuyas estaciones no publican hace más de DIARIA_H horas mientras ANA llega al resto del país.
 
 Los días que vienen de un aviso (filas de alerta con desde en el futuro) no cuentan para el nivel
 de ahora: si subirían el nivel del departamento, el titular lo dice con su día ("SENAMHI prevé
@@ -291,6 +295,21 @@ def _momento(d: datetime, ahora: datetime) -> str:
     if d.date() == ahora.astimezone(HORA_PERU).date():
         return f"las {d:%H:%M}"
     return f"las {d:%H:%M} del {_dia(d)}"
+
+
+def _desde_cuando(d: datetime, ahora: datetime) -> str:
+    """
+    'desde las 18:09' (hoy, hora de Perú), 'desde ayer a las 18:09' o 'desde el 1 dic' ('el 1 dic 2025' si es
+    de otro año; antes de ayer la hora sobra); la una lleva artículo singular: 'desde la 01:05'. Las palabras
+    de la web (desdeCuando de lib/tiempo.js) para la última lectura de un departamento.
+    """
+    d, hoy = _peru(d), ahora.astimezone(HORA_PERU).date()
+    las = f"{'la' if d.hour == 1 else 'las'} {d:%H:%M}"
+    if d.date() == hoy:
+        return f"desde {las}"
+    if d.date() == hoy - timedelta(days=1):
+        return f"desde ayer a {las}"
+    return f"desde el {_dia_con_anio(d, ahora)}"
 
 
 def _lectura_ana(fecha, hora) -> datetime | None:
@@ -688,6 +707,8 @@ def _ana_fallo(resumen: dict) -> bool:
 
 # El motivo con el relevo de ANA detenido (la falla es de SIFEC): se dice igual en un corte largo.
 RELEVO_DETENIDO = "no pudimos leer los datos de ANA"
+# Sin motivo conocido (nadie anotó que ANA no respondió): no se culpa a nadie.
+SIN_MOTIVO_ANA = "no llegan datos nuevos de ANA"
 
 
 def _motivo_ana(ingesta: dict | None, relevo: dict | None, desde: datetime | None, ahora: datetime) -> str | None:
@@ -726,7 +747,7 @@ def _estado_fuentes(crudo: dict, ahora: datetime) -> dict:
     de SENAMHI no se pudieron leer.
     """
     salida = {"ana_deptos": None, "ana_caida": False, "ana_larga": False, "ana_ultima": None, "ana_desde": None,
-              "ana_motivo": "no llegan datos nuevos de ANA", "hidro_deptos": {}}
+              "ana_motivo": SIN_MOTIVO_ANA, "ana_parada": None, "ana_motivo_ingesta": None, "hidro_deptos": {}}
     filas = crudo.get("ana")
     if filas is not None:
         deptos: dict[str, datetime] = {}
@@ -743,9 +764,15 @@ def _estado_fuentes(crudo: dict, ahora: datetime) -> dict:
         salida["ana_larga"] = ultima_pais is not None and ahora - ultima_pais > timedelta(hours=DIARIA_H)
         salida["ana_ultima"] = ultima_pais
         salida["ana_desde"] = captura_pais or ultima_pais
-        motivo = _motivo_ana(_latido_de(crudo, "ingesta"), _latido_de(crudo, "ana"), salida["ana_desde"], ahora)
+        ingesta, relevo = _latido_de(crudo, "ingesta"), _latido_de(crudo, "ana")
+        motivo = _motivo_ana(ingesta, relevo, salida["ana_desde"], ahora)
         if motivo:
             salida["ana_motivo"] = motivo
+        if motivo == RELEVO_DETENIDO:
+            # cuándo se detuvo el relevo (su último latido) y lo que se diría sin él, por lo que anotó la ingesta:
+            # para el departamento que ya no tenía datos cuando se detuvo (_falta_atrasada)
+            salida["ana_parada"] = _fecha(relevo.get("ts"))
+            salida["ana_motivo_ingesta"] = _motivo_ana(ingesta, None, salida["ana_desde"], ahora) or SIN_MOTIVO_ANA
     for f in crudo.get("hidro") or []:
         d, t = nombre_departamento(f.get("departamento")), _fecha(f.get("fecha_hora"))
         if d and t:
@@ -773,6 +800,35 @@ def _falta_larga(depto: str, desde: datetime, ahora: datetime) -> dict:
     el_dia = f" desde el {_dia_con_anio(desde, ahora)}"
     return _falta("ana", True, f"No sabemos cómo están los ríos de {depto}: los caudales de ANA no llegan a SIFEC{el_dia}.",
                   f"ríos sin datos de ANA{el_dia}")
+
+
+def _falta_atrasada(fuentes: dict, ultima: datetime, ahora: datetime) -> dict:
+    """
+    La falta de ANA de un departamento con ANA atrasada en el país (más de FRESCO_H horas) cuya lectura más
+    nueva es `ultima`: la fecha es la de esa lectura, con las palabras y la forma de fecha de la web
+    (lib/zonaAhora.js titularCorto: 'En Cajamarca: no llegan mediciones de ANA de sus ríos desde el 20 dic.' o,
+    si ANA no responde, 'ANA no envía mediciones de sus ríos desde las 03:00'), también cuando es la lectura más
+    nueva del país: la tarjeta y "Qué dicen las fuentes hoy" dicen la misma hora (antes, con la del país, el
+    titular decía 'ANA no responde desde las 03:40', la hora de la captura, y la web 'desde las 03:00').
+    Sin lectura del país (ana_ultima nulo), el motivo y desde cuándo llega lo último de ANA (ana_desde). Con el
+    relevo detenido la falla es nuestra y va la hora de lo último que llegó al país (la web: 'SIFEC no
+    actualiza los ríos de ANA desde...'), salvo que el departamento ya no tuviera datos DIARIA_H horas antes de
+    que se detuviera (ana_parada; yaSinDato de lib/zonaAhora.js): eso no es por el relevo, y va su fecha con lo
+    que anotó la ingesta (ana_motivo_ingesta), también en un corte largo.
+    """
+    motivo, desde, pais = fuentes["ana_motivo"], fuentes["ana_desde"], fuentes["ana_ultima"]
+    propia = pais is not None and ultima <= pais
+    if motivo == RELEVO_DETENIDO:
+        parada = fuentes["ana_parada"]
+        propia = parada is not None and parada - ultima > timedelta(hours=DIARIA_H)
+        if propia:
+            motivo = fuentes["ana_motivo_ingesta"] or SIN_MOTIVO_ANA
+    if propia:
+        que = "ANA no envía mediciones de sus ríos" if motivo == "ANA no responde" else "no llegan mediciones de ANA de sus ríos"
+        cuando = f" {_desde_cuando(ultima, ahora)}"
+        return _falta("ana", True, f"No sabemos cómo están los ríos: {que}{cuando}.", f"ríos sin datos de ANA{cuando}")
+    cuando = f" desde {_momento(desde, ahora)}" if desde else ""
+    return _falta("ana", True, f"No sabemos cómo están los ríos: {motivo}{cuando}.", f"ríos sin datos de ANA{cuando}")
 
 
 def _con_marca(falta: dict, marcan: list[dict]) -> dict:
@@ -999,9 +1055,8 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
             # corte largo: la fecha es la de la lectura más nueva del país, la misma en todos los departamentos
             falta = _falta_larga(depto, fuentes["ana_ultima"], ahora)
         elif fuentes["ana_caida"]:
-            cuando = f" desde {_momento(fuentes['ana_desde'], ahora)}" if fuentes["ana_desde"] else ""
-            falta = _falta("ana", True, f"No sabemos cómo están los ríos: {fuentes['ana_motivo']}{cuando}.",
-                           f"ríos sin datos de ANA{cuando}")
+            # desde lo último que llegó al país o, si sus estaciones ya no publicaban antes, desde su última lectura
+            falta = _falta_atrasada(fuentes, ultima_ana, ahora)
         elif ahora - ultima_ana > timedelta(hours=DIARIA_H):
             # ANA llega al resto del país pero no de sus estaciones de aquí: la fecha es la de su última lectura
             falta = _falta_larga(depto, ultima_ana, ahora)

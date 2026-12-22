@@ -10,13 +10,15 @@ de ANA de 90 días de lectura_caudal, los avisos sin fila en la tabla estacion c
 red hidrométrica de SENAMHI (hidro_senamhi_estacion), las estaciones de la red sin aviso, el bloque
 estaciones_senamhi que fija el río de un código, la opción sigue_por (el San Juan sigue por el Chico
 y el Matagente hasta el mar), la opción quitar_sueltos (el pedazo suelto del registro del San Juan) y
-los km de una orilla de la Carta Nacional, que dibuja los ríos anchos con las dos. Sin red ni psycopg:
-emparejar toma ana_rios._bajar al llamar y las pruebas lo reemplazan.
+los km de una orilla de la Carta Nacional, que dibuja los ríos anchos con las dos, y el ancho mínimo de la
+franja (ancho_min_m del alias, con su motivo; la migración rio_cauce_ancho_min y la vista con ese mínimo). Sin red
+ni psycopg: emparejar toma ana_rios._bajar al llamar y las pruebas lo reemplazan.
 """
 import io
 import json
 import logging
 import math
+import re
 import tempfile
 import tracemalloc
 import unittest
@@ -32,6 +34,7 @@ RIMAC = (MUESTRAS / "ana_rios_rj056_rimac_chosica_2km.json").read_bytes()
 INGENIO = (MUESTRAS / "ana_rios_rj056_quebrada_ingenio.json").read_bytes()
 MASHCON = (MUESTRAS / "ana_rios_ign_mashcon_2km.json").read_bytes()
 VACIO = b'{"type":"FeatureCollection","features":[]}'
+SUPABASE = Path(__file__).resolve().parents[2] / "supabase"
 CHOSICA = (-11.92986, -76.68964)
 
 
@@ -1086,7 +1089,10 @@ class CursorFalso:
 
     def execute(self, sql, params=None):
         self.bd["sql"].append((sql.strip().split("\n")[0], params))
-        if "to_regclass" in sql:
+        self._filas = []
+        if "information_schema.columns" in sql:      # SQL_HAY_ANCHO_MIN: la migración rio_cauce_ancho_min
+            self._filas = [(self.bd.get("hay_ancho_min", True),)]
+        elif "to_regclass" in sql:
             hay = self.bd.get("hay_red", True) if "hidro_senamhi_estacion" in sql else self.bd["hay_tabla"]
             self._filas = [(hay,)]
         elif "from lectura_caudal" in sql:
@@ -1103,8 +1109,9 @@ class CursorFalso:
             self.description = [("id",), ("rio_ana",), ("estacion_ana",)]
             self._filas = [("mashcon", "Mashcon", "Mashcón")]
         elif "from rio_cauce" in sql and "delete" not in sql:
-            self.description = [("rio_ana",), ("capa",), ("km",)]
-            self._filas = [("viejo", "ana_ign", 1)]
+            cols = ("rio_ana", "capa", "km", "ancho_min_m")[:4 if "ancho_min_m" in sql else 3]
+            self.description = [(c,) for c in cols]
+            self._filas = [f[:len(cols)] for f in self.bd.get("existentes", [("viejo", "ana_ign", 1, None)])]
         elif sql.strip().startswith("delete"):
             self.bd["borrados"] = params
             self.rowcount = 1
@@ -1193,9 +1200,10 @@ class TestMain(unittest.TestCase):
 
     def test_leer_bd_con_y_sin_red(self):
         bd = {"sql": [], "upserts": [], "hay_tabla": True, "red": RED}
-        caudal, avisos, vigilados, existentes, red = cc.leer_bd(ConnFalsa(bd))
-        self.assertEqual((len(caudal), len(avisos), existentes),
-                         (len(CAUDAL), len(AVISOS), [{"rio_ana": "viejo", "capa": "ana_ign", "km": 1}]))
+        caudal, avisos, vigilados, existentes, red, con_ancho_min = cc.leer_bd(ConnFalsa(bd))
+        self.assertEqual((len(caudal), len(avisos), existentes, con_ancho_min),
+                         (len(CAUDAL), len(AVISOS), [{"rio_ana": "viejo", "capa": "ana_ign", "km": 1, "ancho_min_m": None}],
+                          True))
         self.assertEqual(red, RED)
         self.assertTrue(any(s.startswith("select h.codigo") for s, _ in bd["sql"]))
         # sin la tabla de la red (migración hidrometria_senamhi sin aplicar) no se consulta
@@ -1203,6 +1211,107 @@ class TestMain(unittest.TestCase):
         self.assertEqual(cc.leer_bd(ConnFalsa(bd))[4], [])
         self.assertFalse(any(s.startswith("select h.codigo") for s, _ in bd["sql"]))
         self.assertIn("coalesce(h.lat, e.lat) as lat", cc.SQL_RED)
+
+    def test_leer_bd_sin_la_columna_del_ancho_minimo(self):
+        # migración rio_cauce_ancho_min sin aplicar: las filas se leen sin ancho_min_m (pedirla fallaría)
+        bd = {"sql": [], "upserts": [], "hay_tabla": True, "hay_ancho_min": False}
+        *_, existentes, _, con_ancho_min = cc.leer_bd(ConnFalsa(bd))
+        self.assertEqual((existentes, con_ancho_min), ([{"rio_ana": "viejo", "capa": "ana_ign", "km": 1}], False))
+        consultas = [s for s, _ in bd["sql"]]
+        self.assertIn(cc.SQL_HAY_ANCHO_MIN, consultas)
+        self.assertIn(cc.SQL_EXISTENTES, consultas)
+        self.assertNotIn(cc.SQL_EXISTENTES_ANCHO, consultas)
+        # sin la tabla tampoco se pregunta por la columna
+        bd = {"sql": [], "upserts": [], "hay_tabla": False}
+        self.assertEqual(cc.leer_bd(ConnFalsa(bd))[3:], ([], [], False))
+        self.assertNotIn(cc.SQL_HAY_ANCHO_MIN, [s for s, _ in bd["sql"]])
+        # la columna se busca en public.rio_cauce, por su nombre
+        for parte in ("information_schema.columns", "table_schema = 'public'", "table_name = 'rio_cauce'",
+                      "column_name = 'ancho_min_m'"):
+            self.assertIn(parte, cc.SQL_HAY_ANCHO_MIN)
+
+    def _con_copia_del_rimac(self, tmp):
+        o = cc.Objetivo(rio_ana="rimac", rio="Rímac", anclas=[cc.Ancla("Chosica", *CHOSICA, "ana")])
+        with mock.patch.object(cc.time, "sleep"):
+            r = cc.emparejar(o, {}, descargar=Descargas({("rj", "R_M_C"): RIMAC}), pausa=0)
+        cc.guardar_copia(r, Path(tmp))
+        return r
+
+    def test_ancho_minimo_en_seco_y_al_aplicar(self):
+        por_que = "Llanura: el pueblo queda a 205 m del trazo."
+        alias = {**ALIAS, "rios": {**ALIAS["rios"], "rimac": {"ancho_min_m": 250, "ancho_por_que": por_que}}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cc, "leer_alias", lambda: alias), \
+                mock.patch.object(cc.ana_rios, "_bajar", lambda url: VACIO), mock.patch.object(cc.time, "sleep"):
+            r = self._con_copia_del_rimac(tmp)
+            argv = ["--desde-copia", "--copias", tmp, "--rio", "rimac"]
+            por_largo = cc.ancho_franja(r.km)
+            self.assertLess(por_largo, 250)
+            # rio_cauce sin la columna: la prueba en seco corre, muestra el mínimo y dice qué falta
+            bd = {"sql": [], "upserts": [], "hay_tabla": True, "hay_ancho_min": False,
+                  "existentes": [("rimac", "ana_rj056", r.km, None)]}
+            codigo, salida, logs = self._correr(argv, bd)
+            self.assertEqual(codigo, 0)
+            self.assertIn(f"franja de 250 m a cada lado del trazo (ancho_min_m 250 m; por su largo, {por_largo} m): "
+                          f"{por_que}", salida)
+            self.assertIn(f"ancho mínimo de la franja (1, cauces_alias.json): rimac 250 m (por su largo, {por_largo} m)",
+                          salida)
+            self.assertNotIn("que cambia en rio_cauce", salida)     # sin la columna no se sabe lo guardado
+            self.assertIn("WARNING", logs)
+            self.assertIn("rio_cauce no tiene la columna ancho_min_m", logs)
+            self.assertIn("20261222130000_rio_cauce_ancho_min", logs)
+            self.assertIn("Prueba en seco", logs)
+            self.assertEqual(bd["upserts"], [])
+            # --aplicar sin la columna: sale con 2 y no escribe nada
+            codigo, _, logs = self._correr(argv + ["--aplicar"], bd)
+            self.assertEqual(codigo, 2)
+            self.assertIn("Falta la columna ancho_min_m de rio_cauce: aplica antes la migración "
+                          "20261222130000_rio_cauce_ancho_min", logs)
+            self.assertEqual(bd["upserts"], [])
+            # con la columna: la prueba en seco dice lo que cambia y --aplicar guarda el mínimo
+            bd = {**bd, "hay_ancho_min": True, "sql": []}
+            codigo, salida, logs = self._correr(argv, bd)
+            self.assertEqual(codigo, 0)
+            self.assertIn("ancho_min_m que cambia en rio_cauce (1): rimac de sin mínimo a 250 m", salida)
+            self.assertNotIn("no tiene la columna", logs)
+            self.assertIn(cc.SQL_EXISTENTES_ANCHO, [s for s, _ in bd["sql"]])
+            codigo, _, logs = self._correr(argv + ["--aplicar"], bd)
+            self.assertEqual(codigo, 0)
+            [f] = bd["upserts"]
+            self.assertEqual((f["rio_ana"], f["ancho_min_m"]), ("rimac", 250))
+            # sin el mínimo en el alias la fila lo lleva nulo: el upsert lo quita de rio_cauce
+            bd = {"sql": [], "upserts": [], "hay_tabla": True, "existentes": [("rimac", "ana_rj056", r.km, 250)]}
+            with mock.patch.object(cc, "leer_alias", lambda: ALIAS):
+                codigo, salida, _ = self._correr(argv, bd)
+                self.assertIn("ancho_min_m que cambia en rio_cauce (1): rimac de 250 m a sin mínimo", salida)
+                self.assertNotIn("franja de", salida)
+                codigo, _, _ = self._correr(argv + ["--aplicar"], bd)
+            self.assertEqual(codigo, 0)
+            [f] = bd["upserts"]
+            self.assertIsNone(f["ancho_min_m"])
+
+    def test_ancho_minimo_sin_motivo_no_corre(self):
+        # un ancho sin su motivo (o fuera de 60-1000 m) no se busca ni se escribe: hay que corregir el alias
+        llamadas = []
+
+        def bajar(url):
+            llamadas.append(url)
+            return VACIO
+
+        malos = {"rimac": {"ancho_min_m": 250}, "santa": {"ancho_min_m": 30, "ancho_por_que": "x"},
+                 "moche": {"ancho_min_m": 120, "ancho_por_que": "  "}}
+        alias = {**ALIAS, "rios": {**ALIAS["rios"], **malos}}
+        bd = {"sql": [], "upserts": [], "hay_tabla": True}
+        with mock.patch.object(cc, "leer_alias", lambda: alias), mock.patch.object(cc.ana_rios, "_bajar", bajar), \
+                mock.patch.object(cc.time, "sleep"):
+            for argv in ([], ["--aplicar"]):
+                codigo, salida, logs = self._correr(argv, bd)
+                self.assertEqual(codigo, 1)
+                self.assertIn("cauces_alias.json, rios.rimac: ancho_min_m 250 sin ancho_por_que", logs)
+                self.assertIn("cauces_alias.json, rios.santa: ancho_min_m 30: debe ser un entero de 60 a 1000", logs)
+                self.assertIn("cauces_alias.json, rios.moche: ancho_min_m 120 sin ancho_por_que", logs)
+                self.assertIn("no se buscó ningún río", logs)
+                self.assertEqual(salida, "")
+        self.assertEqual((llamadas, bd["upserts"]), ([], []))
 
     def test_rio_solo_de_la_red(self):
         # LIMBANI (260501) no tiene avisos ni estación de ANA: entra por la red hidrométrica
@@ -1322,6 +1431,167 @@ class TestMain(unittest.TestCase):
         self.assertIn("trazo sin lo que repite el río Otro", f["nota"])
 
 
+class TestAnchoMinimo(unittest.TestCase):
+    """
+    ancho_min_m del alias (con su motivo en ancho_por_que): la franja de rio_cauce_mapa no baja de ese ancho. Medidos
+    por una orilla, el San Alejandro y el Tulumayo bajaron de clase y la franja dejaba fuera a poblados junto al río.
+    """
+
+    POR_QUE = "El pueblo queda a 205 m del trazo."
+
+    def _resultado(self, rio_ana="san_alejandro", km=163.7, alias=None):
+        lineas = [_linea(-75.3, -8.8, -75.2, -8.8)]
+        return cc.Resultado(objetivo=cc.Objetivo(rio_ana=rio_ana, rio=rio_ana.title()), capa=ar.IGN,
+                            tramos=[_tramo(267, "267", f"Río {rio_ana.title()}", lineas, capa="ana_ign")],
+                            lineas=lineas, km=km, alias=alias or {})
+
+    def test_ancho_franja_como_la_vista(self):
+        casos = [(0, None, 60), (49.99, None, 60), (50, None, 120), (199.99, None, 120), (200, None, 250),
+                 (163.7, 250, 250), (37.12, 120, 120), (37.12, 60, 60), (302.31, 120, 250), (10, 1000, 1000)]
+        for km, minimo, ancho in casos:
+            self.assertEqual(cc.ancho_franja(km, minimo), ancho, (km, minimo))
+
+    def test_ancho_minimo_de_una_entrada(self):
+        bien = {"ancho_min_m": 250, "ancho_por_que": self.POR_QUE}
+        self.assertEqual(cc.ancho_minimo(bien), (250, None))
+        self.assertEqual(cc.ancho_minimo({"nota": "x"}), (None, None))
+        self.assertEqual(cc.ancho_minimo({"ancho_min_m": None}), (None, None))
+        # lo que acepta el check de la columna: un entero de 60 a 1000
+        for malo in (59, 1001, 120.0, "120", True, -60):
+            v, error = cc.ancho_minimo({**bien, "ancho_min_m": malo})
+            self.assertIsNone(v, malo)
+            self.assertIn("debe ser un entero de 60 a 1000", error)
+        self.assertEqual(cc.ancho_minimo({**bien, "ancho_min_m": 60}), (60, None))
+        self.assertEqual(cc.ancho_minimo({**bien, "ancho_min_m": 1000}), (1000, None))
+        # siempre con su motivo
+        for entrada in ({"ancho_min_m": 120}, {"ancho_min_m": 120, "ancho_por_que": ""},
+                        {"ancho_min_m": 120, "ancho_por_que": "   "}, {"ancho_min_m": 120, "ancho_por_que": 7}):
+            self.assertEqual(cc.ancho_minimo(entrada),
+                             (None, "ancho_min_m 120 sin ancho_por_que: di por qué la franja de ese río debe ser más ancha"))
+        # las entradas por río de los dos bloques que las tienen
+        alias = {"rios": {"a": bien, "b": {"ancho_min_m": 120}},
+                 "solo_trazo": {"c": {"ancho_min_m": 2000, "ancho_por_que": "x"}}, "senamhi": {"biavo": "biabo"}}
+        self.assertEqual([e.split(":")[0] for e in cc.errores_alias(alias)], ["rios.b", "solo_trazo.c"])
+
+    def test_la_fila_lleva_el_minimo_o_nulo(self):
+        r = self._resultado()
+        self.assertIsNone(cc.fila(r)["ancho_min_m"])
+        r.alias = {"ancho_min_m": 120, "ancho_por_que": self.POR_QUE}
+        self.assertEqual((r.ancho_min_m, cc.fila(r)["ancho_min_m"]), (120, 120))
+        r.alias = {"ancho_min_m": 120}
+        self.assertIsNone(r.ancho_min_m)
+        with self.assertRaisesRegex(ValueError, "san_alejandro: ancho_min_m 120 sin ancho_por_que"):
+            cc.fila(r)
+
+    def test_el_upsert_escribe_y_quita_el_minimo(self):
+        sql = " ".join(cc.SQL_UPSERT.split())
+        columnas = re.search(r"insert into rio_cauce \((.*?)\) values", sql).group(1).split(", ")
+        self.assertEqual(columnas[-1], "ancho_min_m")
+        self.assertIn("%(bytes)s, %(ancho_min_m)s) on conflict", sql)
+        # cada columna del insert sale de la fila (geom_lejos, de geom)
+        self.assertEqual(set(columnas) - {"geom_lejos"}, set(cc.fila(self._resultado())))
+        # se actualiza siempre, nulo incluido: sin el mínimo en el alias la fila lo pierde
+        self.assertIn("ancho_min_m = excluded.ancho_min_m, ts_carga = now()", sql)
+        self.assertNotIn("coalesce(excluded.ancho_min_m", sql)
+
+    def test_la_prueba_en_seco_lo_muestra(self):
+        r = self._resultado(alias={"ancho_min_m": 250, "ancho_por_que": self.POR_QUE})
+        self.assertTrue(cc.linea_resumen(r).endswith(
+            f"\n{'':11}franja de 250 m a cada lado del trazo (ancho_min_m 250 m; por su largo, 120 m): {self.POR_QUE}"))
+        otro = self._resultado("rimac", 10.9)
+        self.assertNotIn("franja", cc.linea_resumen(otro))
+        existentes = [{"rio_ana": "san_alejandro", "capa": "ana_ign", "km": 163.7, "ancho_min_m": None},
+                      {"rio_ana": "rimac", "capa": "ana_ign", "km": 10.9, "ancho_min_m": 120}]
+        texto = cc.resumen([r, otro], existentes, con_ancho_min=True)
+        self.assertIn("ancho mínimo de la franja (1, cauces_alias.json): san_alejandro 250 m (por su largo, 120 m)", texto)
+        self.assertIn("ancho_min_m que cambia en rio_cauce (2): san_alejandro de sin mínimo a 250 m, rimac de 120 m a "
+                      "sin mínimo", texto)
+        # sin la columna no se compara con lo guardado; lo que no cambia no se lista
+        self.assertNotIn("que cambia", cc.resumen([r, otro], existentes))
+        iguales = [{**existentes[0], "ancho_min_m": 250}, {**existentes[1], "ancho_min_m": None}]
+        self.assertNotIn("que cambia", cc.resumen([r, otro], iguales, con_ancho_min=True))
+        # un río sin trazo no se escribe: su mínimo guardado no cambia
+        sin = cc.Resultado(objetivo=cc.Objetivo(rio_ana="rimac", rio="Rímac"), motivo="sin línea")
+        self.assertNotIn("que cambia", cc.resumen([sin], existentes[1:], con_ancho_min=True))
+
+
+def _plano(sql: str) -> str:
+    """Sin comentarios, con los espacios colapsados y sin el esquema public."""
+    sql = re.sub(r"--[^\n]*", "", sql)
+    return re.sub(r"\s+", " ", sql).replace("public.", "").strip()
+
+
+@unittest.skipUnless(SUPABASE.is_dir(), "sin la carpeta supabase/")
+class TestMigracionAnchoMin(unittest.TestCase):
+    """supabase/migrations/20261222130000_rio_cauce_ancho_min.sql: la columna, y la vista con sus mismas columnas."""
+
+    def setUp(self):
+        self.archivo = SUPABASE / "migrations" / f"{cc.MIGRACION_ANCHO_MIN}.sql"
+        self.texto = self.archivo.read_text(encoding="utf-8")
+        self.sql = _plano(self.texto)
+        self.franja = _plano((SUPABASE / "migrations" / "20261020164715_rio_cauce_mapa_franja.sql").read_text(
+            encoding="utf-8"))
+        self.schema = (SUPABASE / "schema.sql").read_text(encoding="utf-8")
+        inicio = self.schema.index("-- H) FRANJA DE ATENCIÓN")
+        self.seccion_h = _plano(self.schema[inicio:self.schema.index("-- I) ZONAS QUE PODRÍAN INUNDARSE", inicio)])
+
+    def _vista(self, sql):
+        """(lista de columnas, el lateral que calcula ancho_m) de rio_cauce_mapa."""
+        m = re.search(r"create or replace view rio_cauce_mapa with \(security_invoker = true\) as select (.*?) "
+                      r"from rio_cauce c cross join lateral \((.*?)\) a;", sql)
+        self.assertIsNotNone(m)
+        return m.group(1), m.group(2)
+
+    def test_nombre_orden_e_idempotente(self):
+        self.assertTrue(self.archivo.is_file())
+        self.assertGreater(self.archivo.name, "20261222000000_aviso_quebrada.sql")
+        self.assertTrue((SUPABASE / "migrations" / "20261222000000_aviso_quebrada.sql").is_file())
+        sin_textos = re.sub(r"'[^']*'", "''", self.sql)
+        permitidas = (r"alter table rio_cauce add column if not exists ancho_min_m smallint "
+                      r"check \(ancho_min_m between 60 and 1000\)$",
+                      r"comment on column rio_cauce\.ancho_min_m is ''$",
+                      r"create or replace view rio_cauce_mapa with \(security_invoker = true\) as select ",
+                      r"revoke all on rio_cauce_mapa from anon, authenticated$",
+                      r"grant select on rio_cauce_mapa to anon, authenticated$",
+                      r"comment on view rio_cauce_mapa is ''( '')*$")
+        sentencias = [s.strip() for s in sin_textos.split(";") if s.strip()]
+        self.assertEqual(len(sentencias), len(permitidas))
+        for s, p in zip(sentencias, permitidas):
+            self.assertRegex(s, "^" + p)
+        self.assertNotRegex(sin_textos.lower(), r"\b(drop|truncate|insert|update|delete)\b|alter view")
+        self.assertIn("Idempotente", self.texto)
+        # el check es el que revisa el cargador
+        self.assertIn(f"between {cc.ANCHO_MIN_M} and {cc.ANCHO_MAX_M}", self.sql)
+
+    def test_la_vista_conserva_sus_columnas_y_toma_el_mayor(self):
+        columnas_antes, ancho_antes = self._vista(self.franja)
+        columnas, ancho = self._vista(self.sql)
+        # create or replace view exige las mismas columnas, en el mismo orden y del mismo tipo
+        self.assertEqual(columnas, columnas_antes)
+        caso = ("case " + " ".join(f"when c.km < {tope} then {m}" for tope, m in cc.ANCHOS_POR_KM)
+                + f" else {cc.ANCHO_LARGO_M} end")
+        self.assertEqual(ancho_antes, f"select ({caso})::int as ancho_m")
+        self.assertEqual(ancho, f"select greatest({caso}, coalesce(c.ancho_min_m, 0))::int as ancho_m")
+        self.assertIn("with (security_invoker = true)", self.sql)
+        self.assertIn("revoke all on rio_cauce_mapa from anon, authenticated; "
+                      "grant select on rio_cauce_mapa to anon, authenticated;", self.sql)
+        self.assertIn("250 m si km >= 200, ' 'o rio_cauce.ancho_min_m si es mayor). '", self.sql)
+
+    def test_schema_igual_a_la_migracion(self):
+        # sección H: la vista, sus permisos y los comentarios de la vista y de la columna
+        self.assertEqual(self._vista(self.seccion_h), self._vista(self.sql))
+        for patron in (r"comment on column rio_cauce\.ancho_min_m is '[^']*';", r"comment on view rio_cauce_mapa is [^;]*;",
+                       r"revoke all on rio_cauce_mapa from anon, authenticated;",
+                       r"grant select on rio_cauce_mapa to anon, authenticated;"):
+            [en_migracion] = re.findall(patron, self.sql)
+            self.assertEqual(re.findall(patron, self.seccion_h), [en_migracion], patron)
+        # la tabla de la sección E trae la columna al final, como queda en la BD
+        self.assertIn("ts_carga timestamptz not null default now(), ancho_min_m smallint check (ancho_min_m between 60 "
+                      "and 1000) );", _plano(self.schema))
+        self.assertRegex(self.schema, r"\n--   20261222130000 rio_cauce_ancho_min +\(pendiente de aplicar\) +"
+                                      r"rio_cauce\.ancho_min_m ")
+
+
 class TestAliasReal(unittest.TestCase):
     def test_archivo_del_repo(self):
         alias = cc.leer_alias()
@@ -1337,7 +1607,8 @@ class TestAliasReal(unittest.TestCase):
             self.assertNotIn(origen, alias["rios"])
         for clave, a in alias["rios"].items():
             self.assertEqual(clave, cc.slug(clave), clave)
-            self.assertTrue(a.get("nombre") or a.get("sin_trazo") or a.get("radio_m") or a.get("nota"), clave)
+            self.assertTrue(a.get("nombre") or a.get("sin_trazo") or a.get("radio_m") or a.get("nota")
+                            or a.get("ancho_min_m"), clave)
             if a.get("capa"):
                 self.assertIn(a["capa"], ar.CAPAS)
         self.assertIn("sin_trazo", alias["rios"]["titicaca"])
@@ -1349,6 +1620,32 @@ class TestAliasReal(unittest.TestCase):
         self.assertIn("Puente Sanchez Cerro", piura["nota"])
         self.assertNotIn("radio_m", piura)
         self.assertNotIn("sin_trazo", piura)
+
+    def test_ancho_minimo_del_repo(self):
+        # medidos por una orilla, el San Alejandro bajó de 250 a 120 m y el Tulumayo de 120 a 60 m: la franja dejaba
+        # fuera al pueblo de San Alejandro (205 m), a Vitoc (106 m) y a La Esperanza (94 m). Su mínimo es el ancho
+        # que tenían con las dos orillas
+        alias = cc.leer_alias()
+        self.assertEqual(cc.errores_alias(alias), [])
+        minimos = {c: a["ancho_min_m"] for b in ("rios", "solo_trazo") for c, a in alias[b].items() if "ancho_min_m" in a}
+        self.assertEqual(minimos, {"san_alejandro": 250, "tulumayo": 120})
+        km = {}
+        for rio, minimo in minimos.items():
+            fc = json.loads((cc.COPIAS / f"{rio}.geojson").read_text(encoding="utf-8"))
+            registros = [f["geometry"]["coordinates"] for f in fc["features"]]
+            lineas = [l for ls in registros for l in ls]
+            km[rio] = round(cc.longitud_km(lineas) - sum(cc.km_dos_orillas(ls) for ls in registros) / 2, 2)
+            self.assertLess(cc.ancho_franja(km[rio]), minimo, rio)                         # el mínimo sube la franja
+            self.assertEqual(cc.ancho_franja(round(cc.longitud_km(lineas), 2)), minimo, rio)   # con las dos orillas
+            self.assertEqual(cc.ancho_franja(km[rio], minimo), minimo, rio)
+        self.assertEqual(km, {"san_alejandro": 163.7, "tulumayo": 37.12})
+        for texto in ("llanura amazónica", "pueblo de San Alejandro (a 205 m"):
+            self.assertIn(texto, alias["rios"]["san_alejandro"]["ancho_por_que"])
+        for texto in ("dos orillas, a unos 63 m", "Vitoc (a 106 m", "La Esperanza (94 m)"):
+            self.assertIn(texto, alias["rios"]["tulumayo"]["ancho_por_que"])
+        nota = json.loads(cc.ALIAS_ARCHIVO.read_text(encoding="utf-8"))["_nota"]
+        for opcion in ("ancho_min_m", "ancho_por_que", cc.MIGRACION_ANCHO_MIN):
+            self.assertIn(opcion, nota)
 
     def test_solo_trazo_del_repo_y_sus_copias(self):
         # Trujillo, Chiclayo y Cusco no tenían ningún río trazado, Baños del Inca y Llacanora leían el Mashcón

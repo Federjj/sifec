@@ -92,6 +92,18 @@ copia y el dibujo guardan todas las líneas. Sin esto el San Juan con el Chico y
 248 km y pasaba los 200 km con los que rio_cauce_mapa ensancha la franja de 120 a 250 m. Lo declarado
 por IGN también cuenta las dos orillas.
 
+Franja de atención (rio_cauce_mapa.ancho_m: la banda que la web dibuja a cada lado del trazo con el río en
+alerta o emergencia; no es un mapa de inundación): sale del largo (60 m si km < 50, 120 m si km < 200,
+250 m si no) o de ancho_min_m de la entrada del río en cauces_alias.json, si es mayor (migración
+20261222130000_rio_cauce_ancho_min). El largo no dice todo el ancho: medido por una orilla, el San
+Alejandro (163,7 km, llanura amazónica) bajaba a 120 m y dejaba fuera al pueblo de San Alejandro, a 205 m,
+y el Tulumayo (37,12 km, dos orillas a unos 63 m) a 60 m, sin Vitoc ni La Esperanza. ancho_min_m es un
+entero de 60 a 1000 (el check de la columna) y va siempre con su motivo en ancho_por_que: si no, el
+cargador no corre (errores_alias). La fila lo guarda en rio_cauce.ancho_min_m, nulo sin mínimo (quitarlo
+del alias lo quita de la fila). La prueba en seco muestra el ancho de cada río con mínimo y, si la columna
+existe, cuáles cambian en rio_cauce; sin la columna lo dice, y --aplicar no escribe nada hasta aplicar la
+migración.
+
 Validación (la prueba en seco la muestra por río; nada se escribe si falla):
   - alguna estación a menos de 300 m del trazo (si no: alias con radio_m o --forzar; las demás
     estaciones lejos se avisan, p. ej. Jesús Túnel a 865 m: coordenada del túnel, no del cauce);
@@ -161,6 +173,10 @@ JUNTO_M = 300           # y si cada una corre al menos esto al costado de la otr
 PASO_M = 10             # cada cuánto se mira una línea al medir lo que corre junto a la otra orilla
 KM_JUNTO_A_SI = 1.0     # IGN: una línea abierta que corre esto junto a sí misma, y un cuarto de su largo, se avisa
 KM_MIN, KM_MAX = 0.5, 1.5   # km del trazo frente a lo declarado por la capa
+ANCHO_MIN_M, ANCHO_MAX_M = 60, 1000   # ancho_min_m del alias: lo que acepta el check de rio_cauce.ancho_min_m
+# franja de rio_cauce_mapa por el largo (migraciones rio_cauce_mapa_franja y rio_cauce_ancho_min): (km menor que, m)
+ANCHOS_POR_KM = ((50, 60), (200, 120))
+ANCHO_LARGO_M = 250     # 200 km o más
 LAT_PERU, LON_PERU = (-18.5, 0.1), (-81.5, -68.5)
 TITULO_AVISO = re.compile(r"R[IÍ]O\s+(.+?)\s+-\s+ESTACI[OÓ]N\s+(.+?)\s*$", re.IGNORECASE)
 
@@ -510,6 +526,42 @@ def alias_por_rio(objetivos: list[Objetivo], alias: dict) -> dict:
     return salida
 
 
+def ancho_franja(km: float, minimo: int | None = None) -> int:
+    """
+    Metros a cada lado del trazo de la franja de rio_cauce_mapa (ancho_m): los de su largo (ANCHOS_POR_KM) o el
+    mínimo de su entrada del alias (ancho_min_m) si es mayor. La regla de la vista, para la prueba en seco.
+    """
+    por_largo = next((m for tope, m in ANCHOS_POR_KM if km < tope), ANCHO_LARGO_M)
+    return max(por_largo, minimo or 0)
+
+
+def ancho_minimo(entrada: dict) -> tuple[int | None, str | None]:
+    """
+    (ancho_min_m, error) de una entrada de cauces_alias.json: el ancho mínimo de la franja en metros a cada lado
+    del trazo, un entero de ANCHO_MIN_M a ANCHO_MAX_M (el check de la columna) que va con su motivo en
+    ancho_por_que. (None, None) sin ancho_min_m; (None, 'qué falla') si no sirve.
+    """
+    v = entrada.get("ancho_min_m") if isinstance(entrada, dict) else None
+    if v is None:
+        return None, None
+    if isinstance(v, bool) or not isinstance(v, int) or not ANCHO_MIN_M <= v <= ANCHO_MAX_M:
+        return None, f"ancho_min_m {v!r}: debe ser un entero de {ANCHO_MIN_M} a {ANCHO_MAX_M} (metros a cada lado del trazo)"
+    if not isinstance(entrada.get("ancho_por_que"), str) or not entrada["ancho_por_que"].strip():
+        return None, f"ancho_min_m {v} sin ancho_por_que: di por qué la franja de ese río debe ser más ancha"
+    return v, None
+
+
+def errores_alias(alias: dict) -> list[str]:
+    """Las entradas de 'rios' y 'solo_trazo' cuyo ancho_min_m no sirve ('tulumayo: ancho_min_m 120 sin ...')."""
+    salida = []
+    for bloque in ("rios", "solo_trazo"):
+        for clave, entrada in sorted((alias.get(bloque) or {}).items()):
+            error = ancho_minimo(entrada)[1]
+            if error:
+                salida.append(f"{bloque}.{clave}: {error}")
+    return salida
+
+
 def titulo_aviso(titulo: str) -> tuple[str, str] | None:
     """'INCREMENTO DEL CAUDAL DEL RÍO MASHCÓN - ESTACIÓN MASHCÓN' -> ('MASHCÓN', 'MASHCÓN')."""
     m = TITULO_AVISO.search(titulo or "")
@@ -704,6 +756,11 @@ class Resultado:
     @property
     def dist_min_m(self) -> float | None:
         return min((d["m"] for d in self.distancias), default=None)
+
+    @property
+    def ancho_min_m(self) -> int | None:
+        """Ancho mínimo de la franja de su entrada del alias; None sin mínimo o si no sirve (errores_alias)."""
+        return ancho_minimo(self.alias)[0]
 
 
 def _capas_para(alias: dict) -> list[Capa]:
@@ -1065,17 +1122,23 @@ group by a.ce, a.titulo, e.nombre, e.departamento, e.lat, e.lon
 """
 SQL_VIGILADOS = "select id, rio_ana, estacion_ana from rio_vigilado"
 SQL_EXISTENTES = "select rio_ana, capa, km from rio_cauce order by rio_ana"
+SQL_EXISTENTES_ANCHO = "select rio_ana, capa, km, ancho_min_m from rio_cauce order by rio_ana"
 SQL_HAY_TABLA = "select to_regclass('public.rio_cauce') is not null"
+# migración rio_cauce_ancho_min: sin la columna la prueba en seco lo dice y --aplicar no escribe
+SQL_HAY_ANCHO_MIN = ("select exists (select 1 from information_schema.columns where table_schema = 'public' "
+                     "and table_name = 'rio_cauce' and column_name = 'ancho_min_m')")
+MIGRACION_ANCHO_MIN = "20261222130000_rio_cauce_ancho_min"
 SQL_UPSERT = """
 insert into rio_cauce (rio_ana, rio, nombre, departamento, estaciones, estaciones_senamhi, capa, nombre_capa, codigos,
                        tramos, km, km_declarado, dist_estacion_m, distancias, alias, nota, geom, geom_lejos,
-                       fuente, fuente_url, licencia, atribucion, fecha_fuente, url_consulta, bytes)
+                       fuente, fuente_url, licencia, atribucion, fecha_fuente, url_consulta, bytes, ancho_min_m)
 values (%(rio_ana)s, %(rio)s, %(nombre)s, %(departamento)s, %(estaciones)s, %(estaciones_senamhi)s, %(capa)s,
         %(nombre_capa)s, %(codigos)s, %(tramos)s, %(km)s, %(km_declarado)s, %(dist_estacion_m)s, %(distancias)s::jsonb,
         %(alias)s, %(nota)s,
         st_multi(st_setsrid(st_geomfromgeojson(%(geom)s), 4326)),
         st_multi(st_simplifypreservetopology(st_setsrid(st_geomfromgeojson(%(geom)s), 4326), 0.00045)),
-        %(fuente)s, %(fuente_url)s, %(licencia)s, %(atribucion)s, %(fecha_fuente)s, %(url_consulta)s, %(bytes)s)
+        %(fuente)s, %(fuente_url)s, %(licencia)s, %(atribucion)s, %(fecha_fuente)s, %(url_consulta)s, %(bytes)s,
+        %(ancho_min_m)s)
 on conflict (rio_ana) do update set
   rio = excluded.rio, nombre = excluded.nombre, departamento = excluded.departamento,
   -- sin --reemplazar-estaciones las listas se suman a las que ya tenía (caudal_actual solo guarda ayer y hoy)
@@ -1089,7 +1152,9 @@ on conflict (rio_ana) do update set
   dist_estacion_m = excluded.dist_estacion_m, distancias = excluded.distancias, alias = excluded.alias,
   nota = excluded.nota, geom = excluded.geom, geom_lejos = excluded.geom_lejos, fuente = excluded.fuente,
   fuente_url = excluded.fuente_url, licencia = excluded.licencia, atribucion = excluded.atribucion,
-  fecha_fuente = excluded.fecha_fuente, url_consulta = excluded.url_consulta, bytes = excluded.bytes, ts_carga = now()
+  fecha_fuente = excluded.fecha_fuente, url_consulta = excluded.url_consulta, bytes = excluded.bytes,
+  -- nulo sin mínimo en el alias: quitarlo de cauces_alias.json lo quita de la fila
+  ancho_min_m = excluded.ancho_min_m, ts_carga = now()
 """
 SQL_PODAR = "delete from rio_cauce where not (rio_ana = any(%s))"
 
@@ -1099,10 +1164,11 @@ def _dicts(cur) -> list[dict]:
     return [dict(zip(cols, fila)) for fila in cur.fetchall()]
 
 
-def leer_bd(conn) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
+def leer_bd(conn) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], bool]:
     """
-    (estaciones de ANA, avisos por estación y título, rio_vigilado, filas que ya hay en rio_cauce, red
-    hidrométrica de SENAMHI: vacía si falta la tabla).
+    (estaciones de ANA, avisos por estación y título, rio_vigilado, filas que ya hay en rio_cauce (con su
+    ancho_min_m si la columna existe), red hidrométrica de SENAMHI: vacía si falta la tabla, si rio_cauce tiene
+    la columna ancho_min_m).
     """
     with conn.cursor() as cur:
         cur.execute(SQL_CAUDAL)
@@ -1112,16 +1178,18 @@ def leer_bd(conn) -> tuple[list[dict], list[dict], list[dict], list[dict], list[
         cur.execute(SQL_VIGILADOS)
         vigilados = _dicts(cur)
         cur.execute(SQL_HAY_TABLA)
-        existentes = []
+        existentes, con_ancho_min = [], False
         if cur.fetchone()[0]:
-            cur.execute(SQL_EXISTENTES)
+            cur.execute(SQL_HAY_ANCHO_MIN)
+            con_ancho_min = bool(cur.fetchone()[0])
+            cur.execute(SQL_EXISTENTES_ANCHO if con_ancho_min else SQL_EXISTENTES)
             existentes = _dicts(cur)
         cur.execute(SQL_HAY_RED)
         red = []
         if cur.fetchone()[0]:
             cur.execute(SQL_RED)
             red = _dicts(cur)
-    return caudal, avisos, vigilados, existentes, red
+    return caudal, avisos, vigilados, existentes, red, con_ancho_min
 
 
 def fila(r: Resultado) -> dict:
@@ -1129,11 +1197,15 @@ def fila(r: Resultado) -> dict:
     La fila de rio_cauce (geometrías como GeoJSON para st_geomfromgeojson). Un río sin estación
     (solo_trazo) queda con estaciones y estaciones_senamhi vacías, distancias [] y dist_estacion_m nulo;
     su alias solo si el nombre en la capa no es el mismo río ('Río Moche' para 'Moche' no lo es).
+    ancho_min_m: el de su entrada del alias o nulo; ValueError si no sirve (main lo revisa antes, errores_alias).
     """
     o = r.objetivo
     alias = r.alias.get("nombre")
     if o.solo_trazo and alias and nombre_normalizado(alias) == nombre_normalizado(o.rio):
         alias = None
+    ancho_min, error = ancho_minimo(r.alias)
+    if error:
+        raise ValueError(f"{o.rio_ana}: {error} (cauces_alias.json)")
     return {
         "rio_ana": o.rio_ana, "rio": o.rio, "nombre": r.nombre,
         "departamento": ", ".join(sorted(o.departamentos)) or "s.d.",
@@ -1145,7 +1217,7 @@ def fila(r: Resultado) -> dict:
         "geom": json.dumps({"type": "MultiLineString", "coordinates": r.lineas}),
         "fuente": r.capa.fuente, "fuente_url": r.capa.fuente_url, "licencia": ana_rios.LICENCIA,
         "atribucion": r.capa.atribucion, "fecha_fuente": r.capa.fecha_fuente,
-        "url_consulta": r.url_consulta, "bytes": r.bytes,
+        "url_consulta": r.url_consulta, "bytes": r.bytes, "ancho_min_m": ancho_min,
     }
 
 
@@ -1178,10 +1250,21 @@ def linea_resumen(r: Resultado) -> str:
     origen = " [copia]" if r.desde_copia else ""
     texto = (f"{estado:<10} {o.rio_ana:<22} {r.capa.clave:<9} '{r.nombre_capa}' {len(r.tramos)} tramos "
              f"{r.km} km{decl} | {dist}{origen}")
-    return texto + "".join(f"\n{'':11}- {a}" for a in r.avisos)
+    minimo = r.ancho_min_m
+    franja = (f"\n{'':11}franja de {ancho_franja(r.km, minimo)} m a cada lado del trazo (ancho_min_m {minimo} m; "
+              f"por su largo, {ancho_franja(r.km)} m): {r.alias['ancho_por_que']}") if minimo else ""
+    return texto + "".join(f"\n{'':11}- {a}" for a in r.avisos) + franja
 
 
-def resumen(resultados: list[Resultado], existentes: list[dict]) -> str:
+def _texto_minimo(m: int | None) -> str:
+    return f"{m} m" if m else "sin mínimo"
+
+
+def resumen(resultados: list[Resultado], existentes: list[dict], con_ancho_min: bool = False) -> str:
+    """
+    Los totales de la corrida frente a rio_cauce (existentes: rio_ana, capa, km y, con con_ancho_min, el
+    ancho_min_m guardado): ríos nuevos, los que sobran y los que tienen o cambian el ancho mínimo de la franja.
+    """
     ok = [r for r in resultados if r.ok and not r.avisos and not r.objetivo.solo_trazo]
     con_aviso = [r for r in resultados if r.ok and r.avisos and not r.objetivo.solo_trazo]
     solo = [r for r in resultados if r.ok and r.objetivo.solo_trazo]
@@ -1200,6 +1283,17 @@ def resumen(resultados: list[Resultado], existentes: list[dict]) -> str:
     if sobran:
         partes.append(f"en rio_cauce pero ya sin estación ni aviso ni solo_trazo ({len(sobran)}; se borran solo con "
                       "--podar): " + ", ".join(sobran))
+    con_minimo = [r for r in resultados if r.ok and r.ancho_min_m]
+    if con_minimo:
+        partes.append(f"ancho mínimo de la franja ({len(con_minimo)}, cauces_alias.json): " + ", ".join(
+            f"{r.objetivo.rio_ana} {r.ancho_min_m} m (por su largo, {ancho_franja(r.km)} m)" for r in con_minimo))
+    if con_ancho_min:
+        guardado = {e["rio_ana"]: e.get("ancho_min_m") for e in existentes}
+        cambian = [(r.objetivo.rio_ana, guardado[r.objetivo.rio_ana], r.ancho_min_m) for r in resultados
+                   if r.ok and r.objetivo.rio_ana in guardado and guardado[r.objetivo.rio_ana] != r.ancho_min_m]
+        if cambian:
+            partes.append(f"ancho_min_m que cambia en rio_cauce ({len(cambian)}): " + ", ".join(
+                f"{rio} de {_texto_minimo(antes)} a {_texto_minimo(despues)}" for rio, antes, despues in cambian))
     return "\n".join(partes)
 
 
@@ -1227,11 +1321,17 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with conectar() as conn:
-            caudal, avisos, vigilados, existentes, red = leer_bd(conn)
+            caudal, avisos, vigilados, existentes, red, con_ancho_min = leer_bd(conn)
     except RuntimeError as e:
         log.error("%s Corre el cargador dentro del contenedor worker.", e)
         return 2
     alias = leer_alias()
+    errores = errores_alias(alias)
+    if errores:
+        for e in errores:
+            log.error("cauces_alias.json, %s", e)
+        log.error("Corrige el ancho mínimo en backend/data/rios/cauces_alias.json: no se buscó ningún río.")
+        return 1
     objetivos, notas = armar_objetivos(caudal, avisos, vigilados, alias, red)
     for n in notas:
         log.info("%s", n)
@@ -1263,8 +1363,12 @@ def main(argv: list[str] | None = None) -> int:
         print(linea_resumen(r), flush=True)
     if args.rio:     # con --rio se compara solo con ese río: las demás filas no "sobran"
         existentes = [e for e in existentes if e["rio_ana"] in {o.rio_ana for o in objetivos}]
-    print(resumen(resultados, existentes), flush=True)
+    print(resumen(resultados, existentes, con_ancho_min), flush=True)
     if not args.aplicar:
+        if not con_ancho_min:
+            log.warning("rio_cauce no tiene la columna ancho_min_m (ancho mínimo de la franja): aplica la migración "
+                        "%s (supabase/migrations/) antes de --aplicar; sin ella --aplicar no escribe nada.",
+                        MIGRACION_ANCHO_MIN)
         log.info("Prueba en seco: no se escribió nada. Usa --aplicar para guardar.")
         return 0
 
@@ -1276,6 +1380,11 @@ def main(argv: list[str] | None = None) -> int:
                 cur.execute(SQL_HAY_TABLA)
                 if not cur.fetchone()[0]:
                     log.error("Falta la tabla rio_cauce: aplica antes la migración rio_cauce (supabase/migrations/).")
+                    return 2
+                cur.execute(SQL_HAY_ANCHO_MIN)
+                if not cur.fetchone()[0]:
+                    log.error("Falta la columna ancho_min_m de rio_cauce: aplica antes la migración %s "
+                              "(supabase/migrations/). No se escribió nada.", MIGRACION_ANCHO_MIN)
                     return 2
             borrados = aplicar(conn, filas, conservar, podar=args.podar,
                                reemplazar_estaciones=args.reemplazar_estaciones)
