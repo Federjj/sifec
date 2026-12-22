@@ -1049,6 +1049,34 @@ class TestFuentes(unittest.TestCase):
         self.assertNotIn("SIFEC no tiene aquí ríos", titular)
         self.assertTrue(titular.startswith("Cajamarca: sin avisos de SENAMHI vigentes. No sabemos cómo están los ríos"), titular)
 
+    def test_solo_estaciones_de_rio_bajo_no_dan_calma(self):
+        # Loreto: ANA solo midió Enapu, de vaciante (umbral_emergencia < umbral_alerta). Un río bajo no dice nada de
+        # una crecida: sin_dato como en la web (riosZona "solo_bajas") y la app (SOLO_BAJAS), aunque haya lluvia
+        enapu = _caudal("Enapu", "Amazonas", "LORETO", 92.1, 90.0, 87.0, unidad="m.s.n.m")
+        ana = [*ANA, {"departamento": "LORETO", "ultima": "2026-10-14 06:00", "captura": TS}]
+        lluvia = [*LLUVIA_ESTACIONES, _lluvia("SAN ROQUE", "LORETO", 0.0)]
+        i = _insumos("Loreto", alertas=[], caudales=[enapu], ana=ana, lluvia=lluvia, rios=[])
+        self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["ana"]))
+        self.assertEqual(i["rios"]["con_nivel_de_alerta"], 0)
+        self.assertEqual(i["faltan"][0]["texto"], "No sabemos cómo están los ríos: las estaciones de ANA medidas en "
+                                                  "Loreto solo tienen nivel de alerta por río bajo.")
+        titular, _ = tarea.titular_reglas(i)
+        self.assertIn("solo tienen nivel de alerta por río bajo", titular)
+        self.assertNotIn("no lo pasa", titular)
+        # con una estación de crecida medida, el río sí está cubierto
+        tamshiyacu = _caudal("Tamshiyacu", "Amazonas", "LORETO", 110.0, 117.0, 118.0, unidad="m.s.n.m")
+        i = _insumos("Loreto", alertas=[], caudales=[enapu, tamshiyacu], ana=ana, lluvia=lluvia, rios=[])
+        self.assertEqual((i["nivel"], i["faltan"], i["rios"]["con_nivel_de_alerta"]), ("normal", [], 1))
+        # la hidrometría de SENAMHI toda en normal hace las veces de ANA, como con ANA sin datos
+        hidro = [_hidro("REQUENA", "Ucayali", "Loreto", "normal")]
+        i = _insumos("Loreto", alertas=[], caudales=[enapu], ana=ana, lluvia=lluvia, rios=[], hidro=hidro)
+        self.assertEqual((i["nivel"], i["faltan"]), ("normal", []))
+        # y si marca algo, se dice con la falta
+        hidro = [_hidro("REQUENA", "Ucayali", "Loreto", "naranja")]
+        i = _insumos("Loreto", alertas=[], caudales=[enapu], ana=ana, lluvia=lluvia, rios=[], hidro=hidro)
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertIn("SENAMHI marca en naranja su estación Requena, del río Ucayali.", i["faltan"][0]["texto"])
+
     def test_estacion_que_reporta_una_vez_al_dia_sigue_valiendo(self):
         # Pucallpa reporta a las 07:00: con ANA respondiendo, la lectura de ayer todavía es la del río
         pucallpa = {**_caudal("Pucallpa", "Ucayali", "UCAYALI", 140.5, 143.0, 145.0, unidad="m.s.n.m", hora="07:00"),

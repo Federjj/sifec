@@ -500,6 +500,12 @@ def nivel_de_alertas(alertas: list[dict]) -> str:
     return "normal"
 
 
+def _de_nivel_bajo(c: dict) -> bool:
+    """Estación de vaciante (umbral_emergencia < umbral_alerta: Enapu en Loreto), como deNivelBajo (lib/salud.js)."""
+    ua, ue = c.get("umbral_alerta"), c.get("umbral_emergencia")
+    return ua is not None and ue is not None and ue < ua
+
+
 def _estado_crecida(c: dict) -> str | None:
     """
     Estado de una estación de ANA con umbrales de crecida, como textoRio (lib/lenguaje.js):
@@ -738,6 +744,15 @@ def _falta(fuente: str, afecta_nivel: bool, texto: str, corto: str) -> dict:
     return {"fuente": fuente, "afecta_nivel": afecta_nivel, "texto": texto, "corto": corto}
 
 
+def _con_marca(falta: dict, marcan: list[dict]) -> dict:
+    """La falta de ANA con lo que marca la hidrometría de SENAMHI, si marca algo (_marca_senamhi)."""
+    if marcan:
+        texto, corto = _marca_senamhi(marcan)
+        falta.update(texto=f"{falta['texto']} {texto}", corto_senamhi=corto,
+                     senamhi=[{"estacion": e["estacion"], "rio": e["rio"], "nivel": e["nivel"]} for e in marcan[:5]])
+    return falta
+
+
 def _marca_senamhi(marcan: list[dict]) -> tuple[str, str]:
     """
     (texto, corto) de las estaciones de la hidrometría de SENAMHI con lectura reciente en amarillo,
@@ -898,9 +913,12 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
             if a.get("cercana"):
                 sobre_ref[a["referencia"]]["cercana"] = True
 
-    # Cobertura: ríos con nivel de alerta de ANA y estaciones de lluvia con dato de las últimas 3 h.
+    # Cobertura: ríos con nivel de alerta de crecida de ANA y estaciones de lluvia con dato de las últimas 3 h.
+    # Una estación de vaciante no dice nada de una crecida: va aparte (bajas_medidas) y no cubre el río.
     estados = {c["estacion"]: _estado_crecida(c) for c in caudales}
-    con_umbral = [c for c in caudales if c.get("umbral_alerta") is not None and c.get("valor") is not None]
+    con_umbral = [c for c in caudales if c.get("umbral_alerta") is not None and c.get("valor") is not None
+                  and not _de_nivel_bajo(c)]
+    bajas_medidas = [c for c in caudales if c.get("valor") is not None and _de_nivel_bajo(c)]
     rios = {
         "estaciones": len(caudales),
         "con_nivel_de_alerta": len(con_umbral),
@@ -954,12 +972,15 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
             cuando = f" desde {_momento(ultima_ana, ahora)}"
             falta = _falta("ana", True, "No sabemos cómo están los ríos: ANA no publica datos de sus estaciones "
                                         f"en {depto}{cuando}.", f"ríos sin datos de ANA{cuando}")
-        if falta and marcan:
-            texto, corto = _marca_senamhi(marcan)
-            falta.update(texto=f"{falta['texto']} {texto}", corto_senamhi=corto,
-                         senamhi=[{"estacion": e["estacion"], "rio": e["rio"], "nivel": e["nivel"]} for e in marcan[:5]])
         if falta:
-            faltan.append(falta)
+            faltan.append(_con_marca(falta, marcan))
+    # Si ANA solo midió estaciones de vaciante (Enapu en Loreto), no se puede decir que los ríos estén
+    # normales (la web: zonaAhora.js riosZona "solo_bajas"; la app: Semaforo.kt RiosZona.SOLO_BAJAS). La
+    # hidrometría de SENAMHI toda en normal hace sus veces, como arriba.
+    if bajas_medidas and not con_umbral and not senamhi_sin_marca and not any(f["fuente"] == "ana" for f in faltan):
+        faltan.append(_con_marca(_falta("ana", True, "No sabemos cómo están los ríos: las estaciones de ANA medidas en "
+                                                     f"{depto} solo tienen nivel de alerta por río bajo.",
+                                        "ANA solo midió estaciones de río bajo"), marcan))
     if fuentes["avisos"]:
         cuando = _cuando(fuentes["avisos"], ahora)
         faltan.append(_falta("avisos", True, f"No pudimos leer los avisos de SENAMHI{cuando}.",
