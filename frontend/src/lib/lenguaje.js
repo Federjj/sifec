@@ -10,7 +10,7 @@
 //   Lluvia      escala horaria de AEMET como referencia (no hay escala oficial internacional)
 //   Referencia  la que SENAMHI usa para cada estación (1 h y 6 h); no es un aviso oficial
 //   "Atento" (80 % del umbral o menos de 0.5 m) y lo de meses secos son criterios de SIFEC.
-import { MESES, diaLegible, diasDesde, fechaPeru } from "./tiempo.js";
+import { MESES, desdeCuando, diaLegible, diasDesde, fechaPeru, hhmmPeru, isoPeru } from "./tiempo.js";
 import { cifra } from "./formato.js";
 import { CERCA_NORMAL_HEX, LLUVIA_HEX, SECO_HEX } from "../map/palette.js";
 
@@ -254,6 +254,47 @@ export function lecturaRio(c) {
   return c.fecha ? `${diaLegible(c.fecha)} ${c.hora ?? ""} (ANA)`.replace("  ", " ") : null;
 }
 
+// "desde las 18:00" (hoy), "desde ayer a las 18:00" o "desde el 18 dic 18:00": desde la última lectura de
+// una estación, siempre con su hora (desdeCuando la omite antes de ayer). En hora de Perú.
+export function desdeLectura(iso, hoy = fechaPeru()) {
+  const d = desdeCuando(iso, hoy);
+  return d.startsWith("desde el ") ? `${d} ${hhmmPeru(iso)}` : d;
+}
+
+// Una estación sin medición reciente, con la fecha de su propia última lectura (`iso`): "Estación Mashcón
+// (ANA): sin datos desde el 18 dic 18:00." La fecha ya dice cuánto hace: sin "(hace 3 días)". Sin esa
+// fecha, "...: sin medición reciente."; sin el nombre de la estación, "ANA no tiene datos de esta estación...".
+export function sinDatosEstacion(estacion, iso = null, hoy = fechaPeru()) {
+  const desde = Number.isFinite(Date.parse(iso ?? "")) ? desdeLectura(iso, hoy) : null;
+  if (!estacion) return desde ? `ANA no tiene datos de esta estación ${desde}.` : "ANA no tiene una medición reciente de esta estación.";
+  return `Estación ${estacion} (ANA): ${desde ? `sin datos ${desde}` : "sin medición reciente"}.`;
+}
+
+// Lo que dice la regla vacía del medidor (components/MedidorCaudal.jsx) cuando no hay una medición que valga
+// hoy. En un corte largo de ANA (`corteLargo`, zona.anaLarga): la estación con la fecha de su propia última
+// lectura, sin "hace 3 días" ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00."; la del país la dice
+// la nota del corte) y, en la línea del reloj, solo cuánto marcó. Si no, como siempre: "Estación Mashcón (ANA):
+// sin medición reciente." y "Última lectura: 1 dic 19:00 (hace 17 días) · 0,13 m³/s".
+//   estacion  su nombre (o null); ultima: la última lectura del historial ({ valor, unidad, iso, texto }) o
+//   null; c: la fila de hoy, si la hay (una lectura vieja da la fecha cuando no hay `ultima`)
+// -> { sinMedicion, linea (la del reloj, o null), leer (lo que se suma para el lector de pantalla) }
+export function textosSinMedicion({ estacion = null, ultima = null, c = null, corteLargo = false, hoy = fechaPeru() } = {}) {
+  const valor = ultima?.valor != null ? `${cifra(ultima.valor)} ${unidadRio(ultima.unidad) ?? ""}`.trim() : null;
+  if (corteLargo) {
+    const desde = ultima?.iso ?? (c?.valor != null && c.fecha ? isoPeru(c.fecha, c.hora ?? "00:00") : null);
+    return {
+      sinMedicion: sinDatosEstacion(estacion, desde, hoy),
+      linea: valor ? `Última lectura: ${valor}` : null,
+      leer: valor ? ` ${conPunto(`Última lectura: ${valor}`)}` : "",
+    };
+  }
+  return {
+    sinMedicion: estacion ? `Estación ${estacion} (ANA): sin medición reciente.` : "ANA no tiene una medición reciente de esta estación.",
+    linea: ultima?.texto ? `${ultima.texto}${valor ? ` · ${valor}` : ""}` : null,
+    leer: ultima?.texto ? ` ${conPunto(ultima.texto)}` : "",
+  };
+}
+
 // Etiqueta y frase de textoRio en una línea ("En alerta. Pasó su nivel de alerta..."), sin repetir
 // la etiqueta cuando la frase ya empieza con ella: la de un río tranquilo o muy bajo lo hace, y el
 // histórico decía "Tranquilo. Tranquilo. Lleva 2,83 m³/s...".
@@ -290,8 +331,9 @@ const claveOracion = (o) =>
 // worker repite el titular entero y le suma la lluvia de la última hora y las fuentes: juntos se leía
 // todo dos veces. Si el detalle trae todas las oraciones del titular, va solo él; si no, el titular y
 // lo que el detalle agrega. `yaDicho`: textos que ya están a la vista (la frase de la zona de la
-// web), cuyas oraciones también se omiten. "" si no queda nada nuevo.
-export function resumenSinRepetir(titular, detalle, yaDicho = []) {
+// web), cuyas oraciones también se omiten. `omitir` (oración -> true): otras que ya se dijeron con
+// otras palabras (el corte largo de ANA, que la tarjeta dice una sola vez). "" si no queda nada nuevo.
+export function resumenSinRepetir(titular, detalle, yaDicho = [], { omitir = null } = {}) {
   const ot = oraciones(titular);
   const od = oraciones(detalle);
   const enDetalle = new Set(od.map(claveOracion));
@@ -300,7 +342,7 @@ export function resumenSinRepetir(titular, detalle, yaDicho = []) {
   const salida = [];
   for (const o of base) {
     const k = claveOracion(o);
-    if (vistas.has(k)) continue;
+    if (vistas.has(k) || omitir?.(o)) continue;
     vistas.add(k);
     salida.push(o);
   }

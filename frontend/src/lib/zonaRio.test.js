@@ -387,6 +387,7 @@ test("lectura vieja de ANA: nunca 'sin señales'; t en null, se dice de cuándo 
   assert.equal(e.sinMedicion, true);
   assert.equal(e.menciones[0].clave, "sin_ana");
   assert.match(e.menciones[0].texto, /^ANA no tiene una medición reciente de la estación de este río: la última es del 1 oct( 2026)?\.$/);
+  assert.equal(Date.parse(e.menciones[0].desde), Date.parse("2026-10-01T07:00:00-05:00"));
   assert.equal(fraseCorta(RIO, e).texto, "Río Mashcón: sin medición reciente de ANA.");
   assert.equal(tituloZona(e), "Sin medición reciente de ANA");
   assert.equal(notaZonas([{ rio: RIO, estado: e }]), "Río Mashcón no tiene medición reciente de ANA: no se puede decir si tiene señales. Toca una zona para ver qué pasó antes.");
@@ -443,4 +444,68 @@ test("aviso hidrológico que todavía no rige: no enciende la zona ni el río; s
   // hoy más tarde: "desde las 07:00"
   assert.equal(desdeDiaHora("2026-10-03T12:00:00Z", AHORA), "desde las 07:00");
   assert.equal(desdeDiaHora("2026-10-03T06:30:00Z", AHORA), "desde la 01:30");
+});
+
+test("corte largo de ANA: la mención sin_ana nombra la estación con la fecha de su propia última lectura", () => {
+  // AHORA es el 3 oct 01:00 de Lima; la lectura es del 1 oct 07:00 (42 h antes)
+  const vieja = { ...CAUDAL, fecha: "2026-10-01", hora: "07:00" };
+  const e = estadoZona({ caudal: vieja, ahora: AHORA, corteLargo: true });
+  // sin "hace": la fecha ya lo dice; la del país la dice la nota del corte ("...desde el 19 dic.")
+  assert.equal(e.menciones[0].texto, "Estación Mashcón (ANA): sin datos desde el 1 oct 07:00.");
+  assert.equal(e.menciones[0].deEstacion, true);
+  assert.equal(Date.parse(e.menciones[0].desde), Date.parse("2026-10-01T07:00:00-05:00"));
+  assert.doesNotMatch(e.menciones[0].texto, /hace|ANA no respondió/);
+  // el texto, nada más: el nivel, la t y lo demás son los de siempre
+  const corto = estadoZona({ caudal: vieja, ahora: AHORA });
+  assert.deepEqual({ ...e, menciones: [] }, { ...corto, menciones: [] });
+  // con ANA atrasada (ventana de 6 h)
+  const de18 = { ...CAUDAL, fecha: "2026-10-02", hora: "18:00" };
+  assert.equal(
+    estadoZona({ caudal: de18, ahora: AHORA, ventanaH: 6, corteLargo: true }).menciones[0].texto,
+    "Estación Mashcón (ANA): sin datos desde ayer a las 18:00."
+  );
+  // sin fila de hoy (caudal_actual vacía): la estación del río y, si se sabe, su última lectura
+  const sinFila = estadoZona({ caudal: null, ahora: AHORA, corteLargo: true, estacion: "Mashcón", ultima: "2026-10-01T12:00:00.000Z" });
+  assert.equal(sinFila.menciones[0].texto, "Estación Mashcón (ANA): sin datos desde el 1 oct 07:00.");
+  assert.equal(sinFila.menciones[0].desde, "2026-10-01T12:00:00.000Z");
+  assert.equal(estadoZona({ caudal: null, ahora: AHORA, corteLargo: true, estacion: "Mashcón" }).menciones[0].texto, "Estación Mashcón (ANA): sin medición reciente.");
+  assert.deepEqual(
+    { ...sinFila, menciones: [] },
+    { ...estadoZona({ caudal: null, ahora: AHORA }), menciones: [] }
+  );
+  // sin estación, o sin corte largo (un corte corto o el relevo detenido), los textos de siempre
+  assert.equal(estadoZona({ caudal: null, ahora: AHORA, corteLargo: true }).menciones[0].texto, "ANA no tiene una medición reciente de la estación de este río.");
+  assert.equal(
+    estadoZona({ caudal: null, ahora: AHORA, estacion: "Mashcón", ultima: "2026-10-01T12:00:00.000Z" }).menciones[0].texto,
+    "ANA no tiene una medición reciente de la estación de este río."
+  );
+  assert.match(
+    estadoZona({ caudal: { ...vieja, estacion: null }, ahora: AHORA, corteLargo: true }).menciones[0].texto,
+    /^ANA no tiene una medición reciente de la estación de este río: la última es del 1 oct( 2026)?\.$/
+  );
+  // una lectura al día no tiene mención, con o sin corte
+  assert.equal(estadoZona({ caudal: { ...CAUDAL, fecha: "2026-10-02", hora: "22:00" }, ahora: AHORA, corteLargo: true }).menciones.length, 0);
+});
+
+import { ultimasSinFila } from "./zonaRio.js";
+
+test("ultimasSinFila: la última lectura de la estación de cada río vigilado sin fila de hoy", async () => {
+  const rios = [
+    { id: "mashcon", estacion_ana: "Mashcón", rio_ana: "Mashcón" },
+    { id: "rimac", estacion_ana: "Puente Ñaña", rio_ana: "Rímac" },
+    { id: "sin_estacion", estacion_ana: null, rio_ana: null },
+    { id: "falla", estacion_ana: "Otra", rio_ana: "Otro" },
+  ];
+  const caudales = [{ estacion: "Puente Ñaña", rio: "Rímac", fecha: "2026-12-21", hora: "20:00", valor: 30 }];
+  const pedidas = [];
+  const pedir = async (estacion, rio) => {
+    pedidas.push(`${estacion}|${rio}`);
+    if (estacion === "Otra") throw new Error("sin red");
+    return { estacion, rio, fecha: "2026-12-18", hora: "18:00", valor: 0.2 };
+  };
+  assert.deepEqual(await ultimasSinFila(rios, caudales, pedir), { mashcon: "2026-12-18T23:00:00.000Z" });
+  // solo las estaciones sin fila, con el río de ANA (la misma clave de caché que el medidor)
+  assert.deepEqual(pedidas.sort(), ["Mashcón|Mashcón", "Otra|Otro"]);
+  assert.deepEqual(await ultimasSinFila(null, caudales, pedir), {});
+  assert.deepEqual(await ultimasSinFila(rios, caudales, async () => null), {});
 });

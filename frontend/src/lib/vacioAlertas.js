@@ -15,9 +15,13 @@
 //   sin_vigilancia  en esa zona SIFEC no tiene qué revisar (sin ríos con nivel de alerta de ANA, o
 //                   sin ríos ni estaciones de lluvia): no hay alertas posibles, y p.local lo dice
 // `notas`: lo que no se pudo leer en la fuente (textos de lib/salud.js, los mismos de la hoja "Tu zona
-// ahora" y del mapa). Las razones propias de la zona (sin mediciones de sus ríos, consulta fallida, la
-// lluvia sin revisar) no van como nota: ya las dice p.local, la frase de la zona sobre la lista.
-import { anaAtrasada, lectorFalla } from "./salud.js";
+// ahora" y del mapa; en todo el país, con ANA sin nada nuevo y sin falla, el de la capa de ríos). Las
+// razones propias de la zona (sin mediciones de sus ríos, consulta fallida, la lluvia sin revisar) no van
+// como nota: ya las dice p.local, la frase de la zona sobre la lista.
+// En un corte largo de ANA (lib/salud.js anaEnCorteLargo) la falla de ANA se dice una sola vez, con la fecha
+// de la lectura más nueva del país: "Los caudales de ANA no llegan a SIFEC desde el 19 dic." como nota o,
+// con la lista vacía, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 19 dic."
+import { anaAtrasada, anaEnCorteLargo, desdeElDia, lectorFalla, relevoAlDia, textoCorteLargo } from "./salud.js";
 import { desdeCuando, fechaPeru } from "./tiempo.js";
 
 // Qué fallas del latido tocan a cada fuente (como map/saludCapas.js para las capas del mapa).
@@ -61,18 +65,34 @@ const latidoListo = (p) => listo(p, "latido", conLatido(p) || Boolean(p?.errores
 // los caudales (o su respaldo del historial): una lectura de ANA del país, o la consulta fallida
 const riosListos = (p) => listo(p, "caudales", !sinLecturaPais(p) || Boolean(p?.errores?.caudales));
 
+// El corte largo de ANA: p.anaLarga (usePanorama) o, con la forma vieja de `p`, lib/salud.js anaEnCorteLargo.
+function corteLargo(p, ahora) {
+  if (typeof p?.anaLarga === "boolean") return p.anaLarga;
+  const ultimaPais = p?.frescura?.ana?.ultima ?? null;
+  const atrasada = typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, ultimaPais, ahora);
+  return anaEnCorteLargo(p?.salud, { ultimaPais, captura: p?.frescura?.ana?.captura ?? null, atrasada, ahora });
+}
+
 function revisionRios(p, { zona, depto, ahora }) {
-  const notas = fallasDe(p, FUENTES_ALERTAS.rios);
+  const hoy = fechaPeru(ahora);
+  const u = p?.frescura?.ana?.ultima ?? null;
+  // en un corte largo, la falla de ANA con una sola fecha, la del país: la de su latido ya lo dice así
+  const corte = corteLargo(p, ahora) ? { nota: textoCorteLargo(u, hoy), lista: `No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC${desdeElDia(u, hoy)}.` } : null;
+  const deAna = new Set((p?.fallasFuentes ?? []).filter((f) => f?.codigo === "ana").map((f) => f.texto));
+  const notas = [...new Set(fallasDe(p, FUENTES_ALERTAS.rios).map((t) => (corte && deAna.has(t) ? corte.nota : t)))];
   const conError = (extra) => ({ estado: "sin_revisar", notas: extra && !notas.includes(extra) ? [...notas, extra] : notas });
+  // sin revisar porque los caudales de ANA no llegan: la lista vacía lo dice con su fecha (vacioAlertas)
+  const porCorte = () => ({ ...conError(corte.nota), corte });
   // la consulta de los caudales falló y no hay ninguna lectura de antes
   const consultaFallida = () => Boolean(p?.errores?.caudales) && sinLecturaPais(p);
   if (zona === "mia" && depto) {
     // con la zona sin alertas, frasesEstado (lib/nivel.js) ya dijo por qué no hay nivel
     const m = p?.motivoSinDato;
     if (m === "rios_cargando") return { estado: "cargando", notas };
-    if (m === "rios_error" || m === "rios_sin_medicion") return conError();
+    if (m === "rios_error") return conError();
+    if (m === "rios_sin_medicion") return corte ? porCorte() : conError();
     // ríos conocidos sin ninguna lectura que el semáforo use (también con alertas de otro tipo)
-    if (p?.anaDesde || (p?.riosConocidos > 0 && !p?.riosConDato)) return conError();
+    if (p?.anaDesde || (p?.riosConocidos > 0 && !p?.riosConDato)) return corte ? porCorte() : conError();
     if (p?.riosConDato > 0) return { estado: "ok", notas };
     // sin ríos con nivel de alerta de crecida en la zona: frasesEstado lo sabe si su motivo es el de la
     // lluvia o si ANA solo midió estaciones de nivel bajo
@@ -83,10 +103,16 @@ function revisionRios(p, { zona, depto, ahora }) {
   // todo el país: con ANA atrasada no se afirma "no hay alertas de ríos" (como p.pais)
   if (!riosListos(p)) return { estado: "cargando", notas };
   if (consultaFallida()) return conError(TEXTO_CONSULTA_RIOS);
-  const atrasada =
-    (p?.fallasFuentes ?? []).some((f) => FUENTES_ALERTAS.rios.codigos.includes(f?.codigo)) ||
-    (typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, p?.frescura?.ana?.ultima ?? null, ahora));
-  return atrasada ? conError() : { estado: "ok", notas };
+  const porFalla = (p?.fallasFuentes ?? []).some((f) => FUENTES_ALERTAS.rios.codigos.includes(f?.codigo));
+  const porHora = typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, p?.frescura?.ana?.ultima ?? null, ahora);
+  if (!porFalla && !porHora) return { estado: "ok", notas };
+  // ANA no publica nada nuevo y quien la lee no anotó una falla (el relevo al día, o la ingesta que sí la
+  // leyó): lo dice, como la nota de la capa de ríos (map/saludCapas.js fallasCapa); si no, se leería como
+  // una falla de SIFEC. Con la ingesta detenida sin el relevo al día, ya lo dice su nota
+  const sifecAna = Boolean(p?.salud?.ingesta?.viejo) && !relevoAlDia(p?.salud);
+  if (corte) return porCorte();
+  if (porFalla || sifecAna) return conError();
+  return conError(`No llegan datos nuevos de ANA${u ? ` ${desdeCuando(u, hoy)}` : ""}.`);
 }
 
 function revisionLluvia(p, { zona, depto, hoy }) {
@@ -117,8 +143,9 @@ function revisionLluvia(p, { zona, depto, hoy }) {
   return { estado: "ok", notas };
 }
 
-// { rios: { estado, notas }, lluvia: { estado, notas } } para la zona elegida en la página
-// ("mia": el departamento `depto`; "pais": todo el país).
+// { rios: { estado, notas, corte? }, lluvia: { estado, notas } } para la zona elegida en la página
+// ("mia": el departamento `depto`; "pais": todo el país). `corte` ({ nota, lista }): los ríos no se
+// revisaron por un corte largo de ANA; la nota y lo que dice la lista vacía.
 export function revisionAlertas(p, { zona = "mia", depto = null, ahora = Date.now(), hoy = fechaPeru(ahora) } = {}) {
   return {
     rios: revisionRios(p, { zona, depto, ahora }),
@@ -145,7 +172,9 @@ const ambas = (cs) => cs.map((c) => ARTICULO[c]).join(" y "); // "los ríos y la
 // Qué dice la lista vacía con el filtro `tipo`:
 //   { mostrar: false }                   el filtro no tiene fuentes propias (solo avisos: los dice su sección)
 //   { mostrar: true, cargando: true, titulo }  alguna fuente todavía no se sabe ("Revisando los ríos…")
-//   { mostrar: true, titulo, texto }     texto: qué no se pudo revisar (null si se revisó todo)
+//   { mostrar: true, titulo, texto }     texto: qué no se pudo revisar (null si se revisó todo); con el
+//                                        corte largo de ANA, `dice`: las notas que el texto ya dice, para
+//                                        no repetirlas arriba de la lista
 export function vacioAlertas({ tipo = "todos", revision, zona = "mia", depto = null, conFiltros = false } = {}) {
   const categorias = CATEGORIAS_TIPO[tipo] ?? CATEGORIAS_TIPO.todos;
   if (!categorias.length) return { mostrar: false };
@@ -158,21 +187,23 @@ export function vacioAlertas({ tipo = "todos", revision, zona = "mia", depto = n
   const filtros = conFiltros ? " con esos filtros" : "";
   const ok = categorias.filter((c) => estado(c) === "ok");
   const sinRevisar = categorias.filter((c) => estado(c) === "sin_revisar");
+  // los ríos sin revisar por un corte largo de ANA: "No se muestran alertas de ríos de ANA: sus caudales no
+  // llegan a SIFEC desde el 19 dic." (sin "SIFEC no pudo revisar": la falla no es de SIFEC); lo demás, como siempre
+  const corte = sinRevisar.includes("rios") ? revision?.rios?.corte ?? null : null;
+  const otras = corte ? sinRevisar.filter((c) => c !== "rios") : sinRevisar;
+  const conCorte = (texto) => ({ texto: [corte?.lista, texto].filter(Boolean).join(" "), ...(corte ? { dice: [corte.nota] } : {}) });
 
   if (ok.length && !sinRevisar.length) return { mostrar: true, titulo: `No hay alertas de ${de(ok)}${donde}${filtros}`, texto: null };
   if (ok.length) {
     return {
       mostrar: true,
       titulo: `No hay alertas de ${de(ok)}${donde}${filtros}`,
-      texto: `SIFEC no pudo revisar ${ninguna(sinRevisar)}: puede haber alertas de ${de(sinRevisar)} que no se muestran.`,
+      ...conCorte(otras.length ? `SIFEC no pudo revisar ${ninguna(otras)}: puede haber alertas de ${de(otras)} que no se muestran.` : null),
     };
   }
   if (sinRevisar.length) {
-    return {
-      mostrar: true,
-      titulo: `Sin alertas registradas${donde}${filtros}`,
-      texto: `SIFEC no pudo revisar ${ninguna(sinRevisar)}: puede haber alertas que no se muestran.`,
-    };
+    const resto = otras.length ? `SIFEC no pudo revisar ${ninguna(otras)}: puede haber alertas${corte ? ` de ${de(otras)}` : ""} que no se muestran.` : null;
+    return { mostrar: true, titulo: `Sin alertas registradas${donde}${filtros}`, ...conCorte(resto) };
   }
   // todo sin vigilancia: no hay qué revisar en la zona
   const titulo =
@@ -187,11 +218,15 @@ export function vacioAlertas({ tipo = "todos", revision, zona = "mia", depto = n
 // Un río vigilado cuya medición de ANA no sirve para decir "sin señales" como si estuviera tranquilo
 // (lib/zonaRio.js estadoZona, con el texto de lib/lenguaje.js textoRio en estado.t): sin lectura, o con
 // lectura pero sin nivel de alerta publicado. null si la medición sirve.
-// -> { etiqueta, falta } ("Sin medición de ANA", "ANA no tiene una medición reciente de su estación")
+// -> { etiqueta, falta, estacion? } ("Sin medición de ANA", "ANA no tiene una medición reciente de su
+// estación"); en un corte largo de ANA (lib/zonaRio.js estadoZona `corteLargo`), `estacion` es la estación
+// con la fecha de su última lectura ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00", sin punto)
 export function faltaMedicionRio(estado) {
   const t = estado?.t;
   if (!t || (t.estado === "sd" && t.etiqueta === "Sin medición")) {
-    return { etiqueta: "Sin medición de ANA", falta: "ANA no tiene una medición reciente de su estación" };
+    const falta = { etiqueta: "Sin medición de ANA", falta: "ANA no tiene una medición reciente de su estación" };
+    const m = (estado?.menciones ?? []).find((x) => x?.clave === "sin_ana" && x.deEstacion);
+    return m ? { ...falta, estacion: m.texto.replace(/\.$/, "") } : falta;
   }
   if (t.estado === "sd") return { etiqueta: "Sin nivel de alerta de ANA", falta: "ANA no publica un nivel de alerta para su estación" };
   return null;

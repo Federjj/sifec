@@ -16,6 +16,8 @@ import { referenciaLluvia, resumenLluvia, textoEnfen, textoMar, textoPacifico } 
 import { horasDesde } from "@/lib/tiempo";
 import {
   anaAtrasada,
+  anaEnCorteLargo,
+  capturaMasNueva,
   coberturaRios,
   fallasDeSalud,
   frescura,
@@ -24,6 +26,7 @@ import {
   lectorSinConfirmar,
   momentoLectura,
   saludDeLatidos,
+  ultimaLecturaPais,
 } from "@/lib/salud";
 import { TOPE_BOTON_MS, aLoSumo } from "@/lib/redTope";
 
@@ -66,11 +69,16 @@ const LLUVIA_DESACTUALIZADA_H = 1.5; // lluvia_nacional corre cada 30 min: tres 
 //                  del titular y del push: lib/nivel.js previsionDe, con nivelLocal): { clave, referencia,
 //                  dia, diaTexto, nivel, nivelOficial, color, colorMax, parcial, texto, detalle } o null
 //   anaAtrasada    ANA no está enviando datos (lib/salud.js anaAtrasada; false sin los caudales)
+//   anaLarga       ANA está en un corte largo que no es falla de SIFEC: su lectura más nueva del país tiene más
+//                  de 30 h (lib/salud.js anaEnCorteLargo). Cada vista lo dice una sola vez, con esa fecha
 //   avisosSinConfirmar  no se puede confirmar que SIFEC leyó los avisos de SENAMHI (su latido falló,
 //                  falta o aún no llega: lib/salud.js lectorSinConfirmar): no se dice "no hay avisos"
 //   salud          { [servicio]: { ts, ok, fallas, desde, viejo } } de cada fila de latido
-//   frescura       { ana: { ultima, edadH }, anaDepto: { ultima, edadH } }: la lectura de ANA más
-//                  nueva (fecha + hora del dato, no el latido) del país y de la zona
+//   frescura       { ana: { ultima, edadH, captura }, anaDepto: { ultima, edadH } }: la lectura de ANA más
+//                  nueva (fecha + hora del dato, no el latido) del país y de la zona, de las estaciones con
+//                  nivel de alerta (como titular.py SQL_ANA: lib/salud.js ultimaLecturaPais); `captura`, cuándo
+//                  llegó lo último de ANA al país (ts_captura, lib/salud.js capturaMasNueva; null sin esa
+//                  columna): desde ahí no actualiza los ríos un relevo detenido (titular.py ana_desde)
 //   riosConocidos  estaciones de ANA con nivel de alerta de crecida en la zona, con o sin lectura (sin
 //                  ninguna en caudal_actual pero con historial en lectura_caudal: 1, como mínimo conocido)
 //   riosMedidos    las que tienen una lectura de las últimas 3 h
@@ -112,7 +120,13 @@ export function usePanorama(depto) {
       alertas: getAlertasVigentes,
       enfen: getComunicadoENFEN,
       latido: getLatido,
-      caudales: getCaudales,
+      // sin ninguna lectura con nivel de alerta en caudal_actual (solo ayer y hoy: un corte de ANA), la última
+      // del historial se pide antes de publicar los caudales y el efecto de abajo la toma de su caché: si no,
+      // mientras llegaba, la tarjeta decía lo de un corte corto ("ANA no respondió...") antes del corte largo
+      caudales: () =>
+        getCaudales().then((c) =>
+          Array.isArray(c) && !lecturaMasNueva(c, { conUmbral: true }) ? getUltimaLecturaCaudal().then(() => c, () => c) : c
+        ),
       lluvia: () => (depto ? getLluvia24h(depto).then((filas) => ({ depto, filas })) : { depto, filas: [] }),
       lluviaAhora: getLluviaAhora, // la misma caché de 5 min que la capa del mapa
       proximas: getAlertasProximas, // los avisos que empiezan en los próximos 3 días (5 min de caché)
@@ -159,9 +173,9 @@ export function usePanorama(depto) {
   }, [cargar]);
 
   const { caudales } = datos;
-  // caudal_actual solo guarda ayer y hoy: sin ninguna lectura (del país o con nivel de alerta en la
-  // zona) se busca la última en el historial, para decir desde cuándo no hay datos
-  const sinLecturaPais = Array.isArray(caudales) && !lecturaMasNueva(caudales);
+  // caudal_actual solo guarda ayer y hoy: sin ninguna lectura con nivel de alerta (del país o de la zona,
+  // como titular.py SQL_ANA) se busca la última en el historial, para decir desde cuándo no hay datos
+  const sinLecturaPais = Array.isArray(caudales) && !lecturaMasNueva(caudales, { conUmbral: true });
   const sinLecturaDepto =
     Array.isArray(caudales) && Boolean(depto) && !caudales.some((c) => c.umbral_alerta != null && c.valor != null && mismoDepto(c.departamento, depto));
 
@@ -229,14 +243,19 @@ export function usePanorama(depto) {
 
     // Salud de las fuentes y frescura de ANA: la hora del dato, no la del latido
     const salud = saludDeLatidos(latido ?? [], ahora);
-    const ultimaPais = lecturaMasNueva(caudales ?? []) ?? (sinLecturaPais ? respaldoPais ?? null : null);
+    // de las estaciones con nivel de alerta (lib/salud.js ultimaLecturaPais): decide anaAtrasada y la calma
+    const ultimaPais = ultimaLecturaPais(caudales ?? [], sinLecturaPais ? respaldoPais ?? null : null);
     // sin los caudales todavía no se sabe de cuándo es el dato: no se afirma que ANA esté atrasada
     const atrasada = Array.isArray(caudales) && anaAtrasada(salud, ultimaPais, ahora);
     const rios = coberturaRios(caudales ?? [], depto, { ahora, atrasada });
     const respaldoListo = respaldoDepto.depto === depto && respaldoDepto.iso !== undefined;
     const ultimaDepto = rios.ultima ?? (sinLecturaDepto && respaldoListo ? respaldoDepto.iso : null);
     const riosConocidos = rios.conocidos || (ultimaDepto ? 1 : 0);
-    const fallasFuentes = fallasDeSalud(salud, { anaUltima: ultimaPais, atrasada, conDia: true });
+    // cuándo llegó lo último de ANA (la lectura de hace 2 h puede haber llegado hace 1 h)
+    const capturaPais = capturaMasNueva(caudales ?? []);
+    const fallasFuentes = fallasDeSalud(salud, { anaUltima: ultimaPais, anaCaptura: capturaPais, atrasada, conDia: true, ahora });
+    // el corte largo de ANA (más de 30 h sin lecturas en el país, y no por una falla de SIFEC)
+    const anaLarga = anaEnCorteLargo(salud, { ultimaPais, captura: capturaPais, atrasada, ahora });
 
     // Qué vigila SIFEC en la zona: ríos con nivel de alerta de ANA y estaciones de SENAMHI
     // con lluvia de la última hora y referencia (las que la regla puede revisar). `lluviaFuera`:
@@ -247,11 +266,16 @@ export function usePanorama(depto) {
       riosConDato: rios.conDato,
       // estaciones de nivel bajo medidas en la ventana: si solo midieron ellas, lib/nivel.js no dice "normal"
       riosBajas: rios.bajas,
+      // y las de nivel bajo con o sin lectura: sin ninguna medida en la ventana, ANA no envía (no es una zona
+      // sin ríos de ANA)
+      riosBajasConocidas: rios.bajasConocidas,
+      riosBajasUltima: rios.ultimaBajas,
       // sin caudales todavía, o sin saber aún si la zona tiene historial
       riosCargando: (caudales == null && !errores.caudales) || (sinLecturaDepto && !respaldoListo),
       errorRios: (caudales == null && Boolean(errores.caudales)) || (sinLecturaDepto && respaldoListo && respaldoDepto.error),
       anaUltima: ultimaDepto,
       anaAtrasada: atrasada,
+      anaLarga,
       avisosCaidos: lectorFalla(salud, "avisos"),
       // sin latido de los avisos (aún no llega o no se pudo consultar) tampoco se afirma "no hay avisos"
       avisosSinConfirmar: lectorSinConfirmar(salud, "avisos"),
@@ -290,8 +314,9 @@ export function usePanorama(depto) {
       lluviaDesactualizada: nacional?.ts != null && (ahora - Date.parse(nacional.ts)) / 3_600_000 >= LLUVIA_DESACTUALIZADA_H,
       salud,
       anaAtrasada: atrasada,
+      anaLarga,
       avisosSinConfirmar: cobertura.avisosSinConfirmar,
-      frescura: { ana: frescura(ultimaPais, ahora), anaDepto: frescura(ultimaDepto, ahora) },
+      frescura: { ana: { ...frescura(ultimaPais, ahora), captura: capturaPais }, anaDepto: frescura(ultimaDepto, ahora) },
       riosConocidos,
       riosMedidos: rios.medidos,
       riosConDato: rios.conDato,

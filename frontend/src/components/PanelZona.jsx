@@ -32,7 +32,7 @@ import { ATRIBUCION_SENAMHI } from "@/map/senamhi";
 import { botonAlertas } from "@/lib/botonAlertas";
 import { resumenSinRepetir } from "@/lib/lenguaje";
 import { cn } from "@/lib/utils";
-import { LEJOS_M, TONOS } from "@/lib/zonaAhora";
+import { CORTE_ANA, LEJOS_M, TONOS } from "@/lib/zonaAhora";
 import { fraseCorta } from "@/lib/zonaRio";
 
 // La página oficial del aviso en el observatorio de SENAMHI (las de www.senamhi.gob.pe/?p=... ya no llevan)
@@ -135,11 +135,15 @@ export default function PanelZona({
   const alertasFallaron = !alertasCargadas && (Boolean(p.errores?.alertas) || /^No se pudo/.test(p.local ?? ""));
   // el botón del pie: "No hay alertas ahora" solo si SIFEC pudo revisar sus fuentes (lib/botonAlertas.js)
   const botonPie = botonAlertas(p);
-  // lo que no se pudo leer: lo que ya dice "Tu zona" bajo el titular (zona.notas) no se repite
-  const notasZona = new Set(zona?.notas ?? []);
+  // lo que no se pudo leer: lo que ya dice "Tu zona" (zona.notas y la nota del corte largo de ANA) no se repite
+  const notasZona = new Set([...(zona?.notas ?? []), zona?.notaAna].filter(Boolean));
   // una falla de un lector que ya va en el titular (origen fuente_caida) no se repite aquí
   const titularTexto = zona?.titular?.texto ?? "";
-  const avisosFuentes = (p.avisos ?? []).filter((a) => !notasZona.has(a) && !titularTexto.includes(a));
+  // en un corte largo de ANA la tarjeta lo dice una sola vez (su titular o zona.notaAna): aquí no va la falla
+  // de ANA ni, del resumen del servidor, la oración que lo dice con otras palabras
+  const anaDicha = Boolean(zona?.anaLarga);
+  const textosAna = new Set(anaDicha ? (p.fallasFuentes ?? []).filter((f) => f?.codigo === "ana").map((f) => f.texto) : []);
+  const avisosFuentes = (p.avisos ?? []).filter((a) => !notasZona.has(a) && !textosAna.has(a) && !titularTexto.includes(a));
   // El Niño: consultando (primera carga), no se pudo, sin comunicado o con dato. "En camino" lo dice
   // p.listos (la consulta del comunicado no terminó nunca); sin él, se deduce de las alertas
   const enfenEnCamino = p.listos ? !p.listos.enfen : p.alertas == null && !alertasFallaron;
@@ -179,8 +183,12 @@ export default function PanelZona({
   const riosFallaron = Boolean(rios?.error);
   const origen = zona?.origen ?? null;
   const desdeTxt = zona?.porGps ? "desde tu ubicación" : `desde el centro de ${ciudad?.name ?? "la ciudad"} (activa tu ubicación para afinar)`;
+  // sin las oraciones que ya dicen la frase de la zona (p.local) y el titular de la tarjeta: con un
+  // departamento sin lecturas de ANA, "No sabemos cómo están los ríos de Ucayali: ..." iba en los dos
   const resumenServidor =
-    zona?.resumenBd && zona.resumenBd.titular !== zona.titular?.texto ? resumenSinRepetir(zona.resumenBd.titular, zona.resumenBd.detalle, [p.local]) : "";
+    zona?.resumenBd && zona.resumenBd.titular !== zona.titular?.texto
+      ? resumenSinRepetir(zona.resumenBd.titular, zona.resumenBd.detalle, [p.local, titularTexto], anaDicha ? { omitir: (o) => CORTE_ANA.test(o) } : {})
+      : "";
 
   const acudir = origen && (
     <Seccion ref={acudirRef} titulo="A dónde acudir">
@@ -237,6 +245,7 @@ export default function PanelZona({
               fresca={medidor.fresca}
               suelta={medidor.suelta}
               viejo={p.desactualizado}
+              corteLargo={Boolean(zona?.anaLarga)}
             />
           </Parte>
         )

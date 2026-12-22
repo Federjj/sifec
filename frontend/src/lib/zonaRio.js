@@ -15,7 +15,7 @@
 // lluvia sola deja "atentos". Un aviso amarillo de lluvia o uno de mañana se menciona, no sube. La
 // zona refleja siempre hoy (no sigue el selector de día). Ningún nivel dice hasta dónde llegará el
 // agua: no hay relación entre m³/s y la extensión de la zona.
-import { minusculaInicial, referenciaLluvia, textoRio, unidadRio } from "./lenguaje.js";
+import { minusculaInicial, referenciaLluvia, sinDatosEstacion, textoRio, unidadRio } from "./lenguaje.js";
 import { MESES_CORTOS, deCuando, diaCorto, fechaPeru, hhmmPeru, horaPeru, isoPeru, sufijoAnio } from "./tiempo.js";
 import { cifra } from "./formato.js";
 import { VENTANA_CON_DATO_H } from "./salud.js";
@@ -110,6 +110,31 @@ export function caudalDelRio(rio, caudales = []) {
   );
 }
 
+// La última lectura (ISO) de la estación de cada río vigilado sin fila en caudal_actual, para que en un corte
+// largo de ANA su popup y su tarjeta digan desde cuándo no hay datos de esa estación ("Estación Mashcón (ANA):
+// sin datos desde el 18 dic 18:00.": estadoZona `ultima`). `pedir(estacion, rio)`: lib/consultasRio.js
+// ultimaLecturaCaudal (la caché del medidor de "Tu zona ahora"); la que falla queda sin fecha.
+// -> promesa de { [rio.id]: iso }
+export async function ultimasSinFila(rios, caudales, pedir) {
+  const out = {};
+  await Promise.all(
+    (rios ?? [])
+      .filter((r) => r?.estacion_ana && !caudalDelRio(r, caudales ?? []))
+      .map((r) =>
+        Promise.resolve()
+          .then(() => pedir(r.estacion_ana, r.rio_ana ?? null))
+          .then(
+            (f) => {
+              const iso = momentoDe(f);
+              if (Number.isFinite(Date.parse(iso ?? ""))) out[r.id] = iso;
+            },
+            () => {}
+          )
+      )
+  );
+  return out;
+}
+
 // { nivel, t, senales: [{clave, nivel, titulo, texto, url?}], menciones: [{clave, texto, url?}], avisoHidro,
 //   proximoHidro, vieja, sinMedicion }
 // `ventanaH`: cuántas horas vale una lectura de ANA (30, lib/salud.js VENTANA_CON_DATO_H; quien sabe que
@@ -117,7 +142,13 @@ export function caudalDelRio(rio, caudales = []) {
 // null (como sin lectura: lib/vacioAlertas.js faltaMedicionRio dice "Sin medición de ANA") y la zona
 // nunca se lee como "sin señales" por ella (`sinMedicion`, `vieja`); lo que avisaba (alerta, emergencia o
 // cerca del nivel) se sigue diciendo, con la hora de esa medición.
-export function estadoZona({ caudal = null, senal = null, ahora = new Date(), ventanaH = VENTANA_CON_DATO_H } = {}) {
+// `corteLargo`: un corte largo de ANA (lib/salud.js anaEnCorteLargo): la mención sin_ana nombra la estación
+// (`estacion` y `ultima`, el ISO de su última lectura, sin fila de hoy) con la fecha de su propia última
+// lectura, "Estación Mashcón (ANA): sin datos desde el 18 dic 18:00." (sin fecha, "...: sin medición
+// reciente."); sin él, como siempre ("ANA no tiene una medición reciente de la estación de este río...").
+export function estadoZona({
+  caudal = null, senal = null, ahora = new Date(), ventanaH = VENTANA_CON_DATO_H, corteLargo = false, estacion = null, ultima = null,
+} = {}) {
   const senales = [];
   const menciones = [];
   const hoy = fechaPeru(ahora);
@@ -144,9 +175,26 @@ export function estadoZona({ caudal = null, senal = null, ahora = new Date(), ve
           ? `${conPunto(`${lleva}, cerca de su nivel de alerta`)} “Cerca” es un criterio de SIFEC, no un aviso de ANA.`
           : `${tLectura.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.`, ...deCuandoEs });
   }
-  if (!caudal) menciones.push({ clave: "sin_ana", texto: "ANA no tiene una medición reciente de la estación de este río." });
+  // en un corte largo, la estación con la fecha de su propia última lectura (la del país la dice la nota del
+  // corte); `deEstacion`: el texto ya nombra la estación (un popup no la repite con el estado de esa lectura)
+  const deEstacion = corteLargo ? caudal?.estacion ?? estacion : null;
+  const conEstacion = deEstacion ? { deEstacion: true } : {};
+  const ultimaSinFila = deEstacion && Number.isFinite(Date.parse(ultima ?? "")) ? ultima : null;
+  if (!caudal)
+    menciones.push({
+      clave: "sin_ana",
+      texto: deEstacion ? sinDatosEstacion(deEstacion, ultimaSinFila, hoy) : "ANA no tiene una medición reciente de la estación de este río.",
+      ...conEstacion,
+      ...(ultimaSinFila ? { desde: ultimaSinFila } : {}),
+    });
   else if (vieja)
-    menciones.push({ clave: "sin_ana", vieja: true, desde: iso, texto: `ANA no tiene una medición reciente de la estación de este río: la última es ${deCuando(iso, hoy)}.` });
+    menciones.push({
+      clave: "sin_ana",
+      vieja: true,
+      desde: iso,
+      texto: deEstacion ? sinDatosEstacion(deEstacion, iso, hoy) : `ANA no tiene una medición reciente de la estación de este río: la última es ${deCuando(iso, hoy)}.`,
+      ...conEstacion,
+    });
 
   // 2. aviso hidrológico de SENAMHI para la estación del río, vigente. Uno de crecida sube la zona a
   // su color. Uno "indeterminado" (el título "SITUACIÓN ACTUAL DEL NIVEL..." no dice si sube o baja;

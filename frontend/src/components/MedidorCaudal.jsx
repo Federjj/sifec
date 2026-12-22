@@ -2,8 +2,8 @@ import { ArrowDown, ArrowUp, Clock, Minus } from "lucide-react";
 import Seccion from "@/components/Seccion";
 import { cn } from "@/lib/utils";
 import { useContador } from "@/hooks/useContador";
-import { cifra, km as textoKm, num } from "@/lib/formato";
-import { estadoConFrase, lecturaRio, textoRio, unidadRio } from "@/lib/lenguaje";
+import { km as textoKm, num } from "@/lib/formato";
+import { estadoConFrase, lecturaRio, textoRio, textosSinMedicion, unidadRio } from "@/lib/lenguaje";
 import { esNivel, escalaMedidor, marcasRegla, separarRotulos } from "@/lib/medidor";
 import { diaLegible, horasDesde } from "@/lib/tiempo";
 import { TONOS, delRio, estadoLectura, momentoLectura } from "@/lib/zonaAhora";
@@ -25,6 +25,9 @@ import { notaCuenca } from "@/lib/zonaRio";
 //   km       a cuántos km queda esa estación del punto de la tarjeta
 //   ultima   la última lectura del historial si la de hoy no sirve ({ ...fila, iso, texto }); la regla
 //            vacía dice de cuándo es y cuánto marcó
+//   corteLargo un corte largo de ANA (zona.anaLarga): la regla vacía dice desde cuándo no hay datos de la
+//            estación ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.", sin "hace 3 días": la
+//            fecha ya lo dice; la del país la dice la nota del corte en la tarjeta) y, aparte, cuánto marcó
 //   fresca   si la lectura vale hoy, con la misma ventana del titular (zona.medidor.fresca: 30 h, o 6 h
 //            con ANA sin enviar datos); sin él, la regla de 30 h de estadoLectura
 //   suelta   estación sin río trazado (el lago Titicaca)
@@ -97,7 +100,9 @@ export function Regla({ escala, vacia = false }) {
   );
 }
 
-export default function MedidorCaudal({ c, rio, estado = null, estacion = null, km = null, ultima = null, fresca = null, suelta = false, viejo = false, className }) {
+export default function MedidorCaudal({
+  c, rio, estado = null, estacion = null, km = null, ultima = null, fresca = null, suelta = false, viejo = false, corteLargo = false, className,
+}) {
   const vigente = Boolean(c && c.valor != null && (fresca ?? estadoLectura(c).fresca));
   const t = vigente ? textoRio(c) : null;
   const e = escalaMedidor(vigente ? c : null);
@@ -118,8 +123,9 @@ export default function MedidorCaudal({ c, rio, estado = null, estacion = null, 
   const fechaMs = iso ? Date.parse(iso) : NaN;
   const atrasado = vigente && (viejo || (Number.isFinite(fechaMs) && Date.now() - fechaMs > DIA_MS));
   const lectura = vigente ? lecturaRio(c) : null;
-  const valorUltima = ultima?.valor != null ? `${cifra(ultima.valor)} ${unidadRio(ultima.unidad) ?? ""}`.trim() : null;
-  const sinMedicion = est ? `Estación ${est} (ANA): sin medición reciente.` : "ANA no tiene una medición reciente de esta estación.";
+  // la estación sin medición que valga y su última lectura: en un corte largo de ANA, con la fecha de esa
+  // lectura (la del país la dice la nota del corte en la tarjeta); si no, como siempre (lib/lenguaje.js)
+  const { sinMedicion, linea: lineaUltima, leer: leerUltima } = textosSinMedicion({ estacion: est, ultima, c, corteLargo });
   const palabra = t ? (t.estado === "atento" ? "Cerca del nivel de alerta" : t.etiqueta) : "Sin medición reciente";
 
   return (
@@ -135,7 +141,7 @@ export default function MedidorCaudal({ c, rio, estado = null, estacion = null, 
       aria-label={`Medidor ${rio ? delRio(rio) : suelta ? "de la estación" : "del río"}`}
     >
       <div className="flex items-stretch gap-4">
-        <p className="sr-only">{t ? `${t.titulo}: ${estadoConFrase(t)}` : `${sinMedicion}${ultima?.texto ? ` ${ultima.texto}.` : ""}`}</p>
+        <p className="sr-only">{t ? `${t.titulo}: ${estadoConFrase(t)}` : `${sinMedicion}${leerUltima}`}</p>
         <Regla escala={e} vacia={e.modo === "sin_medicion"} />
         <div className="flex min-w-0 flex-1 flex-col justify-end" aria-hidden="true">
           <p className="flex flex-wrap items-baseline gap-x-1.5">
@@ -191,13 +197,12 @@ export default function MedidorCaudal({ c, rio, estado = null, estacion = null, 
           {Number.isFinite(fechaMs) && !atrasado && horasDesde(new Date(fechaMs).toISOString()) >= 3 && <p>Hace más de 3 h: ANA publica por horas y a veces con atraso.</p>}
         </div>
       )}
-      {!vigente && ultima?.texto && (
-        <p className="mt-2 flex items-start gap-1.5 text-xs font-medium text-foreground">
+      {/* su última lectura; en un corte largo, solo cuánto marcó: su fecha ya va arriba ("sin datos desde el
+          18 dic 18:00"), y la lee el texto para lector de pantalla */}
+      {!vigente && lineaUltima && (
+        <p className="mt-2 flex items-start gap-1.5 text-xs font-medium text-foreground" aria-hidden={corteLargo || undefined}>
           <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="tabular-nums">
-            {ultima.texto}
-            {valorUltima && ` · ${valorUltima}`}
-          </span>
+          <span className="tabular-nums">{lineaUltima}</span>
         </p>
       )}
     </Seccion>

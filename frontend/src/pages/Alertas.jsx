@@ -245,9 +245,13 @@ export default function Alertas() {
   const notas = notasAlertas(revision, tipo);
   // los avisos hidrológicos de SENAMHI van con los ríos vigilados (sin repetir lo de arriba)
   const notasHidro = fallasDe(p, FUENTES_ALERTAS.hidro).filter((t) => !notas.includes(t));
+  // con la lista vacía, lo que ya dice su texto (el corte largo de ANA, con su fecha) no va también arriba
+  const vacioDice = lista.length === 0 && vacio.mostrar ? vacio.dice ?? [] : [];
+  const notasLista = notas.filter((t) => !vacioDice.includes(t));
   const categorias = CATEGORIAS_TIPO[tipo] ?? [];
   const frescuraVacio = [
-    categorias.includes("rios") && `medición más nueva de ANA: ${anaHora}`,
+    // en un corte largo de ANA la página ya lo dice una vez, con su fecha (nota o lista vacía)
+    categorias.includes("rios") && !vacioDice.length && !p.anaLarga && `medición más nueva de ANA: ${anaHora}`,
     categorias.includes("lluvia") && `lluvia revisada: ${lluviaHora}`,
   ]
     .filter(Boolean)
@@ -367,7 +371,7 @@ export default function Alertas() {
                 esqueleto={<EsqLista n={3} de={EsqAlerta} />}
               >
                 {/* lo que SIFEC no pudo leer en las fuentes de la lista (worker caído, ANA atrasada...) */}
-                <NotasFuente textos={notas} className="mb-3" />
+                <NotasFuente textos={notasLista} className="mb-3" />
                 {lista.length === 0 && vacio.mostrar && (
                   <VacioLista titulo={vacio.titulo} texto={textoVacio} revisando={vacio.cargando}>
                     {zona === "mia" && p.cuantasFuera > 0 && (
@@ -384,9 +388,10 @@ export default function Alertas() {
                     ))}
                   </div>
                 )}
+                {/* en un corte largo de ANA, sin la hora de ANA: la nota o la lista vacía ya dicen desde cuándo no llegan */}
                 <p className="mt-3 text-xs text-muted-foreground">
-                  Ríos (ANA): medición más nueva {anaHora} · lluvia (SENAMHI): revisada {lluviaHora}. La lluvia medida no cuenta en el
-                  contador de alertas: no es un aviso oficial.
+                  {p.anaLarga ? "Lluvia" : `Ríos (ANA): medición más nueva ${anaHora} · lluvia`} (SENAMHI): revisada {lluviaHora}. La lluvia
+                  medida no cuenta en el contador de alertas: no es un aviso oficial.
                 </p>
               </ContenidoConEstado>
             </Bloque>
@@ -641,7 +646,11 @@ function RiosVigilados({ rios, depto, onVer, notas = [] }) {
 function TarjetaRio({ rio, estado, onVer }) {
   // sin señales pero sin una medición de ANA que sirva: no se dice "sin señales" (sonaría a tranquilo)
   const falta = estado.nivel === "sin_senales" ? faltaMedicionRio(estado) : null;
-  const f = falta ? { texto: `${rio.nombre}: ${falta.falta}, así que SIFEC no puede decir si está crecido.`, accion: null } : fraseCorta(rio, estado);
+  // en un corte largo de ANA, con la fecha de la última lectura de su estación: "Estación Mashcón (ANA): sin
+  // datos desde el 18 dic 18:00, así..."
+  const f = falta
+    ? { texto: `${falta.estacion ?? `${rio.nombre}: ${falta.falta}`}, así que SIFEC no puede decir si está crecido.`, accion: null }
+    : fraseCorta(rio, estado);
   // señales y menciones (aviso de SENAMHI de mañana, web de SENAMHI sin responder...); "ANA no
   // tiene una medición" solo junto a otras señales: sin ellas ya lo dice la frase de arriba
   const lineas = [

@@ -104,9 +104,43 @@ test("ANA sin lecturas: con ríos conocidos y lluvia evaluable la zona queda 'Si
   assert.ok(r.local.endsWith("Además, no llegan mediciones de ANA de sus ríos desde el 1 dic."));
 });
 
+test("corte largo de ANA: p.local y p.pais no lo repiten (lo dice una vez la tarjeta o la nota), sin cambiar el nivel", () => {
+  const larga = { ...LLUVIA_OK, rios: 0, riosConocidos: 3, riosConDato: 0, anaUltima: "2026-12-19T05:00:00.000Z", anaAtrasada: true, anaLarga: true };
+  const p = frasesEstado([], "Cajamarca", larga, false, OPC);
+  // el nivel y el motivo, los mismos que en un corte corto
+  const corto = frasesEstado([], "Cajamarca", { ...larga, anaLarga: false }, false, OPC);
+  assert.deepEqual([p.nivelLocal, p.nivelSinAvisos, p.motivoSinDato, p.anaDesde], [corto.nivelLocal, corto.nivelSinAvisos, corto.motivoSinDato, corto.anaDesde]);
+  assert.equal(p.nivelLocal, "sin_dato");
+  assert.equal(p.motivoSinDato, "rios_sin_medicion");
+  // la zona: solo su lluvia
+  assert.equal(p.local, "En Cajamarca: ninguna de sus 26 estaciones de lluvia con dato reciente pasa la referencia de SENAMHI.");
+  assert.equal(corto.local, "En Cajamarca: no llegan mediciones de ANA de sus ríos desde el 19 dic. Ninguna de sus 26 estaciones de lluvia con dato reciente pasa la referencia de SENAMHI.");
+  // el resto del país: sin "no llegan mediciones recientes de ANA" (y sin afirmar que no haya alertas de ríos)
+  assert.equal(p.pais, "En el resto del país: no hay avisos de SENAMHI, y ninguna estación de lluvia pasa la referencia de SENAMHI.");
+  assert.match(corto.pais, /No llegan mediciones recientes de ANA\.$/);
+  assert.doesNotMatch(`${p.local} ${p.pais}`, /ANA/);
+  // con avisos en la zona: sin "Además, no llegan mediciones de ANA..."
+  const aviso = { tipo: "aviso", referencia: "SENAMHI aviso 500", zona: "Cajamarca", nivel: "aviso", detalle: "x" };
+  const conAviso = frasesEstado([aviso], "Cajamarca", larga, false, OPC);
+  assert.equal(conAviso.nivelLocal, "aviso");
+  assert.doesNotMatch(conAviso.local, /Además|ANA/);
+  assert.match(frasesEstado([aviso], "Cajamarca", { ...larga, anaLarga: false }, false, OPC).local, /Además, no llegan mediciones de ANA de sus ríos desde el 19 dic\.$/);
+  // la lluvia de la zona en sus otros estados
+  const lluvia = (x) => frasesEstado([], "Cajamarca", { ...larga, ...x }, false, OPC).local;
+  assert.equal(lluvia({ lluvia: 1 }), "En Cajamarca: su estación de lluvia con dato reciente no pasa la referencia de SENAMHI.");
+  assert.equal(lluvia({ lluvia: 0, lluviaCargando: true }), "En Cajamarca: consultando la lluvia de las estaciones de SENAMHI…");
+  assert.equal(lluvia({ lluvia: 0 }), "En Cajamarca: no hay estaciones de SENAMHI con lluvia de las últimas 3 horas que SIFEC pueda revisar.");
+  assert.equal(lluvia({ lluvia: 0, lluviaRevisada: false }), "En Cajamarca: no se pudo revisar la lluvia de las estaciones de SENAMHI.");
+  // los ríos que no se pudieron consultar sí se dicen
+  assert.match(frasesEstado([], "Cajamarca", { ...larga, errorRios: true }, false, OPC).local, /no se pudo consultar los ríos de ANA/);
+  // sin nada más que decir del resto del país, nada (antes: "En el resto del país: .")
+  assert.equal(frasesEstado([], "Cajamarca", { ...larga, lluviaFuera: 0, avisosSinConfirmar: true }, false, OPC).pais, "");
+});
+
 test("solo estaciones de nivel bajo (vaciante) medidas: no hay 'normal' (la tarjeta y la app: SOLO_BAJAS)", () => {
+  // "con ellas": la hidrometría de SENAMHI toda en normal sí puede decir que están normales (frasesEstado no la ve)
   const texto = (h) =>
-    `En Loreto, las estaciones de ANA medidas en las últimas ${h} horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales.`;
+    `En Loreto, las estaciones de ANA medidas en las últimas ${h} horas solo tienen nivel de alerta por río bajo: con ellas no se puede decir que los ríos estén normales.`;
   // Loreto con solo Enapu medida (usePanorama: riosBajas de lib/salud.js coberturaRios)
   const p = frasesEstado([], "Loreto", { riosConocidos: 0, riosConDato: 0, riosBajas: 1, ...LLUVIA_OK }, false, OPC);
   assert.equal(p.nivelLocal, "sin_dato");
@@ -129,6 +163,18 @@ test("solo estaciones de nivel bajo (vaciante) medidas: no hay 'normal' (la tarj
   assert.equal(r.motivoSinDato, null);
   // sin medir ninguna (ni la de vaciante): ANA no envía, como antes
   assert.equal(frasesEstado([], "Loreto", { riosConocidos: 1, riosConDato: 0, riosBajas: 0, ...LLUVIA_OK }, false, OPC).motivoSinDato, "rios_sin_medicion");
+  // solo Enapu, medida hace 14 h, con ANA atrasada (ventana de 3 h): ANA no envía, no es una zona sin ríos de
+  // ANA en calma por la lluvia (lib/zonaAhora.js riosZona "ana_sin_datos"; titular.py ana_deptos)
+  const enapu = { riosConocidos: 0, riosConDato: 0, riosBajas: 0, riosBajasConocidas: 1, riosBajasUltima: "2026-12-18T11:00:00.000Z", anaAtrasada: true, ...LLUVIA_OK };
+  const s = frasesEstado([], "Loreto", enapu, false, OPC);
+  assert.equal(s.nivelLocal, "sin_dato");
+  assert.equal(s.motivoSinDato, "rios_sin_medicion");
+  assert.equal(s.local, "En Loreto: no llegan mediciones de ANA de sus ríos desde las 06:00. Ninguna de sus 26 estaciones de lluvia con dato reciente pasa la referencia de SENAMHI.");
+  assert.equal(s.anaDesde, "2026-12-18T11:00:00.000Z");
+  assert.doesNotMatch(s.local, /No hay ríos con nivel de alerta/);
+  // con una de crecida sin medir más vieja, el "desde" es la más nueva de la zona
+  assert.equal(frasesEstado([], "Loreto", { ...enapu, riosConocidos: 1, anaUltima: "2026-12-17T11:00:00.000Z" }, false, OPC).anaDesde, "2026-12-18T11:00:00.000Z");
+  assert.equal(frasesEstado([], "Loreto", { ...enapu, riosConocidos: 1, anaUltima: "2026-12-18T20:00:00.000Z" }, false, OPC).anaDesde, "2026-12-18T20:00:00.000Z");
   // los ríos muy bajos en alerta_actual siguen mandando
   assert.equal(frasesEstado(BAJOS, "Loreto", { riosConocidos: 0, riosConDato: 0, riosBajas: 1, ...LLUVIA_OK }, false, OPC).nivelLocal, "aviso");
 });

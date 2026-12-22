@@ -21,7 +21,8 @@ import { textoSinGps } from "@/lib/geolocalizacion";
 //   DetalleZona  la escala de los cuatro niveles; lo que no se pudo leer (zona.notas), con Reintentar; por
 //                qué ese nivel, en filas (la distancia al río más cercano y a la zona que podría
 //                inundarse, otra estación del mismo río, el aviso hidrológico, lo que marca SENAMHI, un
-//                río en alerta lejos de aquí); lo que viene los próximos días (zona.proxima); el botón
+//                río en alerta lejos de aquí); en un corte largo de ANA, su nota, una sola vez y después
+//                del nivel (zona.notaAna); lo que viene los próximos días (zona.proxima); el botón
 //                según el nivel, y la fuente y la hora de cada cosa.
 // Todo texto trae fuente y hora; sin GPS se mide desde el centro de la ciudad.
 // Estados: consultando -> su esqueleto (sin "Sin datos" ni el gris de ese nivel); no se pudo consultar ->
@@ -157,7 +158,7 @@ function Reintentar({ accion }) {
 }
 
 export function DetalleZona({ zona, depto, gps, conEscala = true, onAccion, onVerRio, onReintentar, className }) {
-  const { nivel, titular = {}, chips = [], boton = {}, fuentes = [], cercano, verRio, porGps, hayRios, hayTrazadosDepto, fuerte, origen, proxima } = zona;
+  const { nivel, titular = {}, chips = [], boton = {}, fuentes = [], cercano, verRio, porGps, hayRios, hayTrazadosDepto, fuerte, origen, proxima, notaAna } = zona;
   const notas = zona.notas ?? [];
   const sinGps = !porGps;
   const gpsPidiendo = gps?.status === "pending";
@@ -226,6 +227,14 @@ export function DetalleZona({ zona, depto, gps, conEscala = true, onAccion, onVe
           ))}
           {sinRios && <Razon chip={{ clave: "sin_estacion", texto: FRASES_RIO_PAIS.sinRiosDepto, punteado: true }} />}
         </ul>
+      )}
+      {/* el corte largo de ANA ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."): una sola vez,
+          después del nivel y de por qué, en gris (no es un nivel de peligro) */}
+      {notaAna && (
+        <p className="flex items-start gap-2.5 py-1.5 text-sm leading-5 text-muted-foreground">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0">{notaAna}</span>
+        </p>
       )}
       {/* lo que viene: una sola línea, sin color de nivel (todavía no rige) */}
       {proxima?.texto && (

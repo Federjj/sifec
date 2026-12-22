@@ -106,6 +106,17 @@ test("estadoRio: ANA manda si no hay aviso; el aviso naranja de SENAMHI manda si
   assert.equal(estadoRio({ lecturas: [], avisos_hidro: [AVISO_NARANJA], ahora: AHORA }).cauce.estado, "alerta");
 });
 
+test("estadoRio con corteLargo: solo cambia el texto de la estación sin datos (lib/zonaRio.js estadoZona)", () => {
+  // AHORA es el 14 oct 07:00 de Lima; la lectura de Picota es del 12 oct 18:00 (más de 30 h)
+  const vieja = { ...PICOTA, fecha: "2026-10-12", hora: "18:00" };
+  const largo = estadoRio({ lecturas: [vieja], ahora: AHORA, corteLargo: true });
+  const corto = estadoRio({ lecturas: [vieja], ahora: AHORA });
+  assert.equal(largo.zona.menciones[0].texto, "Estación Picota (ANA): sin datos desde el 12 oct 18:00.");
+  assert.match(corto.zona.menciones[0].texto, /^ANA no tiene una medición reciente de la estación de este río: la última es del 12 oct( 2026)?\.$/);
+  assert.deepEqual(largo.cauce, corto.cauce);
+  assert.equal(largo.zona.nivel, corto.zona.nivel);
+});
+
 test("detallePorZoom: el trazo de ~50 m hasta el zoom 12 y el fino desde el 13", () => {
   assert.equal(detallePorZoom(6), "lejos");
   assert.equal(detallePorZoom(12), "lejos");

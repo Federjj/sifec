@@ -2,23 +2,23 @@ import L from "leaflet";
 import { ShieldAlert } from "lucide-react";
 import {
   getCaucesRios, getCaucesZonas, getCaudales, getFranjaRio, getIncidentesRio, getLatido, getRiosVigilados, getSenalesCauces, getSenalesRio,
-  getZonasRio,
+  getUltimaLecturaCaudal, getZonasRio,
 } from "@/lib/queries";
+import { ultimaLecturaCaudal } from "@/lib/consultasRio";
 import { FRASES_RIO_PAIS, textoRio } from "@/lib/lenguaje";
-import { caudalDelRio, estadoZona, notaZonas, tituloZona } from "@/lib/zonaRio";
+import { caudalDelRio, estadoZona, notaZonas, tituloZona, ultimasSinFila } from "@/lib/zonaRio";
 import {
   GEOMETRIAS, ZONAS_DESDE, aLatLngs, aligerar, avisosDe, cajaConMargen, emparejarCauces, esFuerte, estadoRio, licenciaCorta, notaAuras,
   notaZonasPais, riosParaZonas, zonasDeCauce,
 } from "@/lib/cauces";
 import { NOTA_SIMULACION, conSimulacion, simularCauce } from "@/lib/simulacion";
 import { cifra } from "@/lib/formato";
-import { lecturaMasNueva } from "@/lib/salud";
 import { NIVEL_HEX, ZONA_HEX, ZONA_OSCURO } from "../palette";
 import { enlaceSeguro, escapeHtml, popupHtml } from "../markers";
 import { iconoLugar } from "../marcadores";
 import { opcionesPopup, popupZonaRio } from "../popups";
 import { rotuloLinea } from "../rotuloLinea";
-import { fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
+import { anaUltimaCapa, corteLargoCapa, fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
 
 // Zonas que un río vigilado podría afectar si se desborda (primero el Mashcón; vista rio_zona_mapa):
 //   - con línea punteada: estimación de SIFEC con el relieve (terreno bajo junto al río; Copernicus);
@@ -282,13 +282,27 @@ export default {
       getSenalesCauces().catch((e) => (console.error("capa zona: avisos de los ríos del país", e), null)),
       // latido del worker: qué fuentes de las señales no se pudieron leer (textos cortos)
       getLatido().catch(() => null),
-    ]).then(([caudales, rios, zonas, senales, incidentes, cauces, senalesCauces, latido]) => ({
-      caudales, rios, zonas, senales, incidentes,
-      cauces: cauces ? aligerar(cauces) : null, // las geometrías quedan en lib/cauces.js GEOMETRIAS
-      senalesCauces: senalesCauces ?? [],
-      fallas: fallasCapa(latido, "zona", { anaUltima: lecturaMasNueva(caudales) }),
-    })),
-  render(group, { caudales, rios, zonas, senales, incidentes, cauces = null, senalesCauces = [], fallas = [] }, { map, avisar }) {
+    ]).then(async ([caudales, rios, zonas, senales, incidentes, cauces, senalesCauces, latido]) => {
+      // de cuándo es lo último de ANA y si es un corte largo: como la capa de ríos (map/saludCapas.js)
+      const [anaUltima, ultimasSinHoy] = await Promise.all([
+        anaUltimaCapa(caudales, getUltimaLecturaCaudal),
+        ultimasSinFila(rios, caudales, ultimaLecturaCaudal),
+      ]);
+      const corteLargo = corteLargoCapa(latido, { anaUltima });
+      return {
+        caudales, rios, zonas, senales, incidentes,
+        cauces: cauces ? aligerar(cauces) : null, // las geometrías quedan en lib/cauces.js GEOMETRIAS
+        senalesCauces: senalesCauces ?? [],
+        fallas: fallasCapa(latido, "zona", { anaUltima }),
+        corteLargo,
+        ultimas: corteLargo ? ultimasSinHoy : {},
+      };
+    }),
+  render(
+    group,
+    { caudales, rios, zonas, senales, incidentes, cauces = null, senalesCauces = [], fallas = [], corteLargo = false, ultimas = {} },
+    { map, avisar }
+  ) {
     const vigilados = rios ?? [];
     const estados = [];
     let simulada = false;
@@ -301,7 +315,7 @@ export default {
       });
       simulada ||= sim.activa;
       const { rio: r, caudal } = sim;
-      const estado = estadoZona({ caudal, senal: sim.senal });
+      const estado = estadoZona({ caudal, senal: sim.senal, corteLargo, estacion: r.estacion_ana, ultima: ultimas[r.id] ?? null });
       const { nivel } = estado;
       estados.push({ rio: r, estado });
       const deRio = (zonas ?? []).filter((z) => z.rio === r.id && z.tipo !== "faja");
@@ -371,7 +385,7 @@ export default {
       const sim = simularCauce({ rioAna: id, lecturas: rio0.lecturas, avisos_hidro: avisosDe(senalesCauces, id) });
       simulada ||= sim.activa;
       const rio = sim.activa ? { ...rio0, lecturas: sim.lecturas } : rio0;
-      const est = estadoRio({ lecturas: sim.lecturas, avisos_hidro: sim.avisos_hidro });
+      const est = estadoRio({ lecturas: sim.lecturas, avisos_hidro: sim.avisos_hidro, corteLargo });
       const g = GEOMETRIAS.get(id);
       // sin lectura ni aviso no hay nivel: ni aura ni zonas. Un río sin estación de medición (la capa
       // `rio` lo dibuja en gris punteado) tampoco: su zona en azul se leería «hoy sin señales de

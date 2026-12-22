@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { anaAtrasada, fallasDeSalud, saludDeLatidos } from "./salud.js";
 import { estadoZona } from "./zonaRio.js";
+import { fallasCapa } from "../map/saludCapas.js";
 import {
   TEXTO_CONSULTA_RIOS,
   TEXTO_SIN_LATIDO,
@@ -74,21 +75,78 @@ test("ANA sin mediciones de la zona (2 al 17 dic): nunca 'no hay alertas de río
   const r = enZona(p);
   assert.equal(r.rios.estado, "sin_revisar");
   assert.equal(r.lluvia.estado, "ok");
-  // la nota es la de lib/salud.js (la misma de "Tu zona ahora"); la razón de la zona la dice p.local
-  assert.deepEqual(r.rios.notas, ["ANA no respondió en la última actualización: la medición más nueva de sus ríos es del 1 dic."]);
+  // 9 días sin lecturas en el país: el corte largo, con la fecha del país y sin "ANA no respondió"; la
+  // razón de la zona la dice p.local
+  assert.deepEqual(r.rios.notas, ["Los caudales de ANA no llegan a SIFEC desde el 1 dic."]);
 
   const todo = vacioAlertas({ revision: r, zona: "mia", depto: "Cajamarca" });
   assert.equal(todo.titulo, "No hay alertas de lluvia medida en Cajamarca");
-  assert.equal(todo.texto, "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran.");
+  assert.equal(todo.texto, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 1 dic.");
+  // la nota ya va en el texto: la página no la repite arriba de la lista
+  assert.deepEqual(todo.dice, ["Los caudales de ANA no llegan a SIFEC desde el 1 dic."]);
 
   const rios = vacioAlertas({ tipo: "rios", revision: r, zona: "mia", depto: "Cajamarca" });
   assert.equal(rios.titulo, "Sin alertas registradas en Cajamarca");
-  assert.equal(rios.texto, "SIFEC no pudo revisar los ríos: puede haber alertas que no se muestran.");
+  assert.equal(rios.texto, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 1 dic.");
 
   // con alertas de otro tipo en la zona (motivo null) también se ve: ríos conocidos sin dato
   const conOtras = enZona({ ...p, motivoSinDato: null });
   assert.equal(conOtras.rios.estado, "sin_revisar");
   assert.equal(enZona({ ...p, motivoSinDato: null, anaDesde: null }).rios.estado, "sin_revisar");
+});
+
+test("corte corto de ANA (menos de 30 h): los textos de siempre", () => {
+  const filas = latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:timeout"] } } });
+  const u = hace(5 * 60); // 07:00
+  const p = panorama({ filas, anaUltima: u, motivoSinDato: "rios_sin_medicion", anaDesde: u, riosConDato: 0 });
+  const r = enZona(p);
+  assert.equal(r.rios.estado, "sin_revisar");
+  assert.equal(r.rios.corte, undefined);
+  assert.deepEqual(r.rios.notas, ["ANA no respondió en la última actualización: la medición más nueva de sus ríos es de las 07:00."]);
+  const todo = vacioAlertas({ revision: r, zona: "mia", depto: "Cajamarca" });
+  assert.equal(todo.texto, "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran.");
+  assert.equal(todo.dice, undefined);
+  assert.equal(
+    vacioAlertas({ tipo: "rios", revision: r, zona: "mia", depto: "Cajamarca" }).texto,
+    "SIFEC no pudo revisar los ríos: puede haber alertas que no se muestran."
+  );
+});
+
+test("el límite de las 30 h: hasta 30 h el corte es corto; desde 30 h y 1 min, largo", () => {
+  const filas = latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:timeout"] } } });
+  const con = (u) => enZona(panorama({ filas, anaUltima: u, motivoSinDato: "rios_sin_medicion", anaDesde: u, riosConDato: 0 })).rios;
+  const justo = con(hace(30 * 60));
+  assert.equal(justo.corte, undefined);
+  assert.match(justo.notas[0], /^ANA no respondió en la última actualización/);
+  const pasado = con(hace(30 * 60 + 1));
+  assert.deepEqual(pasado.notas, ["Los caudales de ANA no llegan a SIFEC desde el 9 dic."]);
+  assert.equal(pasado.corte.lista, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 9 dic.");
+  // p.anaLarga (usePanorama) manda
+  assert.equal(enZona({ ...panorama({ filas, anaUltima: hace(30 * 60 + 1), motivoSinDato: "rios_sin_medicion", riosConDato: 0 }), anaLarga: false }).rios.corte, undefined);
+});
+
+test("corte largo de ANA: una sola mención en la página, con una sola fecha", () => {
+  const filas = latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:timeout"] } } });
+  const p = panorama({ filas, anaUltima: ANA_1DIC, motivoSinDato: "rios_sin_medicion", anaDesde: "2026-11-30T20:00:00.000Z", riosConDato: 0 });
+  const r = enZona(p);
+  const vacio = vacioAlertas({ revision: r, zona: "mia", depto: "Cajamarca" });
+  // lo que la página muestra con la lista vacía: las notas sin lo que ya dice el texto, y el texto
+  const arriba = notasAlertas(r).filter((t) => !(vacio.dice ?? []).includes(t));
+  const vista = [...arriba, vacio.titulo, vacio.texto].join(" ");
+  assert.equal(vista.match(/ANA/g).length, 1);
+  assert.doesNotMatch(vista, /ANA no respondió|SIFEC no pudo revisar los ríos/);
+  assert.doesNotMatch(vista, /30 nov/);
+  // la lluvia también sin revisar: lo suyo va aparte, sin volver a nombrar a ANA
+  const ambas = vacioAlertas({ revision: { ...r, lluvia: { estado: "sin_revisar", notas: [] } }, zona: "mia", depto: "Cajamarca" });
+  assert.equal(ambas.titulo, "Sin alertas registradas en Cajamarca");
+  assert.equal(
+    ambas.texto,
+    "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 1 dic. SIFEC no pudo revisar la lluvia medida: puede haber alertas de lluvia medida que no se muestran."
+  );
+  // la lluvia revisada y los ríos no: "No hay alertas de lluvia medida" con el corte
+  const conLluvia = vacioAlertas({ revision: { ...r, lluvia: { estado: "ok", notas: [] } }, zona: "mia", depto: "Cajamarca" });
+  assert.equal(conLluvia.titulo, "No hay alertas de lluvia medida en Cajamarca");
+  assert.equal(conLluvia.texto, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 1 dic.");
 });
 
 test("la consulta de los ríos falló: sin revisar; en la zona lo dice p.local, en el país una nota", () => {
@@ -141,11 +199,19 @@ test("zona sin ríos de ANA o sin nada que revisar: lo dice en vez de 'no hay'",
 
 test("todo el país con ANA atrasada o con la ingesta parada: los ríos quedan sin revisar", () => {
   const filas = latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:timeout"] } } });
+  // 9 días sin lecturas: el corte largo
   const r = enPais(panorama({ filas, anaUltima: ANA_1DIC }));
   assert.equal(r.rios.estado, "sin_revisar");
+  assert.deepEqual(r.rios.notas, ["Los caudales de ANA no llegan a SIFEC desde el 1 dic."]);
   const v = vacioAlertas({ revision: r, zona: "pais" });
   assert.equal(v.titulo, "No hay alertas de lluvia medida");
-  assert.equal(v.texto, "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran.");
+  assert.equal(v.texto, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 1 dic.");
+  // 5 h: un corte corto, como siempre
+  const corto = enPais(panorama({ filas, anaUltima: hace(5 * 60) }));
+  assert.equal(vacioAlertas({ revision: corto, zona: "pais" }).texto, "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran.");
+  // ANA sin nada nuevo y sin falla anotada: "No llegan datos nuevos de ANA..." en un corte corto; en uno largo, el corte
+  assert.deepEqual(enPais(panorama({ anaUltima: hace(5 * 60) })).rios.notas, ["No llegan datos nuevos de ANA desde las 07:00."]);
+  assert.deepEqual(enPais(panorama({ anaUltima: ANA_1DIC })).rios.notas, ["Los caudales de ANA no llegan a SIFEC desde el 1 dic."]);
 
   // solo la ingesta sin latido (4 h): su texto "viejo"
   const parada = enPais(panorama({ filas: latidos({ ingesta: { ts: hace(240), resumen: { fallas: [] } } }), anaUltima: hace(250) }));
@@ -225,6 +291,21 @@ test("faltaMedicionRio: sin lectura de ANA o sin nivel de alerta, con los estado
   // con lectura y nivel de alerta: la medición sirve
   assert.equal(faltaMedicionRio(estadoZona({ caudal: { ...caudal, valor: 12 } })), null);
   assert.equal(faltaMedicionRio(null).etiqueta, "Sin medición de ANA");
+  // en un corte largo de ANA, la estación con la fecha de su propia última lectura, sin "hace"
+  const viejaFila = { ...caudal, valor: 12, fecha: "2026-12-08", hora: "18:00" };
+  const vieja = estadoZona({ caudal: viejaFila, ahora: new Date(AHORA), corteLargo: true });
+  assert.deepEqual(faltaMedicionRio(vieja), {
+    etiqueta: "Sin medición de ANA",
+    falta: "ANA no tiene una medición reciente de su estación",
+    estacion: "Estación Mashcón (ANA): sin datos desde el 8 dic 18:00",
+  });
+  // sin fila de hoy (caudal_actual vacía): la última lectura de su estación en el historial, o sin fecha
+  const sinFila = estadoZona({ caudal: null, ahora: new Date(AHORA), corteLargo: true, estacion: "Mashcón", ultima: "2026-12-08T23:00:00.000Z" });
+  assert.equal(faltaMedicionRio(sinFila).estacion, "Estación Mashcón (ANA): sin datos desde el 8 dic 18:00");
+  assert.equal(faltaMedicionRio(estadoZona({ caudal: null, ahora: new Date(AHORA), corteLargo: true, estacion: "Mashcón" })).estacion, "Estación Mashcón (ANA): sin medición reciente");
+  // un corte corto (o el relevo detenido): como siempre, sin la estación
+  assert.equal(faltaMedicionRio(estadoZona({ caudal: viejaFila, ahora: new Date(AHORA) })).estacion, undefined);
+  assert.equal(faltaMedicionRio(estadoZona({ caudal: null, ahora: new Date(AHORA), estacion: "Mashcón" })).estacion, undefined);
 });
 
 test("con p.listos (usePanorama): 'en camino' es lo que todavía no terminó", () => {
@@ -245,6 +326,31 @@ test("con p.listos (usePanorama): 'en camino' es lo que todavía no terminó", (
   assert.deepEqual(fallo.rios, { estado: "sin_revisar", notas: [TEXTO_CONSULTA_RIOS] });
   // con lecturas de antes, un error al actualizar no tapa lo que ya se revisó
   assert.equal(enPais({ ...base, listos: { caudales: true, latido: true }, errores: { caudales: true } }).rios.estado, "ok");
+});
+
+test("todo el país con ANA sin nada nuevo y sin falla anotada: la nota nombra a ANA, como la capa de ríos", () => {
+  const relevo = { servicio: "ana", ts: hace(30), resumen: { fallas: [], caudal: 120 } };
+  const nota = "No llegan datos nuevos de ANA desde las 08:00.";
+  // el relevo al día leyó ANA sin fallas, o la ingesta sí la leyó: ninguna falla lo dice
+  for (const filas of [[...latidos(), relevo], latidos(), [...latidos({ ingesta: { ts: hace(8 * 60), resumen: { fallas: [] } } }), relevo]]) {
+    const r = enPais(panorama({ filas, anaUltima: hace(240) }));
+    assert.deepEqual(r.rios, { estado: "sin_revisar", notas: [nota] });
+    // el mismo texto de la capa de ríos del mapa
+    assert.ok(fallasCapa(filas, "rio", { anaUltima: hace(240), ahora: AHORA }).some((f) => f.texto === nota));
+  }
+  // sin ninguna lectura del país: sin hora
+  const sinNada = enPais(panorama({ filas: [...latidos(), relevo], anaUltima: null, listos: { caudales: true, latido: true } }));
+  assert.deepEqual(sinNada.rios, { estado: "sin_revisar", notas: ["No llegan datos nuevos de ANA."] });
+  // la ingesta detenida sin el relevo: la falla es de SIFEC y ya la dice su nota (no se culpa a ANA)
+  const parada = enPais(panorama({ filas: latidos({ ingesta: { ts: hace(240), resumen: { fallas: [] } } }), anaUltima: hace(250) }));
+  assert.equal(parada.rios.notas.length, 1);
+  assert.match(parada.rios.notas[0], /^SIFEC no actualiza los ríos de ANA desde las /);
+  // ANA no respondió: su nota, sin repetir
+  const sinRespuesta = enPais(panorama({ filas: latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:timeout"] } } }), anaUltima: hace(240) }));
+  assert.equal(sinRespuesta.rios.notas.length, 1);
+  assert.match(sinRespuesta.rios.notas[0], /^ANA no respondió en la última actualización/);
+  // con datos de hace 2 h 50 min, nada
+  assert.deepEqual(enPais(panorama({ filas: [...latidos(), relevo], anaUltima: hace(170) })).rios, { estado: "ok", notas: [] });
 });
 
 test("todo el país: p.anaAtrasada de usePanorama manda", () => {

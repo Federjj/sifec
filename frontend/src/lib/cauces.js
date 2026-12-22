@@ -125,9 +125,10 @@ export function peorLectura(lecturas = []) {
 // Estado de un río con trazo: `zona` es estadoZona (ANA de la peor estación + aviso hidrológico
 // vigente de SENAMHI: nivel sin_senales|atentos|alerta|emergencia y las señales en palabras) y
 // `cauce` es estadoCauce (color del trazo: normal|atento|alerta|emergencia|sd y si manda el aviso).
-export function estadoRio({ lecturas = [], avisos_hidro = [], ahora = new Date() } = {}) {
+// `corteLargo`: un corte largo de ANA, para el texto de la estación sin datos (lib/zonaRio.js estadoZona).
+export function estadoRio({ lecturas = [], avisos_hidro = [], ahora = new Date(), corteLargo = false } = {}) {
   const peor = peorLectura(lecturas);
-  const zona = estadoZona({ caudal: peor, senal: { avisos_lluvia: [], lluvia_cuenca: [], avisos_hidro }, ahora });
+  const zona = estadoZona({ caudal: peor, senal: { avisos_lluvia: [], lluvia_cuenca: [], avisos_hidro }, ahora, corteLargo });
   const t = peor ? textoRio(peor) : null;
   return { peor, t, zona, cauce: estadoCauce(t, zona.avisoHidro) };
 }

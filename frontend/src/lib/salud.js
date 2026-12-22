@@ -6,7 +6,7 @@
 //   - la lectura más nueva (fecha + hora de ANA en caudal_actual o lectura_caudal) dice de cuándo
 //     es el dato. Es la que vale para decir "ríos ANA 18:09" o "sin medición desde el 1 dic".
 import { mismoDepto } from "./departamento.js";
-import { deCuando, desdeCuando, fechaPeru, horaPeru, isoPeru, momentoPeru } from "./tiempo.js";
+import { MESES_CORTOS, deCuando, desdeCuando, fechaPeru, horaPeru, isoPeru, momentoPeru, sufijoAnio } from "./tiempo.js";
 
 const HORA_MS = 3_600_000;
 
@@ -35,8 +35,8 @@ export const VUELTAS = 3;
 // cómo está el río hoy.
 export const VENTANA_MEDIDOS_H = 3;
 export const VENTANA_CON_DATO_H = 30;
-// Con la última lectura de ANA del país más vieja que esto, una falla de ANA en el latido se cree:
-// si hay datos más nuevos, otra vuelta (u otro worker) sí los trajo.
+// Con la última lectura de ANA del país más vieja que esto, ANA está atrasada (titular.py FRESCO_H y
+// ana_caida): si hay datos más nuevos, alguien sí los trajo.
 export const ANA_ATRASADA_H = 3;
 // El relevo de ANA (backend/ingesta/titular.py LATIDO_VIEJO_H, _motivo_ana): su latido está viejo pasado
 // esto y, detenido, todavía era el que leía ANA si su última vuelta no es más de esto anterior a la
@@ -137,14 +137,79 @@ export function edadHoras(iso, ahora = Date.now()) {
 
 export const frescura = (ultima, ahora = Date.now()) => ({ ultima: ultima ?? null, edadH: edadHoras(ultima, ahora) });
 
-// Si los datos de ANA no están llegando: la ingesta anotó una falla de ANA (cualquier día) o dejó de
-// correr, y además la lectura más nueva del país tiene más de 3 h (o no hay ninguna). Sin latido de la
-// ingesta no se afirma nada.
+// Si los datos de ANA no están llegando: la lectura más nueva del país (ultimaLecturaPais) tiene más de 3 h
+// (o no hay ninguna), como titular.py ana_caida (solo la hora). Con la edad exacta: la de edadHoras va
+// redondeada y a las 3 h 2 min todavía daba 3,0. Con el relevo de ANA al día la ingesta de Railway no la
+// consulta ni anota su falla: ANA puede responder sin nada nuevo. Sin latido de la ingesta ni del relevo
+// no se afirma nada; de quién es la falla lo dice fallasDeSalud.
 export function anaAtrasada(salud, ultimaPais, ahora = Date.now()) {
-  const s = salud?.ingesta;
-  if (!s || !(s.viejo || s.fallas.some((f) => f.startsWith("ana:")))) return false;
-  const edad = edadHoras(ultimaPais, ahora);
-  return edad == null || edad > ANA_ATRASADA_H;
+  if (!salud?.ingesta && !salud?.ana) return false;
+  const t = tiempo(ultimaPais);
+  return !Number.isFinite(t) || ahora - t > ANA_ATRASADA_H * HORA_MS;
+}
+
+// Un corte largo de ANA (titular.py ana_larga): la lectura más nueva del país (ultimaLecturaPais) tiene más
+// de VENTANA_CON_DATO_H horas. Ya no es una vuelta que falló: son días sin datos (desde el 19 dic de 2026
+// ANA no le responde al worker, fuera del Perú). Sin ninguna lectura no se sabe desde cuándo: no es largo.
+export function anaCorteLargo(ultimaPais, ahora = Date.now()) {
+  const t = tiempo(ultimaPais);
+  return Number.isFinite(t) && ahora - t > VENTANA_CON_DATO_H * HORA_MS;
+}
+
+// El corte largo que se dice como tal: ANA atrasada, la lectura más nueva del país con más de
+// VENTANA_CON_DATO_H horas y sin el relevo de ANA ni la ingesta detenidos (ahí la falla es de SIFEC y sus
+// textos "SIFEC no actualiza los ríos de ANA..." se quedan, como titular.py con RELEVO_DETENIDO). `captura`:
+// cuándo llegó lo último de ANA (capturaMasNueva). Lo calcula usePanorama (p.anaLarga).
+export function anaEnCorteLargo(salud, { ultimaPais = null, captura = null, atrasada = false, ahora = Date.now() } = {}) {
+  if (!atrasada || !anaCorteLargo(ultimaPais, ahora)) return false;
+  const ingestaParada = Boolean(salud?.ingesta?.viejo) && !relevoAlDia(salud);
+  return !ingestaParada && !relevoDetenido(salud, captura ?? ultimaPais);
+}
+
+// "el 19 dic" ("el 19 dic 2025" si es de otro año), en hora de Perú y sin la hora: la fecha del corte largo,
+// como titular.py _falta_larga (_dia_con_anio). Una sola fecha: la de la lectura más nueva del país.
+function elDia(iso, hoy) {
+  const dia = fechaPeru(new Date(iso));
+  const [, m, d] = dia.split("-").map(Number);
+  return `el ${d} ${MESES_CORTOS[m - 1]}${sufijoAnio(dia, hoy)}`;
+}
+
+// " desde el 19 dic" (o "" sin fecha): desde cuándo no llegan los caudales de ANA
+export const desdeElDia = (iso, hoy = fechaPeru()) => (Number.isFinite(tiempo(iso)) ? ` desde ${elDia(iso, hoy)}` : "");
+
+// "los caudales de ANA no llegan a SIFEC desde el 19 dic": el corte largo sin decir de quién es la falla, con
+// la fecha de la lectura más nueva del país (`ultima`); sin fecha, sin "desde". La misma frase de titular.py
+// _falta_larga ("No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el
+// 19 dic.").
+export const caudalesNoLlegan = (ultima, hoy = fechaPeru()) => `los caudales de ANA no llegan a SIFEC${desdeElDia(ultima, hoy)}`;
+
+// "Los caudales de ANA no llegan a SIFEC desde el 19 dic.": la nota del corte largo, una sola vez en cada vista.
+export const textoCorteLargo = (ultima, hoy = fechaPeru()) => {
+  const t = caudalesNoLlegan(ultima, hoy);
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
+};
+
+// La lectura de ANA más nueva del país, como titular.py SQL_ANA: solo de estaciones con nivel de alerta (una
+// sin él, medida hace 1 h, no dice que lleguen las que el semáforo usa). caudal_actual trae solo ayer y hoy:
+// sin ninguna, `respaldo`, la última del historial (lib/queries.js getUltimaLecturaCaudal). Un respaldo no
+// anterior a todo lo de caudal_actual es de una estación sin nivel de alerta: no se usa. ISO o null.
+export function ultimaLecturaPais(caudales, respaldo = null) {
+  const ultima = lecturaMasNueva(caudales, { conUmbral: true });
+  if (ultima || !respaldo) return ultima;
+  const t = tiempo(lecturaMasNueva(caudales));
+  return Number.isFinite(t) && tiempo(respaldo) >= t ? null : respaldo;
+}
+
+// Cuándo llegó a SIFEC la lectura de ANA más nueva (ts_captura de caudal_actual, de las estaciones con nivel
+// de alerta, como titular.py SQL_ANA y ana_desde). null si las filas no la traen.
+export function capturaMasNueva(caudales) {
+  let mejor = null;
+  for (const c of caudales ?? []) {
+    if (c?.valor == null || c.umbral_alerta == null) continue;
+    const t = tiempo(c.ts_captura);
+    if (Number.isFinite(t) && (!mejor || t > tiempo(mejor))) mejor = c.ts_captura;
+  }
+  return mejor;
 }
 
 // El relevo de ANA (latido 'ana', backend/ingesta/relevo_ana.py) lee ANA mientras está al día: la ingesta
@@ -152,9 +217,10 @@ export function anaAtrasada(salud, ultimaPais, ahora = Date.now()) {
 export const relevoAlDia = (salud) => Boolean(salud?.ana && !salud.ana.viejo);
 
 // El relevo de ANA dejó de escribir cuando todavía era el que la leía: su latido está viejo y su última
-// vuelta no es más de RELEVO_VIEJO_H anterior a la lectura más nueva del país (`ultimaPais`; sin ninguna,
-// también). Los ríos no se actualizan por una falla de SIFEC, no de ANA (titular.py _motivo_ana: "no pudimos
-// leer los datos de ANA"). Un relevo que se dejó de usar hace tiempo no cuenta.
+// vuelta no es más de RELEVO_VIEJO_H anterior a lo último que llegó de ANA (`ultimaPais`: la captura más
+// nueva del país, como titular.py ana_desde, o la lectura más nueva; sin ninguna, también). Los ríos no se
+// actualizan por una falla de SIFEC, no de ANA (titular.py _motivo_ana: "no pudimos leer los datos de ANA").
+// Un relevo que se dejó de usar hace tiempo no cuenta.
 export function relevoDetenido(salud, ultimaPais) {
   const r = salud?.ana;
   const t = tiempo(r?.ts);
@@ -173,13 +239,18 @@ export const deNivelBajo = (c) =>
 // 3 h con ANA atrasada; la cobertura de la app, Rios.coberturaAna), y la lectura más nueva de esas
 // estaciones (ultima). Las de nivel bajo no cuentan en ninguna: `bajas` dice cuántas de ellas midieron
 // en la ventana (con conDato en 0, la zona "solo tiene nivel de alerta por río bajo": lib/zonaAhora.js).
+// `bajasConocidas` y `ultimaBajas`: las de nivel bajo con o sin lectura y la más nueva de ellas; sin
+// ninguna medida en la ventana, ANA no envía (lib/zonaAhora.js riosZona "ana_sin_datos"; titular.py
+// cuenta su lectura en ana_deptos), no es una zona sin estaciones.
 export function coberturaRios(caudales, depto, { ahora = Date.now(), atrasada = false } = {}) {
   const ventana = (atrasada ? VENTANA_MEDIDOS_H : VENTANA_CON_DATO_H) * HORA_MS;
   const conocidos = new Set();
   const medidos = new Set();
   const conDato = new Set();
   const bajas = new Set();
+  const bajasConocidas = new Set();
   const deCrecida = [];
+  const deBajas = [];
   for (const c of caudales ?? []) {
     if (!depto || c?.umbral_alerta == null || !mismoDepto(c.departamento, depto)) continue;
     const clave = `${c.estacion}|${c.rio ?? ""}`;
@@ -187,6 +258,9 @@ export function coberturaRios(caudales, depto, { ahora = Date.now(), atrasada = 
     if (!bajo) {
       conocidos.add(clave);
       deCrecida.push(c);
+    } else {
+      bajasConocidas.add(clave);
+      deBajas.push(c);
     }
     if (c.valor == null) continue;
     const edad = ahora - tiempo(momentoLectura(c));
@@ -204,6 +278,8 @@ export function coberturaRios(caudales, depto, { ahora = Date.now(), atrasada = 
     conDato: conDato.size,
     bajas: bajas.size,
     ultima: lecturaMasNueva(deCrecida, { depto, conUmbral: true }),
+    bajasConocidas: bajasConocidas.size,
+    ultimaBajas: lecturaMasNueva(deBajas, { depto, conUmbral: true }),
   };
 }
 
@@ -241,18 +317,24 @@ export function textoFalla(salud, servicio, { hoy = fechaPeru(), conDia = false 
 }
 
 // Qué no se pudo leer, en palabras: [{ servicio, codigo, fuente, texto, ts, desde }], lo más grave
-// primero. `anaUltima`: la lectura de ANA más nueva del país; `atrasada`: anaAtrasada(...); `conDia`,
-// como en textoFalla. Los ríos de ANA (servicio 'ingesta'): 'ana' si ANA no respondió ("ANA no respondió
-// ..."), 'relevo' si se detuvo el relevo que la leía ("SIFEC no actualiza los ríos de ANA desde..."; la
-// hora es la de la lectura más nueva, como titular.py) y 'viejo' si se detuvo la ingesta sin relevo. Con
-// el relevo, la ingesta detenida solo atrasa la lluvia de 24 h ('lluvia24h', como cuando SENAMHI no responde).
-export function fallasDeSalud(salud, { anaUltima = null, atrasada = false, hoy = fechaPeru(), conDia = false } = {}) {
+// primero. `anaUltima`: la lectura de ANA más nueva del país; `anaCaptura`: cuándo llegó lo último de ANA
+// (capturaMasNueva; null si no se sabe); `atrasada`: anaAtrasada(...); `conDia`, como en textoFalla. Los
+// ríos de ANA (servicio 'ingesta'): 'ana' si ANA no respondió ("ANA no respondió ..."), 'relevo' si se
+// detuvo el relevo que la leía ("SIFEC no actualiza los ríos de ANA desde..."; la hora es la de lo último
+// que llegó, como titular.py ana_desde) y 'viejo' si se detuvo la ingesta sin relevo. Con el relevo, la
+// ingesta detenida solo atrasa la lluvia de 24 h ('lluvia24h', como cuando SENAMHI no responde).
+// `ahora` (milisegundos): con él, un corte largo de ANA (anaCorteLargo) va como 'ana' con `larga` y el texto
+// de textoCorteLargo ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."), sin decir de quién es la
+// falla; sin él, siempre el de una vuelta que falló.
+export function fallasDeSalud(salud, { anaUltima = null, anaCaptura = null, atrasada = false, hoy = fechaPeru(), conDia = false, ahora = null } = {}) {
   if (!salud) return [];
   const out = [];
   const agregar = (servicio, codigo, texto, extra = {}) =>
     out.push({ servicio, codigo, fuente: QUE_LEE[servicio]?.fuente ?? "SIFEC", texto, ts: salud[servicio]?.ts ?? null, desde: salud[servicio]?.desde ?? null, ...extra });
   const relevo = salud.ana;
-  const relevoParado = relevoDetenido(salud, anaUltima);
+  // lo último que llegó de ANA (titular.py ana_desde: la captura, o la lectura si no se sabe)
+  const llegoAna = anaCaptura ?? anaUltima;
+  const relevoParado = relevoDetenido(salud, llegoAna);
   const conRelevo = relevoAlDia(salud) || relevoParado;
 
   // Varias tareas sin latido: se cayó el worker entero; un solo aviso en vez de uno por fuente.
@@ -286,16 +368,19 @@ export function fallasDeSalud(salud, { anaUltima = null, atrasada = false, hoy =
   const relevoLee = relevoAlDia(salud) && !relevo.fallas.length;
   const lectorAna = [relevoAlDia(salud) ? relevo : null, ing && !ing.viejo ? ing : null].find((l) => l?.fallas.some((f) => f.startsWith("ana:")));
   if (atrasada && relevoParado) {
-    const desde = anaUltima ?? relevo.ts;
+    const desde = llegoAna ?? relevo.ts;
     agregar("ingesta", "relevo", `SIFEC no actualiza los ríos de ANA ${desdeCuando(desde, hoy)}.`, { fuente: "SIFEC", ts: relevo.ts, desde });
   } else if (atrasada && lectorAna && !relevoLee) {
+    const larga = ahora != null && anaCorteLargo(anaUltima, ahora);
     agregar(
       "ingesta",
       "ana",
-      anaUltima
-        ? `ANA no respondió en la última actualización: la medición más nueva de sus ríos es ${deCuando(anaUltima, hoy)}.`
-        : "ANA no respondió en la última actualización: los ríos pueden estar atrasados.",
-      { fuente: "ANA", ts: lectorAna.ts, desde: lectorAna.desde }
+      larga
+        ? textoCorteLargo(anaUltima, hoy)
+        : anaUltima
+          ? `ANA no respondió en la última actualización: la medición más nueva de sus ríos es ${deCuando(anaUltima, hoy)}.`
+          : "ANA no respondió en la última actualización: los ríos pueden estar atrasados.",
+      { fuente: "ANA", ts: lectorAna.ts, desde: lectorAna.desde, ...(larga ? { larga: true } : {}) }
     );
   }
   if (ing && !ing.viejo) {

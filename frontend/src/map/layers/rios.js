@@ -1,8 +1,11 @@
 import L from "leaflet";
 import { Waves } from "lucide-react";
-import { getCauceRio, getCaucesRios, getCaudales, getLatido, getRiosVigilados, getSenalesCauces, getSenalesRio, getZonasRio } from "@/lib/queries";
+import {
+  getCauceRio, getCaucesRios, getCaudales, getLatido, getRiosVigilados, getSenalesCauces, getSenalesRio, getUltimaLecturaCaudal, getZonasRio,
+} from "@/lib/queries";
+import { ultimaLecturaCaudal } from "@/lib/consultasRio";
 import { etiquetaEstacion, lecturaRio, textoRio } from "@/lib/lenguaje";
-import { avisoEsDeEstacion, caudalDelRio, diaHora, estacionDeAviso, estadoCauce, estadoZona, notaCuenca } from "@/lib/zonaRio";
+import { avisoEsDeEstacion, caudalDelRio, diaHora, estacionDeAviso, estadoCauce, estadoZona, notaCuenca, ultimasSinFila } from "@/lib/zonaRio";
 import {
   GEOMETRIAS, ROTULOS_DESDE, aLatLngs, aligerar, avisosDe, cajaConMargen, detallePorZoom, elegirRotulados, emparejarCauces,
   enVista, esFuerte, estadoRio, extenderTramo, guardarDetalle, latLngsTramo, lecturasDelCauce, licenciaCorta, lista, notaCauces,
@@ -14,14 +17,14 @@ import {
   tooltipSinEstacion,
 } from "@/lib/hidroSenamhi";
 import { cifra } from "@/lib/formato";
-import { VENTANA_CON_DATO_H, lecturaMasNueva } from "@/lib/salud";
+import { VENTANA_CON_DATO_H } from "@/lib/salud";
 import { diaLegible } from "@/lib/tiempo";
 import { AGUA_HEX, CAUCE_HEX, RIO_HEX, ZONA_HEX } from "../palette";
 import { enlaceSeguro, escapeHtml, popupHtml } from "../markers";
 import { iconoRio, textoRotulo } from "../marcadores";
 import { rotuloLinea } from "../rotuloLinea";
 import { claseLuz, estacionSenamhiDelTrazo, estadoTrazo, rotuloSoloSenamhi, tooltipSoloSenamhi } from "../luzRio";
-import { fallasCapa, notaCapa, notaConFallas } from "../saludCapas";
+import { anaUltimaCapa, corteLargoCapa, fallasCapa, notaCapa, notaConFallas } from "../saludCapas";
 
 // Estaciones de río de ANA (vista caudal_actual) como discos con rótulo «Mashcón · Tranquilo
 // 0,13 m³/s» que acomoda map/acomodo.js (en alerta o emergencia el aro late y siempre se ven), y
@@ -167,10 +170,13 @@ function estacionDelAviso(aviso, lecturas = []) {
 }
 
 // Con la lectura de ANA vieja (lib/zonaRio.js estadoZona): «ANA no tiene una medición reciente de la
-// estación de este río: la última es del …» (mención sin_ana) para el trazo en gris, y «Su última
+// estación de este río: la última es del …» (mención sin_ana; en un corte largo de ANA, «Estación Mashcón
+// (ANA): sin datos desde el 18 dic 18:00.») para el trazo en gris, y «Su última
 // medición de ANA (18 dic 10:00) marcaba 150 m³/s; su nivel de alerta es …» (la señal de ANA) para el
 // que conserva el color de alerta o de emergencia: el «Lleva …» de textoRio la diría de ahora.
 const mencionSinAna = (zona) => zona?.menciones?.find((m) => m.clave === "sin_ana")?.texto ?? null;
+// la mención ya nombra la estación (corte largo): el popup no la repite con el estado de su lectura vieja
+const sinAnaDeEstacion = (zona) => Boolean(zona?.menciones?.find((m) => m.clave === "sin_ana")?.deEstacion);
 const senalAnaVieja = (zona) => zona?.senales?.find((x) => x.clave === "ana" && x.vieja)?.texto ?? null;
 
 // filas del popup: niveles de alerta y de emergencia de ANA y la medición con su hora
@@ -202,7 +208,9 @@ function popupEstacion(c, t, { nota, vig, vieja = false } = {}) {
       title: vig ? vig.rio.nombre : t.titulo,
       meta: [
         aviso ? `Aviso hidrológico ${vig.cauce.color} (SENAMHI${vig.cauce.indeterminado ? `; ${NO_INDICA}` : ""})` : vig ? null : t.etiqueta,
-        vig ? etiquetaEstacion(c, t) : null,
+        // en gris y en un corte largo la estación ya va en el resumen, sin datos desde su última lectura (no con
+        // el estado de esa lectura)
+        vig && !(sinAna && sinAnaDeEstacion(vig.estado)) ? etiquetaEstacion(c, t) : null,
         c.departamento,
       ],
       resumen: aviso ? notaAviso(aviso, vig.cauce.color, vig.cauce.indeterminado) : sinAna ?? pasada ?? t.frase,
@@ -263,7 +271,13 @@ function dibujarRio(group, map, vig, c, fajas) {
     .bindPopup(
       c
         ? popupEstacion(c, t, { nota: NOTA_CAUCE, vig, vieja })
-        : popupHtml({ title: r.nombre, meta: [r.departamento], resumen: "ANA no tiene una medición reciente de la estación de este río.", nota: NOTA_CAUCE })
+        : popupHtml({
+            title: r.nombre,
+            meta: [r.departamento],
+            // la mención sin_ana de estadoZona: en un corte largo de ANA, "Estación Mashcón (ANA): sin medición reciente."
+            resumen: mencionSinAna(vig.estado) ?? "ANA no tiene una medición reciente de la estación de este río.",
+            nota: NOTA_CAUCE,
+          })
     )
     .addTo(group);
   if (r.guia_rotulo?.type === "LineString") {
@@ -340,7 +354,7 @@ function popupCauce(rio, est) {
       title: fila.nombre,
       meta: [
         aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI${estacionAviso ? `, estación ${estacionAviso}` : ""}${cauce.indeterminado ? `; ${NO_INDICA}` : ""})` : null,
-        c ? etiquetaEstacion(c, t) : "Sin estación de ANA",
+        sinAna && sinAnaDeEstacion(zona) ? null : c ? etiquetaEstacion(c, t) : "Sin estación de ANA",
         fila.departamento,
       ],
       resumen: aviso ? notaAviso(aviso, cauce.color, cauce.indeterminado) : sinAna ?? pasada ?? t?.frase,
@@ -686,9 +700,18 @@ export default {
       // latido del worker: si no se pudieron leer los avisos hidrológicos o ANA no respondió, la nota
       // lo dice (textos cortos: la huella de MapView solo cambia si cambia lo que dicen)
       getLatido().catch(() => null),
-    ]).then(([caudales, rios, zonas, senales, cauces, senalesCauces, hidro, latido]) => {
+    ]).then(async ([caudales, rios, zonas, senales, cauces, senalesCauces, hidro, latido]) => {
       // las geometrías quedan en lib/cauces.js GEOMETRIAS; null = la vista aún no existe
       const filas = cauces ? aligerar(cauces) : null;
+      // de cuándo es lo último de ANA: sin lecturas en caudal_actual (solo trae ayer y hoy), la última del
+      // historial, la fecha del país de usePanorama ("Los caudales de ANA no llegan a SIFEC desde el 19 dic.");
+      // y la última de cada río vigilado sin fila (la del medidor de la tarjeta), que su popup dice en un
+      // corte largo de ANA. Las dos solo se piden si faltan lecturas, y a la vez
+      const [anaUltima, ultimasSinHoy] = await Promise.all([
+        anaUltimaCapa(caudales, getUltimaLecturaCaudal),
+        ultimasSinFila(rios, caudales, ultimaLecturaCaudal),
+      ]);
+      const corteLargo = corteLargoCapa(latido, { anaUltima });
       return {
         caudales,
         rios: rios ?? [],
@@ -697,10 +720,16 @@ export default {
         cauces: filas,
         senalesCauces: senalesCauces ?? [],
         senamhi: lecturasSenamhi(filas, caudales, hidro),
-        fallas: fallasCapa(latido, "rio", { anaUltima: lecturaMasNueva(caudales) }),
+        fallas: fallasCapa(latido, "rio", { anaUltima }),
+        corteLargo,
+        ultimas: corteLargo ? ultimasSinHoy : {},
       };
     }),
-  render(group, { caudales, rios, fajas, senales = [], cauces = null, senalesCauces = [], senamhi = {}, fallas = [] }, { map, acomodo }) {
+  render(
+    group,
+    { caudales, rios, fajas, senales = [], cauces = null, senalesCauces = [], senamhi = {}, fallas = [], corteLargo = false, ultimas = {} },
+    { map, acomodo }
+  ) {
     // simulación (solo en desarrollo, ?simular=...): la fila de ANA de un río vigilado cambia
     const reemplazo = new Map();
     const vigilados = new Map(); // fila de ANA -> {rio, estado, cauce}
@@ -711,7 +740,7 @@ export default {
       simulada ||= sim.activa;
       if (sim.activa && c0) reemplazo.set(c0, sim.caudal);
       const c = c0 ? reemplazo.get(c0) ?? c0 : null;
-      const estado = estadoZona({ caudal: c, senal: sim.senal });
+      const estado = estadoZona({ caudal: c, senal: sim.senal, corteLargo, estacion: r.estacion_ana, ultima: ultimas[r.id] ?? null });
       const vig = { rio: r, estado, cauce: estadoCauce(c ? textoRio(c) : null, estado.avisoHidro) };
       if (c0) vigilados.set(c0, vig);
       dibujarRio(group, map, vig, c, fajas.filter((z) => z.rio === r.id));
@@ -733,7 +762,7 @@ export default {
       const sim = simularCauce({ rioAna: id, lecturas: rio0.lecturas, avisos_hidro: avisosDe(senalesCauces, id) });
       simulada ||= sim.activa;
       const rio = sim.activa ? { ...rio0, lecturas: sim.lecturas } : rio0;
-      const est = estadoRio({ lecturas: sim.lecturas, avisos_hidro: sim.avisos_hidro });
+      const est = estadoRio({ lecturas: sim.lecturas, avisos_hidro: sim.avisos_hidro, corteLargo });
       const sinLectura = !rio.lecturas.length;
       // sin lectura de ANA: sin ninguna estación, en gris punteado (con aviso o sin él); medido solo por
       // SENAMHI (ninguna estación de ANA) y sin aviso, en gris con su lectura; con estación de ANA sin

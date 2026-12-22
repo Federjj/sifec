@@ -398,6 +398,7 @@ export default function Mapa({
     fallasFuentes: p.fallasFuentes,
     errores: p.errores ?? {},
     ultimoOk: p.ultimoOk,
+    anaLarga: Boolean(p.anaLarga),
   });
   const atrasado = !neutro && (linea.tipo === "atrasado" || linea.tipo === "sin_conexion" || (linea.tipo === "fallo" && Boolean(p.ultimoOk)));
   // El lector de pantalla oye los cambios de nivel (o de lugar), no la carga ni el primer nivel al

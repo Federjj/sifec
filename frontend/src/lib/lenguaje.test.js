@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { estadoConFrase, resumenLluvia, resumenSinRepetir, textoRio } from "./lenguaje.js";
+import { desdeLectura, estadoConFrase, resumenLluvia, resumenSinRepetir, sinDatosEstacion, textoRio, textosSinMedicion } from "./lenguaje.js";
 
 const MASHCON = { estacion: "Mashcón", rio: "Mashcon", unidad: "m³/s", umbral_alerta: 14, umbral_emergencia: 18, tendencia: "Ascendente" };
 
@@ -79,4 +79,75 @@ test("resumenLluvia: la cifra y 'mm' van con espacio duro (no se separan al cort
   ];
   const r = resumenLluvia(filas, "Cajamarca");
   assert.ok(r.frase.includes("La Muchal 5,5\u00A0mm"), r.frase);
+});
+
+test("sinDatosEstacion: la estación con la fecha de su propia última lectura, sin 'hace' (la fecha ya lo dice)", () => {
+  const hoy = "2026-12-21";
+  // 18 dic 18:00 en Lima
+  assert.equal(sinDatosEstacion("Mashcón", "2026-12-18T23:00:00Z", hoy), "Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.");
+  assert.equal(sinDatosEstacion("Mashcón", "2026-12-20T23:00:00Z", hoy), "Estación Mashcón (ANA): sin datos desde ayer a las 18:00.");
+  assert.equal(sinDatosEstacion("Mashcón", "2026-12-21T13:00:00Z", hoy), "Estación Mashcón (ANA): sin datos desde las 08:00.");
+  // de otro año, con el año
+  assert.equal(sinDatosEstacion("Mashcón", "2025-12-18T23:00:00Z", hoy), "Estación Mashcón (ANA): sin datos desde el 18 dic 2025 18:00.");
+  // sin fecha, como antes
+  assert.equal(sinDatosEstacion("Mashcón", null, hoy), "Estación Mashcón (ANA): sin medición reciente.");
+  assert.equal(sinDatosEstacion(null, null, hoy), "ANA no tiene una medición reciente de esta estación.");
+  assert.equal(sinDatosEstacion(null, "2026-12-18T23:00:00Z", hoy), "ANA no tiene datos de esta estación desde el 18 dic 18:00.");
+  assert.doesNotMatch(sinDatosEstacion("Mashcón", "2026-12-18T23:00:00Z", hoy), /hace/);
+  assert.equal(desdeLectura("2026-12-18T23:00:00Z", hoy), "desde el 18 dic 18:00");
+});
+
+test("textosSinMedicion (el medidor sin medición): la fecha de la estación solo en un corte largo de ANA", () => {
+  const hoy = "2026-12-21";
+  // la última lectura del historial (lib/consultasRio.js), con su texto de siempre
+  const ultima = { valor: 0.13, unidad: "m³/s", iso: "2026-12-18T23:00:00Z", texto: "Última lectura: 18 dic 18:00 (hace 3 días)" };
+  // corte corto (30 h o menos) o el relevo detenido: los textos de siempre
+  assert.deepEqual(textosSinMedicion({ estacion: "Mashcón", ultima, hoy }), {
+    sinMedicion: "Estación Mashcón (ANA): sin medición reciente.",
+    linea: "Última lectura: 18 dic 18:00 (hace 3 días) · 0,13 m³/s",
+    leer: " Última lectura: 18 dic 18:00 (hace 3 días).",
+  });
+  // corte largo: la estación con la fecha de su última lectura, sin "hace"; el reloj, solo cuánto marcó
+  const largo = textosSinMedicion({ estacion: "Mashcón", ultima, corteLargo: true, hoy });
+  assert.deepEqual(largo, {
+    sinMedicion: "Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.",
+    linea: "Última lectura: 0,13 m³/s",
+    leer: " Última lectura: 0,13 m³/s.",
+  });
+  assert.doesNotMatch(Object.values(largo).join(" "), /hace|ANA no respondió/);
+  // sin el historial, la fecha de la fila vieja de hoy; sin nada, sin fecha
+  const vieja = { estacion: "Mashcón", fecha: "2026-12-18", hora: "18:00", valor: 0.13 };
+  assert.equal(textosSinMedicion({ estacion: "Mashcón", c: vieja, corteLargo: true, hoy }).sinMedicion, "Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.");
+  assert.deepEqual(textosSinMedicion({ estacion: "Mashcón", corteLargo: true, hoy }), { sinMedicion: "Estación Mashcón (ANA): sin medición reciente.", linea: null, leer: "" });
+  assert.equal(textosSinMedicion({ estacion: "Mashcón", c: vieja, hoy }).sinMedicion, "Estación Mashcón (ANA): sin medición reciente.");
+  // sin estación
+  assert.equal(textosSinMedicion({ hoy }).sinMedicion, "ANA no tiene una medición reciente de esta estación.");
+  assert.equal(textosSinMedicion({ ultima, corteLargo: true, hoy }).sinMedicion, "ANA no tiene datos de esta estación desde el 18 dic 18:00.");
+  // un nivel en m s. n. m. ya termina en punto: el lector de pantalla no lee "m s. n. m.."
+  const lago = { valor: 114.57, unidad: "msnm", iso: "2026-12-18T11:00:00Z", texto: "Última lectura: 18 dic 06:00 (hace 4 días)" };
+  assert.equal(textosSinMedicion({ estacion: "Enapu Perú", ultima: lago, corteLargo: true, hoy }).leer, " Última lectura: 114,57 m s. n. m.");
+  assert.doesNotMatch(textosSinMedicion({ estacion: "Enapu Perú", ultima: lago, hoy }).leer, /\.\.$/);
+});
+
+test("resumenSinRepetir: `omitir` deja fuera las oraciones que la vista ya dijo con otras palabras", () => {
+  const r = resumenSinRepetir("Cajamarca: 3 avisos de SENAMHI.", "ANA no responde desde el 19 dic. Llueve poco.", [], { omitir: (o) => /ANA/.test(o) });
+  assert.doesNotMatch(r, /ANA/);
+  assert.match(r, /Llueve poco\./);
+  // sin `omitir`, como antes
+  assert.match(resumenSinRepetir("Cajamarca: 3 avisos de SENAMHI.", "ANA no responde desde el 19 dic. Llueve poco."), /ANA no responde/);
+});
+
+test("resumenSinRepetir: con el titular de la tarjeta en `yaDicho`, su oración no se repite (departamento sin lecturas de ANA)", () => {
+  // Ucayali sin lecturas desde el 17 dic y ANA al día en el resto del país: la tarjeta y el servidor dicen lo mismo
+  const tarjeta = "No sabemos cómo están los ríos de Ucayali: los caudales de ANA no llegan a SIFEC desde el 17 dic.";
+  const local = "En Ucayali: no llegan mediciones de ANA de sus ríos desde el 17 dic. Su estación de lluvia con dato reciente no pasa la referencia de SENAMHI.";
+  const titular =
+    "Ucayali: sin avisos de SENAMHI; su estación de lluvia con dato reciente no pasa la referencia de SENAMHI. No sabemos cómo están los ríos de Ucayali: los caudales de ANA no llegan a SIFEC desde el 17 dic. ENFEN: sin comunicado leído.";
+  const detalle =
+    "Ucayali: sin avisos de SENAMHI; su estación de lluvia con dato reciente no pasa la referencia de SENAMHI. No sabemos cómo están los ríos de Ucayali: los caudales de ANA no llegan a SIFEC desde el 17 dic. En la última hora no llovió en su estación de SENAMHI con dato. ENFEN: sin comunicado leído. Fuentes (hora de Perú): lluvia de SENAMHI hasta las 09:30 del 22 dic.";
+  const r = resumenSinRepetir(titular, detalle, [local, tarjeta]);
+  assert.doesNotMatch(r, /No sabemos cómo están los ríos/);
+  assert.match(r, /^Ucayali: sin avisos de SENAMHI; .* En la última hora no llovió en su estación de SENAMHI con dato\. ENFEN: sin comunicado leído\./);
+  // sin el titular de la tarjeta se repetía
+  assert.match(resumenSinRepetir(titular, detalle, [local]), /No sabemos cómo están los ríos de Ucayali/);
 });

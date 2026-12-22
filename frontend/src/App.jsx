@@ -167,7 +167,8 @@ function Marco() {
   const [porGps, setPorGps] = useState(false);
   const p = usePanorama(depto);
   // ríos vigilados de la zona con el nivel de su zona (panel de estado; no cambian el contador)
-  const rios = useRiosVigilados(depto);
+  // en un corte largo de ANA la estación de un río sin dato de hoy se nombra con la fecha de su última lectura
+  const rios = useRiosVigilados(depto, { corteLargo: Boolean(p.anaLarga) });
   // Pronóstico de SENAMHI de tu localidad (franja de 3 días) y su disco marcado en el mapa.
   const ciudad = useMemo(() => CITIES.find((c) => c.name === city) ?? DEFAULT_CITY, [city]);
   const pron = usePronosticoLocal({ ciudad, porGps, userPos });

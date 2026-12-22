@@ -100,6 +100,7 @@ export default function Sidebar({ alertCount = 0, enfen, mar, pacifico, actualiz
     fallasFuentes: p?.fallasFuentes,
     errores,
     ultimoOk: p?.ultimoOk,
+    anaLarga: Boolean(p?.anaLarga),
   });
   const IconoEstado = ICONO_ESTADO[linea.tipo] ?? Radio;
   // La franja de conexión (AvisoConexion, arriba en todos los anchos) ya dice que no hay conexión o

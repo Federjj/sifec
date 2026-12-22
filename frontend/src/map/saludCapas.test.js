@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { avisosSinConfirmar, fallaPrincipal, fallasCapa, notaConFallas, notaSinAvisos, notaZonasConFallas, pronosticoSinLeer } from "./saludCapas.js";
+import {
+  anaUltimaCapa, avisosSinConfirmar, corteLargoCapa, fallaPrincipal, fallasCapa, notaConFallas, notaSinAvisos, notaZonasConFallas, pronosticoSinLeer,
+} from "./saludCapas.js";
 
 // 18 dic 2026, 19:19 en Lima (00:19 UTC del 19): el latido que vio la auditoría
 const AHORA = Date.parse("2026-12-19T00:19:00Z");
@@ -10,13 +12,18 @@ const latido = (servicio, fallas = [], ts = TS, extra = {}) => ({ servicio, ts, 
 const BIEN = [latido("ingesta"), latido("avisos"), latido("rios"), latido("pronostico"), latido("lluvia_nacional")];
 const con = (...cambios) => BIEN.map((l) => cambios.find((c) => c.servicio === l.servicio) ?? l);
 
+// la lectura de ANA más nueva de la capa: de hace 1 h (al día)
+const AL_DIA = { anaUltima: hace(60), ahora: AHORA };
+
 test("sin latido o con todo bien no hay nada que decir", () => {
   assert.deepEqual(fallasCapa(null, "avisos", { ahora: AHORA }), []);
   assert.deepEqual(fallasCapa([], "rio", { ahora: AHORA }), []);
   assert.deepEqual(fallasCapa(BIEN, "avisos", { ahora: AHORA }), []);
-  assert.deepEqual(fallasCapa(BIEN, "rio", { ahora: AHORA }), []);
-  assert.deepEqual(fallasCapa(BIEN, "zona", { ahora: AHORA }), []);
+  assert.deepEqual(fallasCapa(BIEN, "rio", AL_DIA), []);
+  assert.deepEqual(fallasCapa(BIEN, "zona", AL_DIA), []);
   assert.deepEqual(fallasCapa(BIEN, "otra", { ahora: AHORA }), []);
+  // sin ninguna lectura de ANA en la capa no está "todo bien"
+  assert.deepEqual(fallasCapa(BIEN, "rio", { ahora: AHORA }), [{ codigo: "ana", texto: "No llegan datos nuevos de ANA." }]);
   assert.equal(pronosticoSinLeer(null, AHORA), false);
   assert.equal(pronosticoSinLeer(BIEN, AHORA), false);
 });
@@ -32,8 +39,8 @@ test("el lector de avisos falló (latido del 18 dic): la capa lo dice y no afirm
   assert.equal(notaSinAvisos("hoy", f), f[0].texto);
   assert.doesNotMatch(notaSinAvisos("hoy", f), /No hay avisos/);
   // la capa de ríos no lo repite; la de zonas sí (los avisos de lluvia son señales de la zona)
-  assert.deepEqual(fallasCapa(l, "rio", { ahora: AHORA }), []);
-  assert.equal(fallasCapa(l, "zona", { ahora: AHORA }).length, 1);
+  assert.deepEqual(fallasCapa(l, "rio", AL_DIA), []);
+  assert.equal(fallasCapa(l, "zona", AL_DIA).length, 1);
 });
 
 test("sin latido de los avisos la capa no afirma 'No hay avisos': dice lo que SIFEC tiene", () => {
@@ -89,11 +96,11 @@ test("solo el aviso de 24 h no se pudo leer: 'no hay avisos' sigue valiendo para
 
 test("avisos hidrológicos ilegibles (lista_rara): ríos y zonas lo dicen; la zona queda sin revisar", () => {
   const l = con(latido("rios", ["lista_rara"]));
-  const rio = fallasCapa(l, "rio", { ahora: AHORA });
+  const rio = fallasCapa(l, "rio", AL_DIA);
   assert.equal(rio.length, 1);
   assert.equal(rio[0].texto, "SIFEC no pudo leer los avisos hidrológicos de SENAMHI en su última revisión (hoy 19:19): puede haber avisos de crecida que no se muestran.");
   assert.deepEqual(fallasCapa(l, "avisos", { ahora: AHORA }), []);
-  const zona = fallasCapa(l, "zona", { ahora: AHORA });
+  const zona = fallasCapa(l, "zona", AL_DIA);
   const sin = notaZonasConFallas("Ningún río vigilado tiene señales ahora. Toca una zona para ver qué pasó antes.", { sinSenales: true, fallas: zona });
   assert.match(sin, /^Ningún río vigilado tiene señales registradas, pero no todo se pudo revisar\. SIFEC no pudo leer los avisos hidrológicos/);
   assert.doesNotMatch(sin, /señales ahora/);
@@ -123,9 +130,53 @@ test("el relevo de ANA detenido: la capa de ríos culpa a SIFEC, no a ANA", () =
   assert.deepEqual(rio, [{ codigo: "relevo", texto: "SIFEC no actualiza los ríos de ANA desde las 12:19." }]);
   assert.deepEqual(fallasCapa(l, "zona", { anaUltima: hace(7 * 60), ahora: AHORA }).map((x) => x.codigo), ["relevo"]);
   assert.deepEqual(fallasCapa(l, "avisos", { anaUltima: hace(7 * 60), ahora: AHORA }), []);
+  // con la hora en que llegó lo último de ANA (ts_captura), esa, como titular.py ana_desde
+  assert.deepEqual(fallasCapa(l, "rio", { anaUltima: hace(7 * 60), anaCaptura: hace(7 * 60 - 40), ahora: AHORA }), [
+    { codigo: "relevo", texto: "SIFEC no actualiza los ríos de ANA desde las 12:59." },
+  ]);
   // con el relevo al día (y sin fallas) ANA sí respondió: la falla de la ingesta de Railway no cuenta
   const alDia = [...con(latido("ingesta", ["ana:2026-12-18"])), latido("ana", [], hace(30), { caudal: 120 })];
-  assert.deepEqual(fallasCapa(alDia, "rio", { anaUltima: hace(26 * 60), ahora: AHORA }), []);
+  assert.deepEqual(fallasCapa(alDia, "rio", { anaUltima: hace(60), ahora: AHORA }), []);
+  // pero si no trajo nada nuevo en más de 3 h, ninguna falla lo dice y la capa sí (titular.py: "no llegan
+  // datos nuevos de ANA"), sin culpar a SIFEC
+  assert.deepEqual(fallasCapa(alDia, "rio", { anaUltima: hace(26 * 60), ahora: AHORA }), [
+    { codigo: "ana", texto: "No llegan datos nuevos de ANA desde ayer a las 17:19." },
+  ]);
+});
+
+test("ANA sin nada nuevo y ninguna falla: las capas de ríos y zonas no quedan en 'sin señales'", () => {
+  // el relevo al día leyó ANA sin fallas; la ingesta de Railway no la consulta (lleva la marca del relevo)
+  const relevo = latido("ana", [], hace(30), { caudal: 120 });
+  const l = [...con(latido("ingesta", [], TS, { caudal: null, ana: { relevo: "pc" } })), relevo];
+  const f = fallasCapa(l, "zona", { anaUltima: hace(4 * 60), ahora: AHORA });
+  assert.deepEqual(f, [{ codigo: "ana", texto: "No llegan datos nuevos de ANA desde las 15:19." }]);
+  assert.equal(fallaPrincipal(f), true);
+  assert.equal(
+    notaZonasConFallas("Ningún río vigilado tiene señales ahora.", { sinSenales: true, fallas: f }),
+    "Ningún río vigilado tiene señales registradas, pero no todo se pudo revisar. No llegan datos nuevos de ANA desde las 15:19."
+  );
+  assert.deepEqual(fallasCapa(l, "rio", { anaUltima: hace(4 * 60), ahora: AHORA }), f);
+  // los avisos no tienen que ver
+  assert.deepEqual(fallasCapa(l, "avisos", { anaUltima: hace(4 * 60), ahora: AHORA }), []);
+  // sin relevo, la ingesta leyó ANA (caudal) sin fallas y no hay nada nuevo: lo mismo
+  const sinRelevo = con(latido("ingesta", [], TS, { caudal: 100 }));
+  assert.deepEqual(fallasCapa(sinRelevo, "rio", { anaUltima: hace(4 * 60), ahora: AHORA }).map((x) => x.codigo), ["ana"]);
+  // la ingesta de Railway detenida con el relevo al día: la lluvia de 24 h no toca a la capa; ANA sí
+  const ingestaParada = [...con(latido("ingesta", [], hace(8 * 60), { caudal: null, ana: { relevo: "pc" } })), relevo];
+  assert.deepEqual(fallasCapa(ingestaParada, "rio", { anaUltima: hace(4 * 60), ahora: AHORA }), f);
+  // si la falla es de SIFEC (la ingesta detenida sin relevo) lo dice su texto, nunca "no llegan datos de ANA"
+  const parada = con(latido("ingesta", [], hace(5 * 60)));
+  const g = fallasCapa(parada, "rio", { anaUltima: hace(5 * 60), ahora: AHORA });
+  assert.deepEqual(g.map((x) => x.codigo), ["viejo"]);
+  assert.ok(!g.some((x) => /^No llegan datos nuevos de ANA/.test(x.texto)));
+  // con el worker entero caído y sin relevo, el texto de siempre
+  const caido = BIEN.map((x) => ({ ...x, ts: hace(5 * 60) }));
+  assert.deepEqual(fallasCapa(caido, "zona", { anaUltima: hace(5 * 60), ahora: AHORA }).map((x) => x.codigo), ["sifec"]);
+  // ANA no respondió: ya lo dice su texto, sin repetir
+  assert.deepEqual(fallasCapa(con(latido("ingesta", ["ana:2026-12-18"])), "rio", { anaUltima: hace(4 * 60), ahora: AHORA }).map((x) => x.codigo), ["ana"]);
+  // con la edad exacta, como titular.py ana_caida: a las 3 h 2 min ya lo dice (la redondeada daba 3,0); a las 3 h justas, no
+  assert.deepEqual(fallasCapa(l, "rio", { anaUltima: hace(182), ahora: AHORA }), [{ codigo: "ana", texto: "No llegan datos nuevos de ANA desde las 16:17." }]);
+  assert.deepEqual(fallasCapa(l, "rio", { anaUltima: hace(180), ahora: AHORA }), []);
 });
 
 test("el worker entero sin latir: un solo texto para cada capa", () => {
@@ -163,4 +214,76 @@ test("notaCapa: con fallas, objeto para que el panel la muestre sin abrir la des
   const { notaCapa } = await import("./saludCapas.js");
   assert.equal(notaCapa("Todo bien.", []), "Todo bien.");
   assert.deepEqual(notaCapa("Falló algo.", [{ codigo: "avisos", texto: "x" }]), { texto: "Falló algo.", estado: "falla" });
+});
+
+test("corte largo de ANA (más de 30 h sin lecturas): la capa lo dice con la fecha del país, sin 'ANA no respondió'", () => {
+  // la ingesta consulta a ANA y no llega
+  const l = con(latido("ingesta", ["ana:2026-12-18"]));
+  const larga = fallasCapa(l, "rio", { anaUltima: "2026-12-17T05:00:00Z", ahora: AHORA });
+  assert.deepEqual(larga, [{ codigo: "ana", texto: "Los caudales de ANA no llegan a SIFEC desde el 17 dic." }]);
+  assert.equal(fallaPrincipal(larga), true);
+  // el límite: 30 h justas, corto; 30 h y 1 min, largo
+  assert.match(fallasCapa(l, "rio", { anaUltima: hace(30 * 60), ahora: AHORA })[0].texto, /^ANA no respondió en la última actualización/);
+  assert.match(fallasCapa(l, "rio", { anaUltima: hace(30 * 60 + 1), ahora: AHORA })[0].texto, /^Los caudales de ANA no llegan a SIFEC desde el 17 dic\.$/);
+  // ANA sin nada nuevo y sin falla anotada (el relevo al día): también el corte, no "No llegan datos nuevos de ANA"
+  const relevo = latido("ana", [], hace(30), { caudal: 120 });
+  const sinFalla = [...con(latido("ingesta", [], TS, { caudal: null, ana: { relevo: "pc" } })), relevo];
+  assert.deepEqual(fallasCapa(sinFalla, "zona", { anaUltima: "2026-12-17T05:00:00Z", ahora: AHORA }), [
+    { codigo: "ana", texto: "Los caudales de ANA no llegan a SIFEC desde el 17 dic." },
+  ]);
+  // el relevo detenido sigue culpando a SIFEC
+  const parado = [...con(latido("ingesta", ["ana:2026-12-18"])), latido("ana", [], hace(31 * 60), { caudal: 120 })];
+  assert.deepEqual(fallasCapa(parado, "rio", { anaUltima: hace(31 * 60), ahora: AHORA }).map((x) => x.codigo), ["relevo"]);
+});
+
+// producción desde el 19 dic de 2026: ANA no le responde al worker y caudal_actual (solo ayer y hoy) queda vacía
+const AHORA_CORTE = Date.parse("2026-12-22T04:23:00Z"); // 21 dic, 23:23 en Lima
+const CORTE = [
+  latido("ingesta", ["ana:2026-12-21"], "2026-12-22T04:20:00Z"),
+  latido("avisos", [], "2026-12-22T04:20:00Z"),
+  latido("rios", [], "2026-12-22T04:20:00Z"),
+];
+// la última lectura del historial (lib/queries.js getUltimaLecturaCaudal): 19 dic 00:00 en Lima
+const RESPALDO = { estacion: "Puente Ñaña", rio: "Rímac", departamento: "Lima", fecha: "2026-12-19", hora: "00:00" };
+
+test("anaUltimaCapa: sin lecturas en caudal_actual, la última del historial; la nota dice el corte con esa fecha", async () => {
+  let pedidas = 0;
+  const respaldo = async () => (pedidas++, RESPALDO);
+  const ultima = await anaUltimaCapa([], respaldo);
+  assert.equal(ultima, "2026-12-19T05:00:00.000Z");
+  assert.equal(pedidas, 1);
+  // la nota de las capas de ríos y de zonas en producción: el corte con la fecha del país, sin "ANA no respondió"
+  for (const capa of ["rio", "zona"]) {
+    const f = fallasCapa(CORTE, capa, { anaUltima: ultima, ahora: AHORA_CORTE });
+    assert.deepEqual(f, [{ codigo: "ana", texto: "Los caudales de ANA no llegan a SIFEC desde el 19 dic." }]);
+  }
+  // antes, sin la fecha: "ANA no respondió en la última actualización: los ríos pueden estar atrasados."
+  assert.match(fallasCapa(CORTE, "rio", { ahora: AHORA_CORTE })[0].texto, /^ANA no respondió/);
+  // con lecturas en caudal_actual no se pide nada: la más nueva de la capa, como siempre
+  const filas = [{ fecha: "2026-12-21", hora: "20:00", valor: 3 }, { fecha: "2026-12-21", hora: "22:00", valor: null }];
+  assert.equal(await anaUltimaCapa(filas, respaldo), "2026-12-22T01:00:00.000Z");
+  assert.equal(pedidas, 1);
+  // si el respaldo falla o no hay nada en el historial, null (como antes)
+  assert.equal(await anaUltimaCapa([], async () => { throw new Error("sin red"); }), null);
+  assert.equal(await anaUltimaCapa([], async () => null), null);
+  assert.equal(await anaUltimaCapa(null), null);
+});
+
+test("corteLargoCapa: el límite de 30 h, el relevo detenido y sin latido", () => {
+  const a = (horas) => new Date(AHORA_CORTE - horas * 3_600_000).toISOString();
+  assert.equal(corteLargoCapa(CORTE, { anaUltima: "2026-12-19T05:00:00.000Z", ahora: AHORA_CORTE }), true);
+  // 30 h justas es un corte corto (los textos de siempre); 30 h y 1 min, largo
+  assert.equal(corteLargoCapa(CORTE, { anaUltima: a(30), ahora: AHORA_CORTE }), false);
+  assert.equal(corteLargoCapa(CORTE, { anaUltima: new Date(AHORA_CORTE - 30 * 3_600_000 - 60_000).toISOString(), ahora: AHORA_CORTE }), true);
+  // sin fecha no se sabe desde cuándo: no es largo
+  assert.equal(corteLargoCapa(CORTE, { anaUltima: null, ahora: AHORA_CORTE }), false);
+  // sin latido no se afirma nada
+  assert.equal(corteLargoCapa(null, { anaUltima: a(80), ahora: AHORA_CORTE }), false);
+  assert.equal(corteLargoCapa([], { anaUltima: a(80), ahora: AHORA_CORTE }), false);
+  // el relevo de ANA detenido: la falla es de SIFEC ("SIFEC no actualiza los ríos de ANA..."), no un corte de ANA
+  const parado = [...CORTE, latido("ana", [], a(70), { caudal: 120 })];
+  assert.equal(corteLargoCapa(parado, { anaUltima: a(71), ahora: AHORA_CORTE }), false);
+  // coincide con la nota de la capa
+  assert.match(fallasCapa(CORTE, "rio", { anaUltima: a(31), ahora: AHORA_CORTE })[0].texto, /^Los caudales de ANA no llegan a SIFEC/);
+  assert.match(fallasCapa(CORTE, "rio", { anaUltima: a(30), ahora: AHORA_CORTE })[0].texto, /^ANA no respondió/);
 });

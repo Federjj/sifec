@@ -59,3 +59,21 @@ test("el relevo de ANA detenido: la falla es de SIFEC, no 'ANA no respondió'", 
   // con el worker detenido manda "Sin actualizar"
   assert.equal(lineaEstado({ actualizado: A_LAS("15:10"), desactualizado: true, fallasFuentes: [{ codigo: "relevo" }] }, HOY).tipo, "atrasado");
 });
+
+test("corte largo de ANA: 'sin caudales de ANA', sin decir de quién es la falla", () => {
+  // la falla de ANA de lib/salud.js con `larga` (más de 30 h sin lecturas en el país)
+  assert.deepEqual(lineaEstado({ actualizado: A_LAS("23:23"), fallasFuentes: [{ codigo: "ana", larga: true }] }, HOY), {
+    tipo: "ana",
+    texto: "Actualizado 23:23 · sin caudales de ANA",
+  });
+  // p.anaLarga de usePanorama, aunque la falla no esté anotada
+  assert.equal(lineaEstado({ actualizado: A_LAS("23:23"), anaLarga: true }, HOY).texto, "Actualizado 23:23 · sin caudales de ANA");
+  // un corte corto sigue diciendo que ANA no respondió
+  assert.equal(lineaEstado({ actualizado: A_LAS("23:23"), fallasFuentes: [{ codigo: "ana" }] }, HOY).texto, "Actualizado 23:23 · ANA no respondió");
+  // el relevo detenido (falla de SIFEC) y el worker atrasado mandan
+  assert.equal(
+    lineaEstado({ actualizado: A_LAS("23:23"), anaLarga: true, fallasFuentes: [{ codigo: "relevo" }] }, HOY).texto,
+    "Actualizado 23:23 · SIFEC no actualiza los ríos de ANA"
+  );
+  assert.equal(lineaEstado({ actualizado: A_LAS("15:10"), desactualizado: true, anaLarga: true }, HOY).tipo, "atrasado");
+});

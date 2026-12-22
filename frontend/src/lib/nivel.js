@@ -492,9 +492,13 @@ export function frasePrevision({ efectivo, oficial, dia }, depto) {
 //   riosConDato     las que tienen una lectura que el semáforo puede usar (lib/salud.js coberturaRios)
 //   riosBajas       estaciones de nivel bajo (vaciante) medidas en esa ventana: si solo midieron ellas,
 //                   no hay "normal" (motivoSinDato "solo_bajas")
+//   riosBajasConocidas, riosBajasUltima  las de nivel bajo con o sin lectura y su lectura más nueva: sin
+//                   ninguna medida en la ventana, tampoco (motivoSinDato "rios_sin_medicion")
 //   riosCargando    los ríos aún no llegaron; errorRios: no se pudieron consultar
 //   anaUltima       ISO de la lectura de ANA más nueva de la zona
 //   anaAtrasada     ANA no está enviando datos (lib/salud.js anaAtrasada)
+//   anaLarga        corte largo de ANA (lib/salud.js anaEnCorteLargo): las frases no lo repiten (lo dice una
+//                   sola vez la tarjeta de la zona o la nota de la página Alertas, con la fecha del país)
 //   avisosCaidos    SIFEC no pudo leer los avisos de SENAMHI (no se afirma "no hay avisos")
 //   avisosSinConfirmar  no se sabe si SIFEC los pudo leer (sin latido de la tarea de avisos: aún no
 //                   llegó o no se pudo consultar; lib/salud.js lectorSinConfirmar): tampoco se afirma
@@ -561,8 +565,14 @@ export function frasesEstado(
   // ANA solo midió estaciones de nivel bajo (vaciante: riosBajas, lib/salud.js coberturaRios): no dicen
   // nada de una crecida (lib/zonaAhora.js riosZona "solo_bajas"; la app: SOLO_BAJAS)
   const soloBajas = !riosCargando && !errorRios && conDato === 0 && (cobertura?.riosBajas ?? 0) > 0;
-  // hay ríos de ANA en la zona, pero ninguna lectura que sirva (o no se pudieron consultar)
-  const sinMedicion = !riosCargando && (errorRios || (conocidos > 0 && conDato === 0 && !soloBajas));
+  // hay ríos de ANA en la zona, pero ninguna lectura que sirva (o no se pudieron consultar). También con
+  // solo estaciones de nivel bajo sin medir en la ventana (riosBajasConocidas): no es una zona sin ríos de
+  // ANA (lib/zonaAhora.js riosZona "ana_sin_datos"; titular.py cuenta su lectura en ana_deptos)
+  const bajasConocidas = cobertura?.riosBajasConocidas ?? 0;
+  const sinMedicion = !riosCargando && (errorRios || ((conocidos > 0 || bajasConocidas > 0) && conDato === 0 && !soloBajas));
+  // desde cuándo no llegan: la más nueva de la zona, también de las de nivel bajo (titular.py ana_deptos)
+  const bajasUltima = cobertura?.riosBajasUltima ?? null;
+  const ultimaSinMedicion = bajasUltima && (!anaUltima || Date.parse(bajasUltima) > Date.parse(anaUltima)) ? bajasUltima : anaUltima;
   // sin revisar no se afirma "ninguna pasa": puede que la regla aún no haya corrido
   const hayLluvia = lluviaRevisada && lluvia > 0;
   const sinCobertura = !conDato && !hayLluvia;
@@ -580,22 +590,38 @@ export function frasesEstado(
     : sinLluvia;
   const fraseSinMedicion = errorRios
     ? "no se pudo consultar los ríos de ANA. Revisa tu conexión."
-    : anaUltima
-      ? `no llegan mediciones de ANA de sus ríos ${desdeCuando(anaUltima, hoy)}.`
+    : ultimaSinMedicion
+      ? `no llegan mediciones de ANA de sus ríos ${desdeCuando(ultimaSinMedicion, hoy)}.`
       : "no llegan mediciones recientes de ANA de sus ríos.";
+  // En un corte largo de ANA (lib/salud.js anaEnCorteLargo, usePanorama anaLarga) esta frase no lo dice:
+  // lo dice una sola vez, con la fecha del país, la tarjeta de la zona o la nota de la página Alertas
+  // ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."). Una consulta fallida sí se dice.
+  const corteLargo = Boolean(cobertura?.anaLarga) && sinMedicion && !errorRios;
 
   let local = null;
   if (depto && aqui.length) {
     local = `En ${depto}: ${describir(aqui, depto)}.`;
-    if (sinMedicion) local += ` Además, ${fraseSinMedicion}`;
+    if (sinMedicion && !corteLargo) local += ` Además, ${fraseSinMedicion}`;
   } else if (depto && riosCargando) {
     local = `En ${depto}: consultando los ríos de ANA…`;
+  } else if (depto && corteLargo) {
+    // solo la lluvia de sus estaciones (las mismas frases de abajo)
+    local = hayLluvia
+      ? lluvia === 1
+        ? `En ${depto}: su estación de lluvia con dato reciente no pasa la referencia de SENAMHI.`
+        : `En ${depto}: ninguna de sus ${lluvia} estaciones de lluvia con dato reciente pasa la referencia de SENAMHI.`
+      : lluviaCargando
+        ? `En ${depto}: consultando la lluvia de las estaciones de SENAMHI…`
+        : lluviaRevisada
+          ? `En ${depto}: no hay estaciones de SENAMHI con lluvia de las últimas 3 horas que SIFEC pueda revisar.`
+          : `En ${depto}: no se pudo revisar la lluvia de las estaciones de SENAMHI.`;
   } else if (depto && sinMedicion) {
     local = `En ${depto}: ${fraseSinMedicion}${fraseLluvia}`;
   } else if (depto && soloBajas) {
-    // el texto de lib/zonaAhora.js fraseRios (la app: Semaforo.fraseRios)
+    // el texto de lib/zonaAhora.js fraseRios (la app: Semaforo.fraseRios); "con ellas": la hidrometría de
+    // SENAMHI toda en normal sí puede decirlo (titular.py senamhi_sin_marca), y frasesEstado no la ve
     const horas = cobertura?.anaAtrasada ? VENTANA_MEDIDOS_H : VENTANA_CON_DATO_H;
-    local = `En ${depto}, las estaciones de ANA medidas en las últimas ${horas} horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales.`;
+    local = `En ${depto}, las estaciones de ANA medidas en las últimas ${horas} horas solo tienen nivel de alerta por río bajo: con ellas no se puede decir que los ríos estén normales.`;
   } else if (depto && sinCobertura) {
     local = lluviaCargando
       ? `En ${depto}: consultando la lluvia de las estaciones de SENAMHI…`
@@ -657,8 +683,9 @@ export function frasesEstado(
     if (nada.length) frases.push(`no hay ${nada.join(" ni ")}${lluviaOk ? ", y ninguna estación de lluvia pasa la referencia de SENAMHI" : ""}`);
     else if (lluviaOk) frases.push("ninguna estación de lluvia pasa la referencia de SENAMHI");
     if (avisosCaidos) frases.push("SIFEC no pudo leer los avisos de SENAMHI");
-    if (anaAtrasada) frases.push("no llegan mediciones recientes de ANA");
-    pais = `${resto}: ${frases.map((f, i) => (i ? f[0].toUpperCase() + f.slice(1) : f)).join(". ")}.`;
+    // (en un corte largo, lo dice la nota de la vista)
+    if (anaAtrasada && !cobertura?.anaLarga) frases.push("no llegan mediciones recientes de ANA");
+    pais = frases.length ? `${resto}: ${frases.map((f, i) => (i ? f[0].toUpperCase() + f.slice(1) : f)).join(". ")}.` : "";
   }
 
   return {
@@ -721,6 +748,6 @@ export function frasesEstado(
     local,
     pais,
     motivoSinDato,
-    anaDesde: sinMedicion && !errorRios ? anaUltima : null,
+    anaDesde: sinMedicion && !errorRios ? ultimaSinMedicion : null,
   };
 }

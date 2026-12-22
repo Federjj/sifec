@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   anaAtrasada,
+  anaCorteLargo,
+  anaEnCorteLargo,
+  caudalesNoLlegan,
+  capturaMasNueva,
   RELEVO_VIEJO_H,
   VENTANA_CON_DATO_H,
   VENTANA_MEDIDOS_H,
@@ -18,7 +22,9 @@ import {
   relevoAlDia,
   relevoDetenido,
   saludDeLatidos,
+  textoCorteLargo,
   textoFalla,
+  ultimaLecturaPais,
 } from "./salud.js";
 
 // 18-12-2026 a las 19:55 de Lima (00:55 del 19 en UTC), como en el latido real de esa noche
@@ -123,7 +129,7 @@ const CAUDALES = [
 
 test("lecturas: fecha y hora de Perú, la más nueva del país o de un departamento", () => {
   assert.equal(momentoLectura(CAUDALES[0]), "2026-12-18T23:09:00.000Z");
-  assert.equal(lecturaMasNueva(CAUDALES), "2026-12-19T00:30:00.000Z"); // la estación sin umbral también es un dato de ANA
+  assert.equal(lecturaMasNueva(CAUDALES), "2026-12-19T00:30:00.000Z"); // sin conUmbral, también la estación sin umbral
   assert.equal(lecturaMasNueva(CAUDALES, { depto: "Cajamarca", conUmbral: true }), "2026-12-19T00:00:00.000Z");
   assert.equal(lecturaMasNueva(CAUDALES, { depto: "MOQUEGUA" }), "2026-12-18T11:00:00.000Z"); // compara sin tildes ni mayúsculas
   assert.equal(lecturaMasNueva(CAUDALES, { depto: "Loreto" }), null); // sin valor no es lectura
@@ -143,16 +149,18 @@ test("coberturaRios: conocidos, medidos (3 h) y con dato (30 h; 3 h con ANA atra
     conDato: 2,
     bajas: 0,
     ultima: "2026-12-19T00:00:00.000Z",
+    bajasConocidas: 0,
+    ultimaBajas: null,
   });
   // Moquegua mide a las 06:00: a las 19:55 nada es de las últimas 3 h, pero el semáforo sí tiene el
   // dato de hoy; el de ayer a las 06:00 (38 h) ya no cuenta: esa estación no midió hoy
   const moq = coberturaRios(CAUDALES, "Moquegua", { ahora: AHORA });
-  assert.deepEqual(moq, { conocidos: 2, medidos: 0, conDato: 1, bajas: 0, ultima: "2026-12-18T11:00:00.000Z" });
+  assert.deepEqual(moq, { conocidos: 2, medidos: 0, conDato: 1, bajas: 0, ultima: "2026-12-18T11:00:00.000Z", bajasConocidas: 0, ultimaBajas: null });
   // con ANA atrasada la ventana baja a 3 h: sin dato
   assert.equal(coberturaRios(CAUDALES, "Moquegua", { ahora: AHORA, atrasada: true }).conDato, 0);
   // una lectura de las 15:55 (4 h): con dato, pero no medida; con ANA atrasada (con la ventana de 6 h sí contaba), sin dato
   const de4h = [{ estacion: "Mashcón", rio: "Mashcón", departamento: "Cajamarca", fecha: HOY, hora: "15:55", valor: 0.13, umbral_alerta: 14 }];
-  assert.deepEqual(coberturaRios(de4h, "Cajamarca", { ahora: AHORA }), { conocidos: 1, medidos: 0, conDato: 1, bajas: 0, ultima: "2026-12-18T20:55:00.000Z" });
+  assert.deepEqual(coberturaRios(de4h, "Cajamarca", { ahora: AHORA }), { conocidos: 1, medidos: 0, conDato: 1, bajas: 0, ultima: "2026-12-18T20:55:00.000Z", bajasConocidas: 0, ultimaBajas: null });
   assert.equal(coberturaRios(de4h, "Cajamarca", { ahora: AHORA, atrasada: true }).conDato, 0);
   // la lectura de hoy a las 06:00 sigue valiendo mañana después de las 06:00, mientras llega la de
   // mañana (30 h: hasta las 12:00), ya no a las 12:01
@@ -161,8 +169,8 @@ test("coberturaRios: conocidos, medidos (3 h) y con dato (30 h; 3 h con ANA atra
   assert.equal(coberturaRios(CAUDALES, "Moquegua", { ahora: manana("11:59") }).conDato, 1);
   assert.equal(coberturaRios(CAUDALES, "Moquegua", { ahora: manana("12:01") }).conDato, 0);
   // una estación con umbral pero sin valor se conoce, pero no tiene dato
-  assert.deepEqual(coberturaRios(CAUDALES, "Loreto", { ahora: AHORA }), { conocidos: 1, medidos: 0, conDato: 0, bajas: 0, ultima: null });
-  assert.deepEqual(coberturaRios([], "Cajamarca", { ahora: AHORA }), { conocidos: 0, medidos: 0, conDato: 0, bajas: 0, ultima: null });
+  assert.deepEqual(coberturaRios(CAUDALES, "Loreto", { ahora: AHORA }), { conocidos: 1, medidos: 0, conDato: 0, bajas: 0, ultima: null, bajasConocidas: 0, ultimaBajas: null });
+  assert.deepEqual(coberturaRios([], "Cajamarca", { ahora: AHORA }), { conocidos: 0, medidos: 0, conDato: 0, bajas: 0, ultima: null, bajasConocidas: 0, ultimaBajas: null });
   assert.equal(coberturaRios(CAUDALES, null, { ahora: AHORA }).conocidos, 0);
 });
 
@@ -173,9 +181,17 @@ test("coberturaRios: una estación de nivel bajo (Enapu) no es cobertura de crec
   assert.equal(deNivelBajo({ umbral_alerta: "106", umbral_emergencia: "105" }), true);
   // medida hace 14 h: no se conoce ni cuenta como dato; queda en `bajas` (la zona solo tiene nivel bajo)
   const loreto = coberturaRios([...CAUDALES, ENAPU], "Loreto", { ahora: AHORA });
-  assert.deepEqual(loreto, { conocidos: 1, medidos: 0, conDato: 0, bajas: 1, ultima: null });
-  // con ANA atrasada (3 h) ya no midió en la ventana
-  assert.equal(coberturaRios([ENAPU], "Loreto", { ahora: AHORA, atrasada: true }).bajas, 0);
+  assert.deepEqual(loreto, { conocidos: 1, medidos: 0, conDato: 0, bajas: 1, ultima: null, bajasConocidas: 1, ultimaBajas: "2026-12-18T11:00:00.000Z" });
+  // con ANA atrasada (3 h) ya no midió en la ventana, pero se conoce: ANA no envía, no es una zona sin ríos
+  assert.deepEqual(coberturaRios([ENAPU], "Loreto", { ahora: AHORA, atrasada: true }), {
+    conocidos: 0,
+    medidos: 0,
+    conDato: 0,
+    bajas: 0,
+    ultima: null,
+    bajasConocidas: 1,
+    ultimaBajas: "2026-12-18T11:00:00.000Z",
+  });
   // con una de crecida medida, cuenta solo esa
   const tamshiyacu = { ...ENAPU, estacion: "Tamshiyacu", umbral_alerta: 114, umbral_emergencia: 116, hora: "18:00" };
   assert.deepEqual(coberturaRios([ENAPU, tamshiyacu], "Loreto", { ahora: AHORA }), {
@@ -184,6 +200,8 @@ test("coberturaRios: una estación de nivel bajo (Enapu) no es cobertura de crec
     conDato: 1,
     bajas: 1,
     ultima: "2026-12-18T23:00:00.000Z",
+    bajasConocidas: 1,
+    ultimaBajas: "2026-12-18T11:00:00.000Z",
   });
 });
 
@@ -195,12 +213,76 @@ test("anaAtrasada: la falla de ANA se cree solo si no hay datos más nuevos (gan
   // basta una falla de cualquier día (no solo la de hoy: pasada la medianoche la de ayer cuenta)
   const ayer = saludDeLatidos([{ servicio: "ingesta", ts: hace(5), resumen: { fallas: ["ana:2026-12-17"] } }], AHORA);
   assert.equal(anaAtrasada(ayer, hace(300), AHORA), true);
-  // sin fallas: los datos viejos no son culpa de ANA
-  assert.equal(anaAtrasada(saludDeLatidos(LATIDOS, AHORA), hace(300), AHORA), false);
+  // sin fallas, pero sin nada nuevo de ANA en más de 3 h: atrasada, como titular.py ana_caida (de quién es la
+  // falla lo dice fallasDeSalud)
+  assert.equal(anaAtrasada(saludDeLatidos(LATIDOS, AHORA), hace(300), AHORA), true);
+  assert.equal(anaAtrasada(saludDeLatidos(LATIDOS, AHORA), hace(170), AHORA), false);
   // el worker caído también deja de traer datos
   const caido = saludDeLatidos([{ servicio: "ingesta", ts: hace(300), resumen: { fallas: [] } }], AHORA);
   assert.equal(anaAtrasada(caido, hace(300), AHORA), true);
   assert.equal(anaAtrasada({}, null, AHORA), false); // sin latido no se afirma
+  // ni con el de otras tareas: sin la ingesta ni el relevo no se sabe quién lee ANA
+  assert.equal(anaAtrasada(saludDeLatidos(LATIDOS.filter((l) => l.servicio !== "ingesta"), AHORA), hace(300), AHORA), false);
+});
+
+test("anaAtrasada: con el relevo de ANA al día y sin fallas, ANA sin nada nuevo en 3 h igual está atrasada", () => {
+  // la ingesta de Railway no consulta ANA ni anota su falla mientras el relevo esté al día (relevo_ana.py)
+  const alDia = saludDeLatidos([{ servicio: "ana", ts: hace(30), resumen: { fallas: [], caudal: 120 } }], AHORA);
+  assert.equal(anaAtrasada(alDia, hace(240), AHORA), true);
+  assert.equal(anaAtrasada(alDia, hace(60), AHORA), false);
+  const conIngesta = saludDeLatidos(
+    [
+      { servicio: "ingesta", ts: hace(18), resumen: { fallas: [], caudal: null, ana: { relevo: "pc" } } },
+      { servicio: "ana", ts: hace(30), resumen: { fallas: [], caudal: 120 } },
+    ],
+    AHORA
+  );
+  assert.equal(anaAtrasada(conIngesta, hace(7 * 60), AHORA), true);
+  // y la ventana del semáforo pasa a 3 h: una lectura de hace 4 h ya no cubre el río
+  const caj = { estacion: "Jesús Túnel", rio: "Cajamarquino", departamento: "Cajamarca", fecha: "2026-12-18", hora: "15:55", valor: 2.1, umbral_alerta: 30 };
+  assert.equal(coberturaRios([caj], "Cajamarca", { ahora: AHORA, atrasada: anaAtrasada(conIngesta, momentoLectura(caj), AHORA) }).conDato, 0);
+});
+
+test("anaAtrasada: con la edad exacta, como titular.py ana_caida (la redondeada daba 3,0 a las 3 h 2 min)", () => {
+  const alDia = saludDeLatidos([{ servicio: "ana", ts: hace(30), resumen: { fallas: [], caudal: 120 } }], AHORA);
+  const ingestaOk = saludDeLatidos([{ servicio: "ingesta", ts: hace(10), resumen: { fallas: [] } }], AHORA);
+  for (const s of [alDia, ingestaOk]) {
+    assert.equal(edadHoras(hace(182), AHORA), 3); // lo que se muestra sigue redondeado
+    assert.equal(anaAtrasada(s, hace(182), AHORA), true); // 3 h 2 min: el servidor ya da sin_dato
+    assert.equal(anaAtrasada(s, hace(180.5), AHORA), true);
+    assert.equal(anaAtrasada(s, hace(180), AHORA), false); // 3 h justas: ana_caida pide más de 3 h
+    assert.equal(anaAtrasada(s, hace(177), AHORA), false);
+  }
+});
+
+test("ultimaLecturaPais: solo estaciones con nivel de alerta (titular.py SQL_ANA); el respaldo, si es anterior a caudal_actual", () => {
+  const caj = { estacion: "Jesús Túnel", rio: "Cajamarquino", departamento: "Cajamarca", fecha: HOY, hora: "12:55", valor: 2.1, umbral_alerta: 30 };
+  const limaSinUmbral = { estacion: "Puente Huachipa", rio: "Rímac", departamento: "Lima", fecha: HOY, hora: "18:55", valor: 20, umbral_alerta: null };
+  // Cajamarca medida hace 7 h y una estación sin nivel de alerta hace 1 h: la del país es la de hace 7 h
+  assert.equal(ultimaLecturaPais([caj, limaSinUmbral]), momentoLectura(caj));
+  const alDia = saludDeLatidos([{ servicio: "ana", ts: hace(30), resumen: { fallas: [], caudal: 120 } }], AHORA);
+  assert.equal(anaAtrasada(alDia, ultimaLecturaPais([caj, limaSinUmbral]), AHORA), true); // antes: false (calma falsa)
+  assert.equal(anaAtrasada(alDia, lecturaMasNueva([caj, limaSinUmbral]), AHORA), false);
+  // sin ninguna con nivel de alerta en caudal_actual: el respaldo del historial, si es anterior a todo lo de caudal_actual
+  assert.equal(ultimaLecturaPais([limaSinUmbral], "2026-12-16T15:00:00.000Z"), "2026-12-16T15:00:00.000Z");
+  assert.equal(ultimaLecturaPais([], "2026-12-16T15:00:00.000Z"), "2026-12-16T15:00:00.000Z");
+  // un respaldo igual o más nuevo que una lectura de caudal_actual es de una estación sin nivel de alerta: no dice nada
+  assert.equal(ultimaLecturaPais([limaSinUmbral], momentoLectura(limaSinUmbral)), null);
+  assert.equal(anaAtrasada(alDia, ultimaLecturaPais([limaSinUmbral], momentoLectura(limaSinUmbral)), AHORA), true);
+  // con lecturas con nivel de alerta el respaldo no se usa; sin nada, null
+  assert.equal(ultimaLecturaPais([caj], "2026-12-18T19:00:00.000Z"), momentoLectura(caj));
+  assert.equal(ultimaLecturaPais([]), null);
+  assert.equal(ultimaLecturaPais(null, null), null);
+});
+
+test("capturaMasNueva: cuándo llegó lo último de ANA, de las estaciones con nivel de alerta (titular.py ana_desde)", () => {
+  const fila = (ts_captura, extra = {}) => ({ estacion: "X", valor: 1, umbral_alerta: 10, ts_captura, ...extra });
+  assert.equal(capturaMasNueva([fila("2026-12-18T10:40:00Z"), fila("2026-12-18T11:40:00Z"), fila("2026-12-18T09:00:00Z")]), "2026-12-18T11:40:00Z");
+  // sin valor o sin nivel de alerta no cuentan (como SQL_ANA)
+  assert.equal(capturaMasNueva([fila("2026-12-18T10:40:00Z"), fila("2026-12-18T12:00:00Z", { valor: null }), fila("2026-12-18T12:30:00Z", { umbral_alerta: null })]), "2026-12-18T10:40:00Z");
+  // filas sin la columna (la consulta de antes): no se sabe
+  assert.equal(capturaMasNueva([{ estacion: "X", valor: 1, umbral_alerta: 10 }]), null);
+  assert.equal(capturaMasNueva(null), null);
 });
 
 test("fallasDeSalud: un mensaje por fuente, sin culpar a SENAMHI de lo que falla en SIFEC", () => {
@@ -341,6 +423,20 @@ test("fallasDeSalud: el relevo de ANA detenido es una falla de SIFEC, no de ANA"
   assert.deepEqual(fallasDeSalud(s, { anaUltima: hace(60), atrasada: anaAtrasada(s, hace(60), AHORA), hoy: HOY }), []);
 });
 
+test("fallasDeSalud: el relevo detenido dice desde cuándo llegó lo último de ANA (ts_captura, titular.py ana_desde)", () => {
+  // ANA publicó la lectura de las 12:55 y el relevo la trajo a las 13:35, en su última vuelta
+  const s = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), relevo(7 * 60 - 40)], AHORA);
+  const f = fallasDeSalud(s, { anaUltima: hace(7 * 60), anaCaptura: hace(7 * 60 - 40), atrasada: true, hoy: HOY });
+  assert.deepEqual(f.map((x) => [x.codigo, x.texto, x.desde]), [["relevo", "SIFEC no actualiza los ríos de ANA desde las 13:35.", hace(7 * 60 - 40)]]);
+  // sin la captura (la consulta de antes), la hora de la lectura
+  assert.equal(fallasDeSalud(s, { anaUltima: hace(7 * 60), atrasada: true, hoy: HOY })[0].texto, "SIFEC no actualiza los ríos de ANA desde las 12:55.");
+  // la lectura de las 12:55 la trajo la ingesta a las 15:30, más de 2 h después de la última vuelta del relevo:
+  // el relevo ya no era el que leía; la ingesta, que la lee ahora, dice que ANA no respondió
+  const otro = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), relevo(7 * 60)], AHORA);
+  const g = fallasDeSalud(otro, { anaUltima: hace(7 * 60), anaCaptura: hace(4 * 60 + 25), atrasada: true, hoy: HOY });
+  assert.deepEqual(g.map((x) => x.codigo), ["ana"]);
+});
+
 test("fallasDeSalud: con el relevo al día, la ingesta detenida no deja los ríos de ANA sin actualizar", () => {
   // R1: el worker de Railway sin la ingesta desde las 11:55; los ríos los trajo el relevo hace 1 h
   const s = saludDeLatidos([...LATIDOS.filter((l) => l.servicio !== "ingesta"), ingesta(8 * 60), relevo(30)], AHORA);
@@ -361,4 +457,59 @@ test("fallasDeSalud: con el relevo al día, la ingesta detenida no deja los río
   const viejo = saludDeLatidos([ingesta(5 * 60), relevo(3 * 24 * 60)], AHORA);
   const h = fallasDeSalud(viejo, { anaUltima: hace(300), atrasada: true, hoy: HOY });
   assert.deepEqual(h.map((x) => [x.codigo, x.texto]), [["viejo", "SIFEC no actualiza los ríos de ANA desde las 14:55."]]);
+});
+
+test("anaCorteLargo: más de 30 h sin lecturas de ANA en el país (titular.py ana_larga); sin fecha, no", () => {
+  assert.equal(VENTANA_CON_DATO_H, 30);
+  assert.equal(anaCorteLargo(hace(29 * 60), AHORA), false);
+  assert.equal(anaCorteLargo(hace(30 * 60), AHORA), false); // justo 30 h: todavía corto
+  assert.equal(anaCorteLargo(hace(30 * 60 + 1), AHORA), true);
+  assert.equal(anaCorteLargo("2026-12-02T01:21:00Z", AHORA), true);
+  assert.equal(anaCorteLargo(null, AHORA), false); // sin ninguna lectura no se sabe desde cuándo
+});
+
+test("anaEnCorteLargo: solo si ANA está atrasada y la falla no es de SIFEC (relevo o ingesta detenidos)", () => {
+  const larga = hace(30 * 60 + 1);
+  const ana = saludDeLatidos([ingesta(5, ["ana:2026-12-18"])], AHORA);
+  assert.equal(anaEnCorteLargo(ana, { ultimaPais: larga, atrasada: true, ahora: AHORA }), true);
+  assert.equal(anaEnCorteLargo(ana, { ultimaPais: hace(30 * 60), atrasada: true, ahora: AHORA }), false);
+  assert.equal(anaEnCorteLargo(ana, { ultimaPais: larga, atrasada: false, ahora: AHORA }), false);
+  // el relevo al día sin nada nuevo: ANA no publica (no es de SIFEC)
+  assert.equal(anaEnCorteLargo(saludDeLatidos([ingesta(5), relevo(30)], AHORA), { ultimaPais: larga, atrasada: true, ahora: AHORA }), true);
+  // la ingesta detenida sin relevo al día, o el relevo detenido cuando era el que leía: los textos de SIFEC se quedan
+  assert.equal(anaEnCorteLargo(saludDeLatidos([ingesta(5 * 60)], AHORA), { ultimaPais: larga, atrasada: true, ahora: AHORA }), false);
+  const parado = saludDeLatidos([ingesta(5, ["ana:2026-12-18"]), relevo(31 * 60)], AHORA);
+  assert.equal(anaEnCorteLargo(parado, { ultimaPais: larga, atrasada: true, ahora: AHORA }), false);
+  assert.equal(anaEnCorteLargo(null, { ultimaPais: larga, atrasada: true, ahora: AHORA }), true);
+});
+
+test("textoCorteLargo: una sola fecha, la del país, sin la hora ni de quién es la falla (titular.py _falta_larga)", () => {
+  assert.equal(textoCorteLargo("2026-12-19T05:00:00Z", "2026-12-22"), "Los caudales de ANA no llegan a SIFEC desde el 19 dic.");
+  // en hora de Perú: las 23:00 del 18 en Lima son las 04:00 del 19 en UTC
+  assert.equal(textoCorteLargo("2026-12-19T04:00:00Z", "2026-12-22"), "Los caudales de ANA no llegan a SIFEC desde el 18 dic.");
+  // de otro año, con el año
+  assert.equal(textoCorteLargo("2026-12-30T15:00:00Z", "2027-01-02"), "Los caudales de ANA no llegan a SIFEC desde el 30 dic 2026.");
+  assert.equal(textoCorteLargo(null, "2026-12-22"), "Los caudales de ANA no llegan a SIFEC.");
+  assert.equal(caudalesNoLlegan("2026-12-19T05:00:00Z", "2026-12-22"), "los caudales de ANA no llegan a SIFEC desde el 19 dic");
+});
+
+test("fallasDeSalud con `ahora`: el corte largo de ANA sin 'ANA no respondió'; hasta 30 h, el texto de siempre", () => {
+  const s = saludDeLatidos([ingesta(5, ["ana:2026-12-18"])], AHORA);
+  const con = (anaUltima) => fallasDeSalud(s, { anaUltima, atrasada: true, hoy: HOY, ahora: AHORA })[0];
+  // 30 h justas: corto
+  const corto = con(hace(30 * 60));
+  assert.equal(corto.texto, "ANA no respondió en la última actualización: la medición más nueva de sus ríos es de ayer a las 13:55.");
+  assert.equal(corto.larga, undefined);
+  // 30 h y 1 min: largo, con la fecha del país
+  const largo = con(hace(30 * 60 + 1));
+  assert.deepEqual([largo.codigo, largo.fuente, largo.larga, largo.texto], ["ana", "ANA", true, "Los caudales de ANA no llegan a SIFEC desde el 17 dic."]);
+  // sin `ahora`, como antes
+  assert.equal(
+    fallasDeSalud(s, { anaUltima: hace(31 * 60), atrasada: true, hoy: HOY })[0].texto,
+    "ANA no respondió en la última actualización: la medición más nueva de sus ríos es de ayer a las 12:55."
+  );
+  // el relevo detenido sigue culpando a SIFEC aunque el corte sea largo
+  const parado = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), relevo(31 * 60)], AHORA);
+  const f = fallasDeSalud(parado, { anaUltima: hace(31 * 60), atrasada: true, hoy: HOY, ahora: AHORA });
+  assert.deepEqual(f.map((x) => [x.codigo, x.texto]), [["relevo", "SIFEC no actualiza los ríos de ANA desde ayer a las 12:55."]]);
 });

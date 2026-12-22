@@ -60,6 +60,7 @@ function zonaFallida(origen, porGps) {
     chips: [],
     contexto: null,
     notas: [],
+    notaAna: null,
     proxima: null,
     sinEstacion: null,
     senamhi: null,
@@ -79,6 +80,7 @@ function zonaFallida(origen, porGps) {
     hayTrazadosDepto: false,
     fuerte: false,
     anaAtrasada: false,
+    anaLarga: false,
     fallo: true,
   };
 }
@@ -89,8 +91,8 @@ function zonaFallida(origen, porGps) {
 //             porGps; si no, el centro de la ciudad elegida)   porGps  si la zona salió del GPS
 //   ciudad    la ciudad elegida (data/cities)   depto  departamento de la zona
 // Devuelve lo de lib/zonaAhora.js calcularZona (origen, porGps, nivel, etiqueta, titular,
-// instruccion, chips, contexto, notas, boton, fuentes, principal, cercano, verRio, d, medidor, caudal,
-// ultimaLectura, zonas, zonasCargadas, resumenBd, hayRios, hayTrazadosDepto, fuerte, anaAtrasada,
+// instruccion, chips, contexto, notas, notaAna, boton, fuentes, principal, cercano, verRio, d, medidor, caudal,
+// ultimaLectura, zonas, zonasCargadas, resumenBd, hayRios, hayTrazadosDepto, fuerte, anaAtrasada, anaLarga,
 // proxima, sinEstacion, senamhi) más:
 //   cargando    true mientras el titular dice "Consultando…" (falta algo que puede cambiar el nivel):
 //               la tarjeta muestra su esqueleto. Lo que ya se sabe (un aviso en el punto, un río en
