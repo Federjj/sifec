@@ -9,7 +9,7 @@ import { avisoEsDeEstacion, caudalDelRio, diaHora, estacionDeAviso, estadoCauce,
 import {
   GEOMETRIAS, ROTULOS_DESDE, aLatLngs, aligerar, avisosDe, cajaConMargen, detallePorZoom, elegirRotulados, emparejarCauces,
   enVista, esFuerte, estadoRio, extenderTramo, guardarDetalle, latLngsTramo, lecturasDelCauce, licenciaCorta, lista, notaCauces,
-  tramoCubre,
+  textosSinLectura, tramoCubre,
 } from "@/lib/cauces";
 import { NOTA_SIMULACION, conSimulacion, simularCauce } from "@/lib/simulacion";
 import {
@@ -339,11 +339,12 @@ function popupCauce(rio, est) {
     : lecturas.length > 1
       ? `Este río tiene ${lecturas.length} estaciones de ANA (${lista(lecturas.map((x) => x.estacion), 4)}); el trazo toma el estado de la peor.`
       : null;
+  // sin lectura de ANA: si el trazo tiene estaciones, que no tienen una medición reciente (no "sin
+  // estación"); lib/cauces.js textosSinLectura
+  const sinLectura = c ? null : textosSinLectura(fila, { porAviso: Boolean(aviso) });
   const trazo =
     `SIFEC resalta el cauce con el trazo de ${fila.fuente} (${licenciaCorta(fila.licencia)}); ` +
-    (c
-      ? `el nivel es de la estación ${c.estacion} de ANA.`
-      : "ANA no tiene una estación de caudal en este río: el color es el del aviso hidrológico de SENAMHI.");
+    (c ? `el nivel es de la estación ${c.estacion} de ANA.` : sinLectura.trazo);
   // hoy rio_cauce_senal no trae avisos de lluvia ni lluvia medida (estadoRio los deja vacíos): la
   // línea "Cuenca: ..." saldrá sola cuando los traiga
   const cuenca = notaCuenca(zona);
@@ -354,10 +355,11 @@ function popupCauce(rio, est) {
       title: fila.nombre,
       meta: [
         aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI${estacionAviso ? `, estación ${estacionAviso}` : ""}${cauce.indeterminado ? `; ${NO_INDICA}` : ""})` : null,
-        sinAna && sinAnaDeEstacion(zona) ? null : c ? etiquetaEstacion(c, t) : "Sin estación de ANA",
+        sinAna && sinAnaDeEstacion(zona) ? null : c ? etiquetaEstacion(c, t) : sinLectura.meta,
         fila.departamento,
       ],
-      resumen: aviso ? notaAviso(aviso, cauce.color, cauce.indeterminado) : sinAna ?? pasada ?? t?.frase,
+      // sin ninguna lectura de ANA, no "aunque la última medición de ANA diga otra cosa"
+      resumen: aviso ? notaAviso(aviso, cauce.color, cauce.indeterminado, { sinAna: !c }) : sinAna ?? pasada ?? t?.frase,
       filas: c ? filasAna(c, t) : [],
       nota: [
         (aviso || sinAna) && t ? `Última medición de ANA en ${c.estacion}: ${t.frase}` : null,

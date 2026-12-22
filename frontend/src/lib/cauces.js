@@ -242,6 +242,23 @@ export function lista(xs, maximo = Infinity) {
   return vistos.length > 1 ? `${vistos.slice(0, -1).join(", ")} y ${vistos[vistos.length - 1]}` : vistos[0] ?? "";
 }
 
+// El popup de un río del país sin una lectura de ANA (un corte de ANA, o un río dibujado solo por su
+// aviso hidrológico). Si su trazo tiene estaciones de ANA (rio_cauce_mapa.estaciones), no se dice
+// "Sin estación de ANA": se dice que no tienen una medición reciente (el 22-12, con los caudales de
+// ANA cortados, el Chunchuca decía "ANA no tiene una estación de caudal en este río" teniendo la
+// estación Cacao). "el color es el del aviso" solo si el aviso pinta el trazo (`porAviso`).
+// -> { meta, trazo } (trazo sigue a "SIFEC resalta el cauce con el trazo de ...; ")
+export function textosSinLectura(fila, { porAviso = false } = {}) {
+  const estaciones = [...new Set((fila?.estaciones ?? []).filter(Boolean))];
+  const color = porAviso ? ": el color es el del aviso hidrológico de SENAMHI" : "";
+  if (!estaciones.length) return { meta: "Sin estación de ANA", trazo: `ANA no tiene una estación de caudal en este río${color}.` };
+  const una = estaciones.length === 1;
+  return {
+    meta: `Sin medición reciente de ANA (${una ? "estación" : "estaciones"} ${lista(estaciones, 3)})`,
+    trazo: `${una ? `su estación de ANA (${estaciones[0]}) no tiene` : `sus estaciones de ANA (${lista(estaciones, 4)}) no tienen`} una medición reciente${color}.`,
+  };
+}
+
 // Nota bajo el switch de la capa `rio`: cuántos ríos se resaltan, cuáles están en alerta o
 // emergencia y cuántas estaciones quedan sin trazo (con hasta 3 ríos de ejemplo).
 export function notaCauces({ resaltados, fuertes = [], sinTrazo = [] }) {

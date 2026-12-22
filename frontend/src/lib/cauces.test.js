@@ -2,8 +2,31 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   GEOMETRIAS, aLatLngs, aligerar, avisosDe, cajaConMargen, cajaDeLineas, cajasSeCruzan, detallePorZoom, elegirRotulados, emparejarCauces,
-  enVista, esFuerte, estadoRio, guardarDetalle, latLngsTramo, lecturasDelCauce, licenciaCorta, lista, notaAuras, notaCauces, peorLectura, tramoCubre, tramoVisible,
+  enVista, esFuerte, estadoRio, guardarDetalle, latLngsTramo, lecturasDelCauce, licenciaCorta, lista, notaAuras, notaCauces, peorLectura, textosSinLectura, tramoCubre, tramoVisible,
 } from "./cauces.js";
+
+test("textosSinLectura: un río con estación de ANA pero sin lectura no dice 'Sin estación de ANA'", () => {
+  // 22-12-2026: caudal_actual vacía (ANA cortada) y el Chunchuca dibujado por el aviso 1949
+  const chunchuca = { rio_ana: "chunchuca", nombre: "Río Huayllabamba", estaciones: ["Cacao"] };
+  assert.deepEqual(textosSinLectura(chunchuca, { porAviso: true }), {
+    meta: "Sin medición reciente de ANA (estación Cacao)",
+    trazo: "su estación de ANA (Cacao) no tiene una medición reciente: el color es el del aviso hidrológico de SENAMHI.",
+  });
+  const ucayali = { estaciones: ["Requena", "Pucallpa", "Requena"] };
+  assert.deepEqual(textosSinLectura(ucayali, { porAviso: true }), {
+    meta: "Sin medición reciente de ANA (estaciones Requena y Pucallpa)",
+    trazo: "sus estaciones de ANA (Requena y Pucallpa) no tienen una medición reciente: el color es el del aviso hidrológico de SENAMHI.",
+  });
+  // sin aviso que lo pinte, no se habla del color del aviso
+  assert.equal(textosSinLectura(chunchuca).trazo, "su estación de ANA (Cacao) no tiene una medición reciente.");
+  // solo con la lista vacía (o sin fila) se dice que ANA no tiene estación
+  for (const fila of [{ estaciones: [] }, { estaciones: null }, null]) {
+    assert.deepEqual(textosSinLectura(fila, { porAviso: true }), {
+      meta: "Sin estación de ANA",
+      trazo: "ANA no tiene una estación de caudal en este río: el color es el del aviso hidrológico de SENAMHI.",
+    });
+  }
+});
 
 // filas reales de rio_cauce_mapa y caudal_actual (14-10-2026), recortadas
 const HUALLAGA = {
