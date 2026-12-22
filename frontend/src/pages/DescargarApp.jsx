@@ -16,7 +16,7 @@ export const URL_APK = "/descargas/SIFEC.apk";
 export const URL_REPO = "https://github.com/Federjj/SIMPAC";
 // La versión (versionName de appmobile/android/app/build.gradle.kts) y el tamaño del APK publicado: se
 // cambian junto con el archivo, si no la página promete otra app. El tamaño sale también en PASOS.
-export const VERSION_APK = "2.1";
+export const VERSION_APK = "2.2";
 export const TAMANO_APK = "unos 18 MB";
 export const ANDROID_MINIMO = "Android 8 o más nuevo";
 
