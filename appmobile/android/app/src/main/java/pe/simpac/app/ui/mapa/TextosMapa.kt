@@ -3,6 +3,7 @@ package pe.simpac.app.ui.mapa
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.Nivel
+import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Tiempo
 
 /**
@@ -14,7 +15,8 @@ object TextosMapa {
      * El chip con el nivel de tu zona (android1): el nivel lo calcula Semaforo.zona, la misma funcion y los mismos datos
      * que el disco de Inicio (alertas oficiales, rios vigilados, rios con trazo cercanos, cobertura de ANA y de la lluvia,
      * latidos de los lectores). "Aviso en Cajamarca"; sin nivel conocido, "Sin datos de Cajamarca" con el motivo si se
-     * sabe ("Sin datos de Cajamarca: ANA no envía mediciones desde ayer a las 08:00"), nunca "Normal" por algo no medido.
+     * sabe ("Sin datos de Cajamarca: ANA no envía mediciones desde ayer a las 08:00"; en un corte largo de ANA, "Sin datos
+     * de Junín: ríos sin datos de ANA desde el 19 dic"), nunca "Normal" por algo no medido.
      * Con un lector de SENAMHI caido, el nivel conocido lo dice: "Alerta en Cajamarca; avisos de SENAMHI sin leer desde
      * las 08:00" (Semaforo.motivoChip).
      */
@@ -32,29 +34,48 @@ object TextosMapa {
     /**
      * La nota de la capa Rios, bajo su interruptor: si los niveles de ANA estan al dia. caudal_actual guarda solo
      * ayer y hoy, asi que cuando ANA deja de enviar (como en el bloqueo del 2 al 17 de diciembre de 2026) llega vacia.
-     * - Sin lecturas: ANA no envia mediciones; solo se dibujan los rios con aviso hidrologico de SENAMHI.
-     * - Todas de mas de 24 h: desde cuando no llegan; un rio cuya ultima medicion era tranquila se ve en gris.
+     * `notasAna` (Salud.notasRiosAna, la web: map/saludCapas.js fallasCapa): de quien es la falla de los rios de ANA,
+     * "SIFEC no actualiza los ríos de ANA desde ..." o, en un corte largo, "Los caudales de ANA no llegan a SIFEC desde el
+     * 19 dic." (una sola fecha); van primero. Sin ellas (sin latidos) no se culpa a nadie.
+     * - Sin lecturas: no hay mediciones de ANA; solo se dibujan los rios con aviso hidrologico de SENAMHI.
+     * - Todas de mas de 30 h: desde cuando no llegan; un rio cuya ultima medicion era tranquila se ve en gris.
      * - Algunas viejas: cuantas, y la mas reciente.
      * - Todas al dia: cuantas estaciones y la medicion mas reciente.
      */
-    fun notaRios(caudales: List<CaudalActual>, ahoraMs: Long = System.currentTimeMillis()): String {
+    fun notaRios(caudales: List<CaudalActual>, ahoraMs: Long = System.currentTimeMillis(), notasAna: List<String> = emptyList()): String {
         val conValor = caudales.filter { it.valor != null }
+        val horas = Salud.VENTANA_CON_DATO_H
+        val notas = notasAna.joinToString(" ")
         if (conValor.isEmpty()) {
-            return "ANA no está enviando mediciones de los ríos: sin ellas no se sabe cómo están. Solo se dibujan los ríos con aviso hidrológico de SENAMHI."
+            // sin latidos no se sabe de quien es la falla: sin culpar a nadie
+            val porque = notas.ifEmpty { "No hay mediciones recientes de ANA de los ríos: sin ellas no se sabe cómo están." }
+            return "$porque Solo se dibujan los ríos con aviso hidrológico de SENAMHI."
         }
         val alDia = conValor.count { Cauces.medicionAlDia(it, ahoraMs) }
         val cuando = ultimaMedicionMs(conValor)?.let { Tiempo.diaHora(it, ahoraMs) }
         val masReciente = cuando?.let { " Medición más reciente: $it." } ?: ""
+        val gris = "Un río cuya última medición era tranquila se ve en gris: no se sabe cómo está hoy."
         return when {
-            alDia == 0 -> "ANA no envía mediciones de los ríos desde hace más de 24 horas.$masReciente Un río cuya última medición era tranquila se ve en gris: no se sabe cómo está hoy."
-            alDia < conValor.size -> "${conValor.size - alDia} de ${conValor.size} estaciones de ANA no tienen medición de las últimas 24 horas; si su última medición era tranquila, su río se ve en gris.$masReciente"
-            else -> "${conValor.size} ${if (conValor.size == 1) "estación de ANA con medición" else "estaciones de ANA con medición"} de las últimas 24 horas.$masReciente"
+            alDia == 0 && notas.isNotEmpty() -> "$notas$masReciente $gris"
+            alDia == 0 -> "Ninguna estación de ANA tiene medición de las últimas $horas horas.$masReciente $gris"
+            alDia < conValor.size -> listOf(
+                notas,
+                "${conValor.size - alDia} de ${conValor.size} estaciones de ANA no tienen medición de las últimas $horas horas; si su última medición era tranquila, su río se ve en gris.$masReciente",
+            ).filter { it.isNotEmpty() }.joinToString(" ")
+            else -> listOf(
+                notas,
+                "${conValor.size} ${if (conValor.size == 1) "estación de ANA con medición" else "estaciones de ANA con medición"} de las últimas $horas horas.$masReciente",
+            ).filter { it.isNotEmpty() }.joinToString(" ")
         }
     }
 
-    /** La linea de la capa Rios en "Fuentes": cuando midio ANA por ultima vez (no cuando SIFEC leyo la tabla). */
-    fun fuenteRios(caudales: List<CaudalActual>, ahoraMs: Long = System.currentTimeMillis()): String {
-        val ultima = ultimaMedicionMs(caudales) ?: return "Niveles de ríos: ANA (no está enviando mediciones)"
+    /**
+     * La linea de la capa Rios en "Fuentes": cuando midio ANA por ultima vez (no cuando SIFEC leyo la tabla). En un corte
+     * largo, sin fecha ni culpa: la fecha del pais la dice una sola vez la nota de la capa.
+     */
+    fun fuenteRios(caudales: List<CaudalActual>, ahoraMs: Long = System.currentTimeMillis(), corteLargo: Boolean = false): String {
+        val ultima = ultimaMedicionMs(caudales)
+            ?: return if (corteLargo) "Niveles de ríos: ANA (sin caudales)" else "Niveles de ríos: ANA (no está enviando mediciones)"
         return "Niveles de ríos: ANA, medición más reciente ${Tiempo.diaHora(ultima, ahoraMs)}"
     }
 

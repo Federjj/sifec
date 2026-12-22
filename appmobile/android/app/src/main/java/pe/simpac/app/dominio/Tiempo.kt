@@ -78,6 +78,34 @@ object Tiempo {
         return if (dias == 1L) "hace 1 día" else "hace $dias días"
     }
 
+    /**
+     * Cuanto tiempo es `duracionMs`, con horas y minutos (la web: lib/tiempo.js textoHace): "hace menos de 1 min",
+     * "hace 25 min", "hace 1 h 31 min", "hace 3 h" o, desde 48 h, "hace 3 días".
+     */
+    fun textoHace(duracionMs: Long): String {
+        val min = maxOf(0L, duracionMs / 60_000)
+        if (min < 1) return "hace menos de 1 min"
+        if (min < 60) return "hace $min min"
+        val h = min / 60
+        if (h >= 48) return "hace ${h / 24} días"
+        return if (min % 60 != 0L) "hace $h h ${min % 60} min" else "hace $h h"
+    }
+
+    /**
+     * "Última lectura: ayer 00:00 (hace 39 h)": la ultima lectura de una estacion con su edad (la web: zonaAhora.js
+     * textoUltimaLectura, con lib/tiempo.js diaLegible: "hoy", "ayer" o "17 dic").
+     */
+    fun ultimaLectura(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String {
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        val hhmm = String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+        val dia = when (hoyPeru(ahoraMs).toEpochDay() - f.toLocalDate().toEpochDay()) {
+            0L -> "hoy"
+            1L -> "ayer"
+            else -> "${f.dayOfMonth} ${MESES[f.monthValue - 1]}" + (if (f.year != hoyPeru(ahoraMs).year) " ${f.year}" else "")
+        }
+        return "Última lectura: $dia $hhmm (${textoHace(ahoraMs - ms)})"
+    }
+
     /** "20 oct, 14:05" en hora del Peru. */
     fun horaCorta(ms: Long?): String {
         if (ms == null) return ""
@@ -103,6 +131,29 @@ object Tiempo {
 
     /** "desde las 18:09", "desde ayer a las 18:09" o "desde el 1 dic" (tiempo.js desdeCuando). */
     fun desdeCuando(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String = "desde ${momentoFrase(ms, ahoraMs)}"
+
+    /** "de las 18:09", "de ayer a las 18:09" o "del 1 dic" (la web: lib/tiempo.js deCuando). */
+    fun deCuando(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String = "de ${momentoFrase(ms, ahoraMs)}".replace(Regex("^de el "), "del ")
+
+    /**
+     * "el 19 dic" ("el 19 dic 2025" si es de otro ano), en hora de Peru y sin la hora, aunque sea de ayer: la fecha de un
+     * corte largo de ANA (la web: lib/salud.js elDia; el servidor: titular.py _dia_con_anio).
+     */
+    fun elDia(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String {
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        return "el ${f.dayOfMonth} ${MESES[f.monthValue - 1]}" + (if (f.year != hoyPeru(ahoraMs).year) " ${f.year}" else "")
+    }
+
+    /**
+     * Desde la ultima lectura de una estacion, siempre con su hora: "desde las 18:00", "desde ayer a las 18:00" o
+     * "desde el 18 dic 18:00" (la web: lib/lenguaje.js desdeLectura).
+     */
+    fun desdeLectura(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String {
+        val d = desdeCuando(ms, ahoraMs)
+        if (!d.startsWith("desde el ")) return d
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        return "$d " + String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+    }
 
     /** "20 oct, 14:05 (hace 2 h)". */
     fun horaConHace(ms: Long?, ahoraMs: Long = System.currentTimeMillis()): String {

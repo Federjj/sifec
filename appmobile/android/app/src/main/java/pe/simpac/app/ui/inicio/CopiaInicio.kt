@@ -6,6 +6,8 @@ import kotlinx.serialization.serializer
 import pe.simpac.app.data.AlertaActual
 import pe.simpac.app.data.CacheDisco
 import pe.simpac.app.data.CaudalActual
+import pe.simpac.app.data.HidroSenamhiActual
+import pe.simpac.app.data.LecturaCaudalBreve
 import pe.simpac.app.data.JsonSifec
 import pe.simpac.app.data.Latido
 import pe.simpac.app.data.LluviaSenamhiActual
@@ -30,9 +32,13 @@ import pe.simpac.app.dominio.Senamhi
  * hora en que se guardo, y la pantalla dice "Datos guardados el ... Actualizando…".
  *
  * Las claves y las conversiones son las de data/Repositorio.kt (titular, alertas, pronostico, rios_resumen, senales,
- * snapshot, caudales, rios_vigilados, senales_rio_vigilado, lluvia_ahora, zonas_rio_vigilado y latidos): si una cambia alla,
+ * snapshot, caudales, rios_vigilados, senales_rio_vigilado, lluvia_ahora, zonas_rio_vigilado, latidos, hidro_senamhi y
+ * ultima_caudal): si una cambia alla,
  * cambia aqui (la prueba CopiaInicioTest las compara leyendo con el Repositorio). El Repositorio no expone su copia
  * (un `copiaGuardada(clave)` publico evitaria repetirlas).
+ *
+ * El aviso de huaicos de SENAMHI (quebrada_en) no tiene copia: su punto puede ser la posicion de la persona, que no
+ * se guarda. Mientras llega, Inicio muestra su esqueleto.
  */
 class CopiaInicio(private val cache: CacheDisco) {
 
@@ -53,6 +59,8 @@ class CopiaInicio(private val cache: CacheDisco) {
         const val LLUVIA_AHORA = "lluvia_ahora"
         const val ZONAS_RIO_VIGILADO = "zonas_rio_vigilado"
         fun latidos(servicios: List<String> = Salud.SERVICIOS) = "latidos:${servicios.sorted().joinToString("|")}"
+        const val HIDRO_SENAMHI = "hidro_senamhi"
+        fun ultimaCaudal(departamento: String? = null) = "ultima_caudal:${departamento ?: ""}"
     }
 
     companion object {
@@ -95,6 +103,9 @@ class CopiaInicio(private val cache: CacheDisco) {
             snapshot = bien(uno(Claves.snapshot(apiUrl)) { JsonSifec.decodeFromString(Snapshot.serializer(), it) }),
             lluvia = bien(uno(Claves.LLUVIA_AHORA) { lista<LluviaSenamhiActual>(it) }),
             latidos = bien(uno(Claves.latidos()) { lista<Latido>(it) }),
+            hidroSenamhi = bien(uno(Claves.HIDRO_SENAMHI) { lista<HidroSenamhiActual>(it) }),
+            ultimaPais = bien(uno(Claves.ultimaCaudal()) { lista<LecturaCaudalBreve>(it).firstOrNull() }),
+            ultimaDepto = bien(uno(Claves.ultimaCaudal(departamento)) { lista<LecturaCaudalBreve>(it).firstOrNull() }),
         )
     }
 

@@ -32,10 +32,12 @@ class MedicionTest {
     private val HUANUCO = -9.93 to -76.24
 
     @Test
-    fun la_medicion_vale_para_hoy_si_tiene_24_h_o_menos() {
+    fun la_medicion_vale_para_hoy_si_tiene_30_h_o_menos() {
+        // 30 h, como la web (lib/salud.js VENTANA_CON_DATO_H) y el servidor (titular.py DIARIA_H)
         assertTrue(Cauces.medicionAlDia(PICOTA, AHORA))
-        assertTrue(Cauces.medicionAlDia(PICOTA.copy(fecha = "2026-12-17", hora = "15:00"), AHORA))
-        assertFalse(Cauces.medicionAlDia(PICOTA.copy(fecha = "2026-12-17", hora = "14:59"), AHORA))
+        assertTrue(Cauces.medicionAlDia(PICOTA.copy(fecha = "2026-12-17", hora = "14:59"), AHORA))
+        assertTrue(Cauces.medicionAlDia(PICOTA.copy(fecha = "2026-12-17", hora = "09:00"), AHORA))
+        assertFalse(Cauces.medicionAlDia(PICOTA.copy(fecha = "2026-12-17", hora = "08:59"), AHORA))
         assertFalse(Cauces.medicionAlDia(PICOTA.copy(valor = null), AHORA))
         assertFalse(Cauces.medicionAlDia(PICOTA.copy(fecha = null), AHORA))   // sin fecha no se puede afirmar
         assertEquals(Tiempo.parsearMs("2026-12-01T06:00:00-05:00"), Tiempo.fechaHoraMs("2026-12-01", "6:00"))
@@ -132,7 +134,12 @@ class MedicionTest {
         assertEquals(NivelZona.SIN_SENALES, z.nivel)
         assertFalse(z.medicionAlDia)
         assertEquals(Tiempo.fechaHoraMs("2026-12-16", "14:00"), z.lecturaMs)
-        assertTrue(z.menciones.toString(), z.menciones.contains("ANA no envía mediciones de la estación de este río desde el 16 dic, 14:00."))
+        // sin culpar a nadie, como la web (lib/zonaRio.js estadoZona): de cuando es la ultima
+        assertTrue(z.menciones.toString(), z.menciones.contains("ANA no tiene una medición reciente de la estación de este río: la última es del 16 dic."))
+        // en un corte largo de ANA, la estacion con la fecha de su propia ultima lectura
+        val corte = Cauces.estadoZona(viejo, ahoraMs = AHORA, corteLargo = true)
+        assertTrue(corte.menciones.toString(), corte.menciones.contains("Estación Picota (ANA): sin datos desde el 16 dic 14:00."))
+        assertTrue(Cauces.estadoZona(null, ahoraMs = AHORA, corteLargo = true, estacion = "Mashcón").menciones.contains("Estación Mashcón (ANA): sin medición reciente."))
         assertEquals(EstadoCauce.SD, Cauces.estadoCauce(Cauces.textoRio(viejo), null, alDia = false).estado)
         assertEquals(EstadoCauce.SD, Cauces.estadoRio(listOf(viejo), ahoraMs = AHORA).cauce.estado)
         assertEquals(EstadoCauce.NORMAL, Cauces.estadoRio(listOf(PICOTA), ahoraMs = AHORA).cauce.estado)

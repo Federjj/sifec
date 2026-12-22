@@ -1,31 +1,42 @@
 package pe.simpac.app.ui.inicio
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pe.simpac.app.SifecApp
 import pe.simpac.app.data.AjustesApp
 import pe.simpac.app.data.CacheDisco
+import pe.simpac.app.data.FilaQuebrada
 import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioCauceResumen
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Geo
+import pe.simpac.app.dominio.Quebrada
 import pe.simpac.app.dominio.Rios
+import pe.simpac.app.dominio.Salud
+import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ubicacion.Posicion
 import pe.simpac.app.ubicacion.Ubicacion
 import pe.simpac.app.ui.CargaUnica
@@ -62,6 +73,16 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
     /** Lo que dio el GPS en esta carga: el estado, la posicion (solo en memoria) y su departamento. */
     private data class ZonaGps(val estado: EstadoGps, val posicion: Posicion? = null, val departamento: String? = null)
 
+    // Inicio a la vista (ON_START a ON_STOP): solo entonces se vuelve a pedir el aviso de huaicos
+    private val aLaVista = MutableStateFlow(false)
+
+    // la ultima carga publicada: cuando y si no pudo leer el resumen o las alertas de la red (recargaViva)
+    @Volatile private var ultimaCargaMs = 0L
+    @Volatile private var ultimaSinRed = false
+    // con Inicio a la vista, la vuelta de la red (registerDefaultNetworkCallback) y cuando se registro
+    private var escuchaRed: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var escuchaDesdeMs = 0L
+
     init {
         cargar()
         // La zona elegida vive en Ajustes: cada cambio recarga Inicio, venga de aqui ("cambiar", la explicacion del GPS)
@@ -69,6 +90,17 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             ajustes.flujo.map { it.zonaYDecision }.distinctUntilChanged().drop(1).collect { cargar() }
         }
+        // El aviso de huaicos cambia aparte del resto (SENAMHI lo publica a las 13:00 y el servidor lo revisa cada 30
+        // min): con Inicio a la vista se vuelve a pedir solo esa consulta. Oculto, no se pide.
+        viewModelScope.launch {
+            combine(aLaVista, _estado.map { it.quebrada }.distinctUntilChanged()) { si, q -> if (si) q else null }
+                .collectLatest { q -> if (q != null) esperarYRecargar(q) }
+        }
+    }
+
+    override fun onCleared() {
+        escucharRed(false)
+        super.onCleared()
     }
 
     /** La persona ya vio la explicacion del GPS y decidio (usar = acepto el permiso). */
@@ -103,7 +135,11 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             val app = getApplication<Application>()
             val respaldo = Departamentos.canonico(conf.zonaEfectiva) ?: conf.zonaEfectiva
             pintarMientras(respaldo, centroDe(respaldo), conf, porGps = conf.zonaPorGps)
-            val datos = leerTodo(app, conf, respaldo)
+            val (leidos, tQuebrada) = leerTodo(app, conf, respaldo, this)
+            // el aviso de huaicos no frena lo demas: si ya llego, va con todo; si no, Inicio se publica con su esqueleto
+            // (o con la fila que se veia del mismo origen) y se aplica cuando llegue
+            val yaLlego = tQuebrada?.takeIf { it.isCompleted }?.await()
+            val datos = if (yaLlego != null) leidos.copy(quebrada = yaLlego) else leidos.copy(quebradaPendiente = tQuebrada != null)
             // solo hace falta saberlo si el resumen o las alertas no llegaron de la red (copia en disco o error)
             val sinRed = listOf(datos.titular, datos.alertas).any { it.deCache || it is Consulta.Fallo }
             val hayInternet = if (sinRed) RedTelefono.hayInternet(app) else null
@@ -113,6 +149,22 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             // despues del departamento elegido a mano y volvia a pintar la zona del GPS).
             currentCoroutineContext().ensureActive()
             _estado.value = publicar(_estado.value, nuevo, hayInternet)
+            ultimaCargaMs = System.currentTimeMillis()
+            ultimaSinRed = sinRed
+            if (tQuebrada != null && yaLlego == null) aplicarQuebrada(datos, tQuebrada.await())
+        }
+    }
+
+    /**
+     * El aviso de huaicos de una carga ya publicada, cuando llega: solo si la pantalla sigue esperando el de ese punto y
+     * origen (otra carga, otro punto o un "Reintentar" ya lo reemplazaron).
+     */
+    private fun aplicarQuebrada(d: DatosInicio, c: Consulta<FilaQuebrada?>) {
+        val ahora = System.currentTimeMillis()
+        _estado.update { e ->
+            val q = e.quebrada
+            if (q == null || !q.esperando || q.punto != d.puntoQuebrada || q.porGps != d.porGps) e
+            else e.copy(quebrada = q.trasConsulta(c, ahora))
         }
     }
 
@@ -135,8 +187,14 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             ?: EstadoInicio(cargando = true, departamento = departamento, porGps = porGps, centroLat = centro.lat, centroLon = centro.lon)
     }
 
-    /** Todas las consultas de Inicio, en paralelo con la posicion; el resumen se vuelve a pedir solo si el GPS cambia el departamento. */
-    private suspend fun leerTodo(app: Application, conf: AjustesApp, respaldo: String): DatosInicio = coroutineScope {
+    /**
+     * Todas las consultas de Inicio, en paralelo con la posicion; el resumen se vuelve a pedir solo si el GPS cambia el
+     * departamento. El aviso de huaicos sale en `externo` (la carga) y se devuelve aparte, sin esperarlo: Inicio no se
+     * frena por el.
+     */
+    private suspend fun leerTodo(
+        app: Application, conf: AjustesApp, respaldo: String, externo: CoroutineScope,
+    ): Pair<DatosInicio, Deferred<Consulta<FilaQuebrada?>>?> = coroutineScope {
         val tGps: Deferred<ZonaGps>? = if (conf.usarGps) async { zonaGps(app) } else null
         val tAlertas = async { consulta { repo.alertas() } }
         val tCaudales = async { consulta { repo.caudales() } }
@@ -146,6 +204,7 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
         val tSnapshot = async { consulta { repo.snapshot(conf.apiUrl) } }
         val tLluvia = async { consulta { repo.lluviaAhora() } }
         val tLatidos = async { consulta { repo.latidos() } }
+        val tHidro = async { consulta { repo.hidroSenamhi() } }
         var tTitular = async { consulta { repo.titular(respaldo) } }
         // sin GPS el centro ya se sabe: el pronostico sale con el resto
         var tPronostico = if (tGps == null) centroDe(respaldo).let { c -> async { consulta { repo.pronostico(cajaPronostico(c)) } } } else null
@@ -162,11 +221,20 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             pintarMientras(departamento, centro, conf, porGps)
         }
         if (tPronostico == null) tPronostico = async { consulta { repo.pronostico(cajaPronostico(centro)) } }
+        // el aviso de huaicos de SENAMHI en el mismo punto (la posicion va en el cuerpo de la consulta y no se guarda)
+        val puntoQuebrada = Quebrada.punto(centro.lat, centro.lon)
+        val tQuebrada = puntoQuebrada?.let { p -> externo.async { consulta { repo.quebradaEn(p.lat, p.lon) } } }
 
         val resumenes = tResumenes.await().let { c ->
             if (c is Consulta.Bien) Consulta.Bien(c.resultado.copy(dato = Rios.delDepartamento(c.resultado.dato, departamento))) else c
         }
         val tSenalesRios = async { senalesDe(resumenes) }
+        // caudal_actual guarda solo ayer y hoy: sin ninguna lectura con nivel de alerta (del pais o del departamento), la
+        // ultima del historial dice desde cuando no llegan los caudales de ANA y que el departamento tiene rios
+        val caudales = tCaudales.await()
+        val tUltimaPais = caudales.dato?.takeIf { Salud.sinLecturaConUmbral(it) }?.let { async { consulta { repo.ultimaLecturaCaudal() } } }
+        val tUltimaDepto = caudales.dato?.takeIf { Salud.sinLecturaConUmbral(it, departamento) }
+            ?.let { async { consulta { repo.ultimaLecturaCaudal(departamento) } } }
         val vigilados = tVigilados.await()
         val conVigilado = vigilados.dato?.let { Rios.vigiladosDe(it, departamento).isNotEmpty() } == true
         val tZonas = if (conVigilado) async { consulta { repo.zonasRioVigilado() } } else null
@@ -179,7 +247,7 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             gpsDeUltimaVez = !porGps && conf.zonaPorGps,
             titular = tTitular.await(),
             alertas = tAlertas.await(),
-            caudales = tCaudales.await(),
+            caudales = caudales,
             vigilados = vigilados,
             senalesVigilados = tSenalesVig.await(),
             rios = resumenes,
@@ -189,7 +257,92 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             snapshot = tSnapshot.await(),
             lluvia = tLluvia.await(),
             latidos = tLatidos.await(),
-        )
+            hidroSenamhi = tHidro.await(),
+            ultimaPais = tUltimaPais?.await() ?: Consulta.NoPedida,
+            ultimaDepto = tUltimaDepto?.await() ?: Consulta.NoPedida,
+            puntoQuebrada = puntoQuebrada,
+            // el margen de la posicion: con mas de Quebrada.PRECISION_M el aviso habla de tu ubicacion aproximada
+            margenQuebradaM = if (porGps) gps.posicion?.precisionM?.toDouble() else null,
+        ) to tQuebrada
+    }
+
+    /**
+     * InicioScreen avisa si Inicio se ve (ON_START) o no (ON_STOP): el aviso de huaicos se vuelve a pedir solo a la vista.
+     * Al volver a Inicio con la ultima carga de hace 15 min o mas, todo se vuelve a pedir; a la vista, tambien cuando
+     * vuelve la red si la ultima carga no pudo leer de la red o es de hace 15 min o mas (la web: hooks/useRecargaViva.js).
+     */
+    fun visible(si: Boolean) {
+        aLaVista.value = si
+        if (si) recargaViva(porRed = false)
+        escucharRed(si)
+    }
+
+    /** Vuelve a cargar si la ultima carga es de hace RECARGA_VIVA_MS o mas o, al volver la red, si no pudo leer de la red. */
+    private fun recargaViva(porRed: Boolean) {
+        val e = _estado.value
+        if (e.leyendoAjustes || e.explicarGps || e.cargando) return
+        if (debeRecargar(ultimaCargaMs, ultimaSinRed, porRed, System.currentTimeMillis())) cargar()
+    }
+
+    /**
+     * Con Inicio a la vista escucha la red por defecto: cuando vuelve (onAvailable), recargaViva. Al registrarse, Android
+     * avisa enseguida la red que ya habia: ese primer aviso no es una vuelta de la red y no cuenta.
+     */
+    private fun escucharRed(si: Boolean) {
+        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java) ?: return
+        if (si && escuchaRed == null) {
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (System.currentTimeMillis() - escuchaDesdeMs < AVISO_INICIAL_MS) return
+                    viewModelScope.launch { recargaViva(porRed = true) }
+                }
+            }
+            escuchaDesdeMs = System.currentTimeMillis()
+            try {
+                cm.registerDefaultNetworkCallback(cb)
+                escuchaRed = cb
+            } catch (_: RuntimeException) {
+                // demasiados callbacks o sin permiso: sin esto solo queda la recarga al volver a Inicio
+            }
+        } else if (!si) {
+            escuchaRed?.let { cb ->
+                try {
+                    cm.unregisterNetworkCallback(cb)
+                } catch (_: RuntimeException) {
+                }
+            }
+            escuchaRed = null
+        }
+    }
+
+    /** "Reintentar" en el bloque del aviso de huaicos: solo esa consulta, con su esqueleto mientras tanto. */
+    fun reintentarQuebrada() {
+        val q = _estado.value.quebrada ?: return
+        if (q.punto == null || q.consultando) return
+        _estado.update { e -> e.copy(quebrada = e.quebrada?.takeIf { it.mismoPunto(q) }?.copy(consultando = true) ?: e.quebrada) }
+        viewModelScope.launch { recargarQuebrada(q) }
+    }
+
+    /**
+     * Con Inicio a la vista: 30 min despues de la ultima consulta, o 5 s despues de que vence el aviso que rige, se
+     * vuelve a pedir (Quebrada.esperaRecargaMs). Cada cambio del bloque (otra carga, otra respuesta) vuelve a planear.
+     */
+    private suspend fun esperarYRecargar(q: QuebradaInicio) {
+        // mientras llega la consulta de la carga (esperando) no se planea otra: al llegar cambia el bloque y se replanea
+        if (q.punto == null || q.oculto || q.consultando || q.esperando) return
+        delay(Quebrada.esperaRecargaMs(Tiempo.parsearMs(q.fila?.fin), q.consultadaEn, System.currentTimeMillis()))
+        recargarQuebrada(q)
+    }
+
+    /** Vuelve a pedir el aviso del punto de `q`; la respuesta se usa solo si la pantalla sigue en ese punto. */
+    private suspend fun recargarQuebrada(q: QuebradaInicio) {
+        val punto = q.punto ?: return
+        val c = consulta { repo.quebradaEn(punto.lat, punto.lon) }
+        val ahora = System.currentTimeMillis()
+        _estado.update { e ->
+            val actual = e.quebrada
+            if (actual == null || !actual.mismoPunto(q)) e else e.copy(quebrada = actual.trasConsulta(c, ahora))
+        }
     }
 
     /** Las senales de hoy (rio_cauce_senal) de los rios con trazo del departamento; sin la lista de rios, no se piden. */
@@ -237,6 +390,22 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
     private fun cajaPronostico(c: Coord) = Geo.cajaAlrededor(c.lat, c.lon, CopiaInicio.RADIO_PRONOSTICO_KM)
 
     companion object {
+        /** Con la ultima carga de hace esto o mas, volver a Inicio (o a la red) la vuelve a pedir (useRecargaViva minMs). */
+        const val RECARGA_VIVA_MS = 15 * 60_000L
+
+        /** El aviso de la red que llega al registrarse (la que ya habia) no es una vuelta de la red. */
+        private const val AVISO_INICIAL_MS = 1_500L
+
+        /**
+         * Si volver a Inicio (`porRed` false) o la vuelta de la red (`porRed` true) vuelve a cargar: la ultima carga es de
+         * hace RECARGA_VIVA_MS o mas o, con la red de vuelta, no pudo leer el resumen o las alertas de la red
+         * (`ultimaSinRed`). Sin una carga terminada (0), no: la primera sigue en curso.
+         */
+        internal fun debeRecargar(ultimaCargaMs: Long, ultimaSinRed: Boolean, porRed: Boolean, ahoraMs: Long): Boolean {
+            if (ultimaCargaMs == 0L) return false
+            return ahoraMs - ultimaCargaMs >= RECARGA_VIVA_MS || (porRed && ultimaSinRed)
+        }
+
         /** Una consulta como dato: el resultado (de la red o de la copia en disco) o su error. La cancelacion sigue. */
         internal suspend fun <T> consulta(pedir: suspend () -> Resultado<T>): Consulta<T> = try {
             Consulta.Bien(pedir())
@@ -252,8 +421,12 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
          * que habia era la copia del arranque, se queda con el aviso de copia en vez de "Actualizando…".
          */
         internal fun publicar(actual: EstadoInicio, nuevo: EstadoInicio, hayInternet: Boolean?, ahoraMs: Long = System.currentTimeMillis()): EstadoInicio {
-            if (nuevo.error == null || !actual.tieneDatos || actual.departamento != nuevo.departamento) return nuevo
-            if (!actual.copiaGuardada) return actual.copy(cargando = false, error = nuevo.error)
+            // el aviso de huaicos va aparte: una recarga del mismo punto que no pudo leerlo deja el que se veia
+            val quebrada = QuebradaInicio.conservar(actual.quebrada, nuevo.quebrada)
+            if (nuevo.error == null || !actual.tieneDatos || actual.departamento != nuevo.departamento) {
+                return if (quebrada === nuevo.quebrada) nuevo else nuevo.copy(quebrada = quebrada)
+            }
+            if (!actual.copiaGuardada) return actual.copy(cargando = false, error = nuevo.error, quebrada = quebrada ?: actual.quebrada)
             val guardado = actual.obtenidoEn?.let { ArmadoInicio.cuandoGuardado(it, ahoraMs) }
             // solo un 5xx culpa a SIFEC: con la red del telefono validada, un tiempo agotado no es "SIFEC no responde"
             val quien = ArmadoInicio.quienFallo(nuevo.servidorCaido, hayInternet, nuevo.conexionLenta)
@@ -267,6 +440,7 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
                 gps = nuevo.gps,
                 avisoGps = nuevo.avisoGps,
                 ubicacionApagada = nuevo.ubicacionApagada,
+                quebrada = quebrada ?: actual.quebrada,
             )
         }
     }

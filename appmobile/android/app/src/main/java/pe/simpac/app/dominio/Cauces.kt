@@ -47,7 +47,7 @@ data class SenalZona(val clave: String, val nivel: NivelZona, val titulo: String
  * Resultado de estadoZona: nivel de la zona, senales ordenadas (la mas alta primero), menciones y el aviso
  * hidrologico de crecida que manda (`avisoHidro`, el que colorea el cauce). `hidro` es el aviso hidrologico
  * vigente que cuenta para la zona, de crecida o con sentido indeterminado (Cauces.hidroVigente).
- * `medicionAlDia`: la estacion de ANA tiene una medicion de las ultimas 24 h; sin ella "sin senales" no es
+ * `medicionAlDia`: la estacion de ANA tiene una medicion de las ultimas 30 h; sin ella "sin senales" no es
  * calma (Nivel.deZona). `lecturaMs`: cuando se midio la lectura de ANA (null sin lectura o sin fecha).
  */
 data class EstadoZona(
@@ -95,8 +95,12 @@ object Cauces {
     const val ESTACIONES_DESDE = 10   // estaciones de SENAMHI
     const val ACUDIR_DESDE = 11       // puntos de "A donde acudir"
 
-    /** Una medicion de ANA de mas de 24 h ya no dice como esta el rio hoy (caudal_actual guarda ayer y hoy). */
-    const val MEDICION_VIEJA_MS = 24 * 60 * 60_000L
+    /**
+     * Una medicion de ANA de mas de 30 h ya no dice como esta el rio hoy (Salud.VENTANA_CON_DATO_H, la de la web y la del
+     * servidor, titular.py DIARIA_H): una estacion que reporta una vez al dia (Pucallpa, a las 07:00) vale hasta la
+     * lectura del dia siguiente. caudal_actual guarda ayer y hoy.
+     */
+    const val MEDICION_VIEJA_MS = Salud.VENTANA_CON_DATO_H * 60 * 60_000L
     /** Hasta donde otra estacion del mismo rio en alerta importa a quien esta en el origen (rios1: 150 km). */
     const val CERCA_KM = 150.0
 
@@ -194,14 +198,23 @@ object Cauces {
     fun lecturaMs(c: CaudalActual): Long? = Tiempo.fechaHoraMs(c.fecha, c.hora)
 
     /**
-     * La lectura dice como esta el rio hoy: tiene valor y se midio hace 24 h o menos. Sin fecha no se puede
-     * afirmar (lectura_caudal siempre la trae; si falta, no se toma como al dia).
+     * La lectura dice como esta el rio hoy: tiene valor y se midio hace `ventanaMs` o menos (30 h; 3 h con ANA atrasada,
+     * la ventana de Semaforo.zona, como zonaAhora.js estadoLectura). Sin fecha no se puede afirmar (lectura_caudal
+     * siempre la trae; si falta, no se toma como al dia).
      */
-    fun medicionAlDia(c: CaudalActual, ahoraMs: Long = System.currentTimeMillis()): Boolean {
+    fun medicionAlDia(c: CaudalActual, ahoraMs: Long = System.currentTimeMillis(), ventanaMs: Long = MEDICION_VIEJA_MS): Boolean {
         if (c.valor == null) return false
         val ms = lecturaMs(c) ?: return false
-        return ahoraMs - ms <= MEDICION_VIEJA_MS
+        return ahoraMs - ms <= ventanaMs
     }
+
+    /**
+     * Una estacion sin medicion reciente, con la fecha de su propia ultima lectura: "Estación Mashcón (ANA): sin datos
+     * desde el 18 dic 18:00." (la fecha ya dice cuanto hace); sin fecha, "Estación Mashcón (ANA): sin medición reciente."
+     * (la web: lenguaje.js sinDatosEstacion).
+     */
+    fun sinDatosEstacion(estacion: String, ultimaMs: Long?, ahoraMs: Long): String =
+        "Estación $estacion (ANA): ${ultimaMs?.let { "sin datos ${Tiempo.desdeLectura(it, ahoraMs)}" } ?: "sin medición reciente"}."
 
     // ---- la estacion que se muestra a quien esta en un lugar (rios1) ----
 
@@ -292,8 +305,12 @@ object Cauces {
      * Nivel de la zona de un rio = la mas alta de sus senales: ANA (crecida), aviso hidrologico de
      * SENAMHI (hidroVigente: de crecida con su nivel; naranja o rojo de sentido indeterminado, "atentos"),
      * aviso de lluvias naranja o rojo en curso sobre la cuenca (deja "atentos") y lluvia medida sobre la
-     * referencia (tambien "atentos"). Una medicion de ANA de mas de 24 h no cuenta como calma
+     * referencia (tambien "atentos"). Una medicion de ANA de mas de 30 h no cuenta como calma
      * (medicionAlDia = false y una mencion con su hora); su alerta si se dice, con la hora.
+     * `corteLargo`: un corte largo de ANA (Salud.anaEnCorteLargo): la mencion nombra la estacion con la fecha de su
+     * propia ultima lectura ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00."; la del pais la dice la nota del
+     * corte, una vez); `estacion`, la del rio cuando no hay fila de caudal_actual (la web: zonaRio.js estadoZona).
+     * `ventanaMs`: cuanto vale una medicion (30 h; con ANA atrasada, 3 h, como la zona: zonaAhora.js calcularZona).
      */
     fun estadoZona(
         caudal: CaudalActual?,
@@ -301,15 +318,18 @@ object Cauces {
         avisosLluvia: List<AvisoLluviaSenal> = emptyList(),
         lluviaCuenca: List<LluviaCuenca> = emptyList(),
         ahoraMs: Long = System.currentTimeMillis(),
+        corteLargo: Boolean = false,
+        estacion: String? = null,
+        ventanaMs: Long = MEDICION_VIEJA_MS,
     ): EstadoZona {
         val senales = mutableListOf<SenalZona>()
         val menciones = mutableListOf<String>()
         val t = caudal?.let { textoRio(it) }
         val unidad = caudal?.unidad ?: ""
         val lecturaMs = caudal?.let { lecturaMs(it) }
-        val alDia = caudal != null && medicionAlDia(caudal, ahoraMs)
+        val alDia = caudal != null && medicionAlDia(caudal, ahoraMs, ventanaMs)
 
-        // 1. ANA (crecida; un rio muy bajo no se desborda). Una medicion de mas de 24 h no prueba calma, pero su
+        // 1. ANA (crecida; un rio muy bajo no se desborda). Una medicion de mas de 30 h no prueba calma, pero su
         //    alerta se sigue diciendo con su hora: es lo ultimo que se sabe del rio.
         if (t != null && !t.bajo && caudal != null) {
             val medida = caudal.valor?.let { "${num(it)} $unidad" }
@@ -321,9 +341,14 @@ object Cauces {
                 else -> {}
             }
         }
+        // en un corte largo, la estacion con la fecha de su propia ultima lectura; si no, lo que falta sin culpar a nadie
+        val deEstacion = if (corteLargo) caudal?.estacion?.takeIf { it.isNotBlank() } ?: estacion?.takeIf { it.isNotBlank() } else null
         when {
-            caudal == null || caudal.valor == null -> menciones += "ANA no tiene una medición reciente de la estación de este río."
-            !alDia && lecturaMs != null -> menciones += "ANA no envía mediciones de la estación de este río desde el ${Tiempo.horaCorta(lecturaMs)}."
+            caudal == null || caudal.valor == null ->
+                menciones += if (deEstacion != null) sinDatosEstacion(deEstacion, null, ahoraMs) else "ANA no tiene una medición reciente de la estación de este río."
+            !alDia && lecturaMs != null ->
+                menciones += if (deEstacion != null) sinDatosEstacion(deEstacion, lecturaMs, ahoraMs)
+                else "ANA no tiene una medición reciente de la estación de este río: la última es ${Tiempo.deCuando(lecturaMs, ahoraMs)}."
             !alDia -> menciones += "ANA no dice cuándo midió la estación de este río."
         }
 
@@ -406,7 +431,7 @@ object Cauces {
 
     /**
      * Estado del cauce y el disco: ANA o, si es mas alto, el aviso hidrologico. Un rio muy bajo cuenta como normal.
-     * Con `alDia = false` (la medicion tiene mas de 24 h) un rio tranquilo pasa a "sin dato": una medicion vieja no
+     * Con `alDia = false` (la medicion tiene mas de 30 h) un rio tranquilo pasa a "sin dato": una medicion vieja no
      * prueba calma. Su alerta, en cambio, se sigue mostrando (es lo ultimo que se sabe).
      */
     fun estadoCauce(t: TextoRio?, avisoHidro: AvisoHidro? = null, alDia: Boolean = true): EstadoCauceRio {
@@ -496,9 +521,10 @@ object Cauces {
         avisosLluvia: List<AvisoLluviaSenal> = emptyList(),
         lluviaCuenca: List<LluviaCuenca> = emptyList(),
         ahoraMs: Long = System.currentTimeMillis(),
+        corteLargo: Boolean = false,
     ): EstadoRio {
         val peor = peorLectura(lecturas, ahoraMs)
-        val zona = estadoZona(peor, avisosHidro, avisosLluvia, lluviaCuenca, ahoraMs)
+        val zona = estadoZona(peor, avisosHidro, avisosLluvia, lluviaCuenca, ahoraMs, corteLargo)
         val t = peor?.let { textoRio(it) }
         return EstadoRio(peor, t, zona, estadoCauce(t, zona.avisoHidro, zona.medicionAlDia))
     }

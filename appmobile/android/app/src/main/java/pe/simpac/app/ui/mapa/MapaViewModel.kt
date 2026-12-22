@@ -59,6 +59,7 @@ import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.NivelZona
 import pe.simpac.app.dominio.Nowcast
 import pe.simpac.app.dominio.PronosticoMapa
+import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Semaforo
 import pe.simpac.app.dominio.TextoRio
 import pe.simpac.app.dominio.Tiempo
@@ -181,7 +182,7 @@ data class ZonaDibujo(
 
 /**
  * Disco de una estacion de rio de ANA con su estado (o el del aviso hidrologico de su rio). `alDia`: la medicion
- * tiene 24 h o menos; si no, un disco tranquilo pasa a gris ("sin dato"): una medicion vieja no prueba calma.
+ * tiene 30 h o menos; si no, un disco tranquilo pasa a gris ("sin dato"): una medicion vieja no prueba calma.
  */
 data class EstacionRioDibujo(
     val caudal: CaudalActual,
@@ -235,6 +236,7 @@ data class EstadoMapa(
     val acudir: List<PuntoAcudir> = emptyList(),
     val fuentes: List<String> = emptyList(),
     val notaRios: String? = null,                         // si los niveles de ANA estan al dia (TextosMapa.notaRios)
+    val corteAna: Boolean = false,                        // un corte largo de ANA (ZonaAhora.corteLargo): las hojas nombran la estacion con su fecha
     val deCache: Boolean = false,
     val obtenidoEn: Long? = null,
     val copiaEn: Long? = null,                            // la fecha mas vieja de las copias en disco que se muestran (avisos, niveles, cauces)
@@ -926,6 +928,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         val tAlertas = async { runCatching { repo.alertas() } }
         val tLluvia = async { runCatching { repo.lluviaAhora() } }
         val tLatidos = async { runCatching { repo.latidos() } }
+        val tHidro = async { runCatching { repo.hidroSenamhi() } }
         val tAvisos = async { runCatching { repo.avisosVigentes() } }
         val tCaudales = async { runCatching { repo.caudales() } }
         val tVigilados = async { runCatching { repo.riosVigilados() } }
@@ -937,7 +940,15 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         val rAlertas = tAlertas.await(); val rAvisos = tAvisos.await(); val rCaudales = tCaudales.await()
         val rVigilados = tVigilados.await(); val rZonasVig = tZonasVig.await(); val rSenalesVig = tSenalesVig.await()
         val rCauces = tCauces.await(); val rSenalesCauces = tSenalesCauces.await()
-        val rLluvia = tLluvia.await(); val rLatidos = tLatidos.await()
+        val rLluvia = tLluvia.await(); val rLatidos = tLatidos.await(); val rHidro = tHidro.await()
+        // caudal_actual guarda solo ayer y hoy: sin ninguna lectura con nivel de alerta (del pais o del departamento), la
+        // ultima del historial dice desde cuando no llegan los caudales de ANA (como Inicio)
+        val caudalesLeidos = rCaudales.getOrNull()?.dato
+        val respaldoPais = caudalesLeidos?.takeIf { Salud.sinLecturaConUmbral(it) }
+            ?.let { runCatching { repo.ultimaLecturaCaudal() }.getOrNull()?.dato?.let { f -> Tiempo.fechaHoraMs(f.fecha, f.hora) } }
+        val pedirDepto = caudalesLeidos != null && Salud.sinLecturaConUmbral(caudalesLeidos, departamento)
+        val rUltimaDepto = if (pedirDepto) runCatching { repo.ultimaLecturaCaudal(departamento) } else null
+        val respaldoDepto = rUltimaDepto?.getOrNull()?.dato?.let { f -> Tiempo.fechaHoraMs(f.fecha, f.hora) }
 
         // cada fallo parcial es la nota de su capa (android18): antes solo salia al pie de la hoja Capas, entre las fuentes
         val fallosArmar: Map<Origen, String?> = mapOf(
@@ -965,9 +976,14 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                     vigilados = rVigilados.getOrNull()?.dato, senalesVigilados = rSenalesVig.getOrNull()?.dato,
                     rios = rCauces.getOrNull()?.dato?.map { RioCauceResumen(it.rio_ana, it.nombre, it.departamento, it.rio, it.estaciones) },
                     senalesRios = rSenalesCauces.getOrNull()?.dato, lluvia = rLluvia.getOrNull()?.dato,
-                    latidos = rLatidos.getOrNull()?.dato, latidosEnMs = rLatidos.getOrNull()?.obtenidoEn, ahoraMs = ahora,
+                    latidos = rLatidos.getOrNull()?.dato, latidosEnMs = rLatidos.getOrNull()?.obtenidoEn,
+                    hidro = rHidro.getOrNull()?.dato, respaldoPaisMs = respaldoPais, respaldoDeptoMs = respaldoDepto,
+                    respaldoDeptoLeido = rUltimaDepto?.isSuccess != false, ahoraMs = ahora,
                 ),
             )
+            // lo que se dice de los rios de ANA en la nota de la capa Rios (map/saludCapas.js fallasCapa): de quien es la
+            // falla y, en un corte largo, "Los caudales de ANA no llegan a SIFEC desde el 19 dic."
+            val notasAna = Salud.notasRiosAna(zona.salud, zona.anaUltimaPaisMs, Salud.capturaMasNueva(caudalesLeidos), ahora)
             val chip = TextosMapa.chipZona(zona.nivel, departamento, Semaforo.motivoChip(zona))
 
             // todos los avisos vigentes (de hoy a pasado manana); el dia elegido filtra al dibujar
@@ -991,7 +1007,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
 
             // el Mashcon (rio vigilado) con su zona
             val mashconFila = vigilados.firstOrNull()
-            val mashcon = mashconFila?.let { armarMashcon(it, caudales, senalesVig.firstOrNull { s -> s.rio == it.id }, ahora) }
+            val mashcon = mashconFila?.let { armarMashcon(it, caudales, senalesVig.firstOrNull { s -> s.rio == it.id }, ahora, zona.corteLargo) }
             val zonasMashcon = mashcon?.let { m -> zonasVig.filter { it.rio == m.rio.id && it.tipo != "faja" }.mapNotNull { zonaMashcon(it, m) } } ?: emptyList()
 
             // rios del pais
@@ -1004,7 +1020,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
             for (r in emparejados.rios) {
                 // las senales de la cuenca (avisos de lluvia, lluvia medida) van tambien al mapa, como en Inicio (Rios.resumir)
                 val senal = senalesPorRio[r.fila.rio_ana]
-                val est = Cauces.estadoRio(r.lecturas, senal?.avisos_hidro ?: emptyList(), senal?.avisos_lluvia ?: emptyList(), senal?.lluvia_cuenca ?: emptyList(), ahora)
+                val est = Cauces.estadoRio(r.lecturas, senal?.avisos_hidro ?: emptyList(), senal?.avisos_lluvia ?: emptyList(), senal?.lluvia_cuenca ?: emptyList(), ahora, zona.corteLargo)
                 // sin estaciones de ANA, el rio se dibuja solo si tiene un aviso hidrologico vigente (de crecida o de sentido
                 // indeterminado: Cauces.hidroVigente); la web tampoco resalta los demas
                 if (r.lecturas.isEmpty() && est.zona.hidro == null) continue
@@ -1039,7 +1055,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
                     else -> null
                 }
                 val porAviso = ref?.porAviso == true
-                // una medicion de mas de 24 h no prueba calma: el disco tranquilo pasa a gris; su alerta se sigue viendo
+                // una medicion de mas de 30 h no prueba calma: el disco tranquilo pasa a gris; su alerta se sigue viendo
                 val alDia = Cauces.medicionAlDia(c, ahora)
                 val estado = when {
                     porAviso -> ref.estado
@@ -1056,7 +1072,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
             val fuentes = mutableListOf<String>()
             rAvisos.getOrNull()?.let { fuentes += "Avisos: SENAMHI (áreas simplificadas), leídos ${Tiempo.horaCorta(it.obtenidoEn)}" }
             // cuando midio ANA (no cuando SIFEC leyo la tabla): una lectura de hace dias no pasa por reciente
-            rCaudales.getOrNull()?.let { fuentes += TextosMapa.fuenteRios(it.dato, ahora) }
+            rCaudales.getOrNull()?.let { fuentes += TextosMapa.fuenteRios(it.dato, ahora, zona.corteLargo) }
             rCauces.getOrNull()?.let { fuentes += "Trazo de los ríos del país: ANA - GeoSNIRH; zonas: estimación de SIFEC con el relieve (Copernicus GLO-30), no es un mapa oficial" }
             if (mashcon != null) fuentes += "Trazo del Mashcón: colaboradores de OpenStreetMap (ODbL)"
             val copias = listOfNotNull(rAvisos.getOrNull(), rCaudales.getOrNull(), rCauces.getOrNull()).filter { it.deCache }
@@ -1064,7 +1080,8 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
 
             val estadoMapa = EstadoMapa(
                 cargando = false, chip = chip, avisosTodos = avisosTodos, avisos = avisos, rios = rios, mashcon = mashcon, estacionesRio = estacionesRio,
-                zonas = zonasMashcon, fuentes = fuentes, notaRios = rCaudales.getOrNull()?.let { TextosMapa.notaRios(it.dato, ahora) }, deCache = deCache,
+                zonas = zonasMashcon, fuentes = fuentes, notaRios = rCaudales.getOrNull()?.let { TextosMapa.notaRios(it.dato, ahora, notasAna) },
+                corteAna = zona.corteLargo, deCache = deCache,
                 copiaEn = copias.minOfOrNull { it.obtenidoEn },
                 obtenidoEn = listOfNotNull(rCaudales.getOrNull()?.obtenidoEn, rAvisos.getOrNull()?.obtenidoEn).minOrNull(),
                 obtenidoAvisosEn = rAvisos.getOrNull()?.obtenidoEn,
@@ -1075,12 +1092,15 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun armarMashcon(r: RioVigiladoMapa, caudales: List<CaudalActual>, senal: RioSenal?, ahora: Long): MashconDibujo? {
+    private fun armarMashcon(r: RioVigiladoMapa, caudales: List<CaudalActual>, senal: RioSenal?, ahora: Long, corteLargo: Boolean = false): MashconDibujo? {
         val cauce = GeoJson.parsear(r.cauce) as? Geometria.Lineas ?: return null
         val afluentes = (GeoJson.parsear(r.afluentes) as? Geometria.Lineas)?.partes ?: emptyList()
         val caudal = Cauces.caudalDelRio(r, caudales)
-        val estado = Cauces.estadoZona(caudal, senal?.avisos_hidro ?: emptyList(), senal?.avisos_lluvia ?: emptyList(), senal?.lluvia_cuenca ?: emptyList(), ahora)
-        // una medicion de mas de 24 h no prueba calma: el cauce tranquilo pasa a gris (como los rios del pais)
+        val estado = Cauces.estadoZona(
+            caudal, senal?.avisos_hidro ?: emptyList(), senal?.avisos_lluvia ?: emptyList(), senal?.lluvia_cuenca ?: emptyList(), ahora,
+            corteLargo, estacion = r.estacion_ana,
+        )
+        // una medicion de mas de 30 h no prueba calma: el cauce tranquilo pasa a gris (como los rios del pais)
         val cauceEstado = Cauces.estadoCauce(estado.t, estado.avisoHidro, estado.medicionAlDia)
         return MashconDibujo(
             rio = r, nombre = r.nombre ?: "Río Mashcón", cauce = cauce.partes, afluentes = afluentes, caja = GeoJson.caja(cauce),

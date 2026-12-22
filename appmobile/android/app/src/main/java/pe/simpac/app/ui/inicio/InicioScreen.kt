@@ -86,8 +86,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import pe.simpac.app.dominio.Alertas
 import pe.simpac.app.dominio.Departamentos
@@ -151,6 +153,11 @@ fun InicioScreen(irAlertas: () -> Unit, irReportar: () -> Unit, irMapa: (Encuadr
         if (volvio) recargar()
         onPauseOrDispose {}
     }
+    // con Inicio a la vista, el aviso de huaicos se vuelve a pedir cada 30 min y al vencer el que rige
+    LifecycleStartEffect(vm) {
+        vm.visible(true)
+        onStopOrDispose { vm.visible(false) }
+    }
     InicioContenido(
         estado = estado,
         onReintentar = { recargar() },
@@ -172,6 +179,7 @@ fun InicioScreen(irAlertas: () -> Unit, irReportar: () -> Unit, irMapa: (Encuadr
                 else -> {}
             }
         },
+        onReintentarQuebrada = { vm.reintentarQuebrada() },
     )
 }
 
@@ -203,6 +211,7 @@ fun InicioContenido(
     seccionAcudir: @Composable () -> Unit = {},   // "A donde acudir" con su propio ViewModel (ui/acudir)
     verRioEnMapa: () -> Unit = {},
     onAccionGps: (EstadoGps) -> Unit = {},
+    onReintentarQuebrada: () -> Unit = {},   // "Reintentar" del aviso de huaicos: solo esa consulta
 ) {
     val vista = when {
         estado.leyendoAjustes -> VistaInicio.LEYENDO
@@ -219,7 +228,7 @@ fun InicioContenido(
             // todavia no se sabe si toca explicar el GPS: solo el fondo, lo que dure leer los ajustes
             VistaInicio.LEYENDO -> Box(Modifier.fillMaxSize())
             VistaInicio.EXPLICAR_GPS -> ExplicacionGps(onUsarGps, onSinGps)
-            VistaInicio.CONTENIDO -> ContenidoInicio(estado, onReintentar, onElegirDepartamento, irAlertas, irReportar, seccionAcudir, verRioEnMapa, onAccionGps)
+            VistaInicio.CONTENIDO -> ContenidoInicio(estado, onReintentar, onElegirDepartamento, irAlertas, irReportar, seccionAcudir, verRioEnMapa, onAccionGps, onReintentarQuebrada)
         }
     }
 }
@@ -230,7 +239,9 @@ private enum class VistaInicio { LEYENDO, EXPLICAR_GPS, CONTENIDO }
 /**
  * La pantalla: avisos (copia guardada, ubicacion, resumen atrasado), la cabecera con el nivel, que hacer en alerta o
  * emergencia, los botones de llamada, la zona, las mediciones cercanas, El Nino, el pronostico, "A dónde acudir",
- * Comunidad y las fuentes. Sin entradas escalonadas ni movimiento en bucle: solo fundidos cortos al cambiar un dato.
+ * Comunidad y las fuentes. El aviso de huaicos de SENAMHI (AvisoQuebradaInicio.kt) va bajo la zona si el punto esta en
+ * una zona del aviso o a 1 km o menos, y si no en una linea tras el pronostico. Sin entradas escalonadas ni movimiento
+ * en bucle: solo fundidos cortos al cambiar un dato.
  */
 @Composable
 private fun ContenidoInicio(
@@ -242,12 +253,25 @@ private fun ContenidoInicio(
     seccionAcudir: @Composable () -> Unit,
     verRioEnMapa: () -> Unit,
     onAccionGps: (EstadoGps) -> Unit,
+    onReintentarQuebrada: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     val alcance = rememberCoroutineScope()
     var yAcudir by remember { mutableIntStateOf(-1) }
     var menuZona by remember { mutableStateOf(false) }   // el menu de departamentos de la cabecera (lo abre tambien el aviso de ubicacion)
     val sinDatos = !estado.tieneDatos
+    // Lo que dice el aviso de huaicos, armado una vez con la hora de ese momento: lo usan el bloque destacado, la linea y
+    // el chip de alertas. Se vuelve a armar cuando cambia el bloque o cuando cambia solo (vence el aviso, la lectura pasa
+    // a vieja o su edad): tic.
+    val q = estado.quebrada
+    var tic by remember { mutableIntStateOf(0) }
+    val textoQuebrada = remember(q, tic) { q?.texto(System.currentTimeMillis()) }
+    LaunchedEffect(q, tic) {
+        val espera = q?.esperaCambioMs(System.currentTimeMillis()) ?: return@LaunchedEffect
+        delay(espera)
+        tic++
+    }
+    val huaicosDestacado = q?.oculto == false && textoQuebrada?.destacado == true
     RefrescarAlTirar(refrescando = estado.cargando && estado.tieneDatos && !estado.copiaGuardada, onRefrescar = onReintentar, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp).testTag("inicio"),
@@ -281,11 +305,15 @@ private fun ContenidoInicio(
             when {
                 estado.cargando && sinDatos -> ZonaCargando(estado.departamento)
                 estado.error != null && sinDatos -> TarjetaError(estado.error, onReintentar)
-                else -> TarjetaZona(estado, irAlertas, verRioEnMapa)
+                else -> TarjetaZona(estado, irAlertas, verRioEnMapa, huaicosDestacado)
             }
+            // el aviso de huaicos de SENAMHI, aparte del nivel: aqui si el punto esta en una zona o a 1 km o menos
+            AvisoQuebradaDestacado(q, textoQuebrada)
             TarjetaMediciones(estado)
             ContextoNino(estado)
             PronosticoTresDias(estado)
+            // ...y si no, una linea discreta (lejos, sin zonas, todavia no sale o no se pudo leer)
+            AvisoQuebradaLinea(q, textoQuebrada, estado.cargando, onReintentarQuebrada)
             Box(Modifier.fillMaxWidth().onGloballyPositioned { yAcudir = it.positionInParent().y.roundToInt() }) { seccionAcudir() }
             TarjetaComunidad(irReportar)
             Fuentes(estado)
@@ -523,7 +551,7 @@ private fun BotonesLlamar(principal: Boolean) {
  * (por que el disco dice lo que dice). Debajo, los chips de alertas y del rio, y los enlaces.
  */
 @Composable
-private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit) {
+private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit, huaicos: Boolean = false) {
     val t = estado.titular
     Seccion("Tu zona ahora") {
         Column(Modifier.fillMaxWidth()) {
@@ -559,8 +587,13 @@ private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMap
                     },
                 )
             }
+            // el corte largo de ANA, una sola vez y con una sola fecha (si el texto de arriba no lo dice ya)
+            estado.notaAna?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("nota_ana"))
+            }
             Spacer(Modifier.height(12.dp))
-            ChipsZona(estado, irAlertas, verRioEnMapa)
+            ChipsZona(estado, irAlertas, verRioEnMapa, huaicos)
         }
     }
 }
@@ -597,11 +630,12 @@ private fun DetalleDesplegable(detalle: String) {
 
 /**
  * Chips de la zona: cuantas alertas oficiales hay y el rio destacado (con cuando y donde se midio). Sin rio destacado,
- * lo que se sabe de los rios (Rios.lineaSinDestacado: "ANA no envía mediciones de estos ríos (última: ...)"), nunca
+ * lo que se sabe de los rios (Rios.lineaSinDestacado: "ANA no envía mediciones de estos ríos (última: ...)"; en un corte
+ * largo de ANA, "Sin caudales de ANA de estos ríos"), nunca
  * "sin señales"; si no se pudieron leer, se dice.
  */
 @Composable
-private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit) {
+private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit, huaicos: Boolean = false) {
     val vista = LocalView.current
     val contexto = LocalContext.current
     val oscuro = temaOscuro()
@@ -610,13 +644,7 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
         // el color es el nivel que la alerta pone en tu zona (Alertas.nivelEnZona, el del disco): un aviso hidrologico de
         // otro tramo del departamento no pinta el chip de rojo
         val peor = estado.alertasZona.filter { Alertas.esOficial(it) }.map { Alertas.nivelEnZona(it) }.minByOrNull { it.orden }
-        when {
-            // el lector de avisos de SENAMHI de SIFEC fallo: no se dice "sin alertas" (puede haber avisos que no se leyeron)
-            oficiales == 0 && estado.avisosSinLeer != null -> estado.avisosSinLeer
-            oficiales == 0 -> "Sin alertas oficiales vigentes"
-            oficiales == 1 -> "1 alerta oficial"
-            else -> "$oficiales alertas oficiales"
-        } to peor
+        ArmadoInicio.textoChipAlertas(oficiales, estado.avisosSinLeer, huaicos) to peor
     }
     val r = estado.rioDestacado
     val chipRio: Pair<String, Nivel>? = r?.let {
@@ -630,7 +658,7 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (chipAlertas != null) {
                 AnimatedContent(targetState = chipAlertas, transitionSpec = { fundido() }, label = "chipAlertas") { (texto, nivel) ->
-                    ChipZona(texto, Modifier.testTag("chip_alertas"), color = nivel?.let { tintaNivel(it, oscuro) })
+                    ChipZona(texto, Modifier.testTag("chip_alertas"), color = nivel?.let { tintaNivel(it, oscuro) }, maxLines = 2)
                 }
             } else if (!estado.cargando) {
                 ChipZona("No se pudieron leer las alertas oficiales", Modifier.testTag("chip_alertas"))
@@ -640,6 +668,8 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
                     ChipZona(texto, Modifier.testTag("chip_rio"), color = tintaNivel(nivel, oscuro), maxLines = 2)
                 }
             }
+            // lo que marca la red hidrometrica de SENAMHI: su color no es una alerta de SIFEC (no cambia el nivel), sin tinta
+            estado.marcaSenamhi?.let { ChipZona(it, Modifier.testTag("chip_senamhi"), maxLines = 2) }
         }
         if (r != null) {
             estado.metaDestacado?.let { LineaFuente(it, Modifier.testTag("rio_medido")) }

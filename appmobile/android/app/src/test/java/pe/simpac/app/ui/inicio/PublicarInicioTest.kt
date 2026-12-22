@@ -21,6 +21,22 @@ class PublicarInicioTest {
     private val FALLO = EstadoInicio(cargando = false, departamento = "Cajamarca", error = "No se pudieron leer las alertas ni el resumen de Cajamarca. Revisa tu conexión e inténtalo de nuevo.")
 
     @Test
+    fun volver_a_inicio_o_a_la_red_recarga_con_la_carga_vieja_o_sin_red() {
+        val quince = InicioViewModel.RECARGA_VIVA_MS
+        // la primera carga sigue en curso: nada
+        assertFalse(InicioViewModel.debeRecargar(0L, ultimaSinRed = true, porRed = true, ahoraMs = AHORA))
+        // al volver a Inicio: solo con la ultima carga de hace 15 min o mas
+        assertFalse(InicioViewModel.debeRecargar(AHORA - quince + 1, ultimaSinRed = false, porRed = false, ahoraMs = AHORA))
+        assertTrue(InicioViewModel.debeRecargar(AHORA - quince, ultimaSinRed = false, porRed = false, ahoraMs = AHORA))
+        // aunque la ultima no pudo leer de la red, volver a la pantalla no basta
+        assertFalse(InicioViewModel.debeRecargar(AHORA - 60_000, ultimaSinRed = true, porRed = false, ahoraMs = AHORA))
+        // la red vuelve: si la ultima no pudo leer de la red, enseguida; si leyo, a los 15 min
+        assertTrue(InicioViewModel.debeRecargar(AHORA - 60_000, ultimaSinRed = true, porRed = true, ahoraMs = AHORA))
+        assertFalse(InicioViewModel.debeRecargar(AHORA - 60_000, ultimaSinRed = false, porRed = true, ahoraMs = AHORA))
+        assertTrue(InicioViewModel.debeRecargar(AHORA - quince, ultimaSinRed = false, porRed = true, ahoraMs = AHORA))
+    }
+
+    @Test
     fun una_recarga_fallida_conserva_lo_que_habia_y_avisa_aparte() {
         val r = InicioViewModel.publicar(CON_DATOS, FALLO, hayInternet = false, ahoraMs = AHORA)
         assertEquals(Nivel.AVISO, r.nivel)

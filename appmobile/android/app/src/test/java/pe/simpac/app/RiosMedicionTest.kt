@@ -12,6 +12,7 @@ import pe.simpac.app.data.RioCauceResumen
 import pe.simpac.app.data.RioCauceSenal
 import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.dominio.Coord
+import pe.simpac.app.dominio.FaltaAna
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.MedicionAna
 import pe.simpac.app.dominio.Nivel
@@ -20,7 +21,7 @@ import pe.simpac.app.dominio.Tiempo
 
 /**
  * Inicio no dice "sin señales hoy" de un rio que ANA no mide (del 2 al 17 de diciembre ANA no respondio y
- * caudal_actual quedo vacia): sin una medicion de las ultimas 24 h no hay "tranquilo". Son las 15:00 del 18-12-2026.
+ * caudal_actual quedo vacia): sin una medicion de las ultimas 30 h no hay "tranquilo". Son las 15:00 del 18-12-2026.
  */
 class RiosMedicionTest {
     private val AHORA = Tiempo.parsearMs("2026-12-18T15:00:00-05:00")!!
@@ -29,7 +30,7 @@ class RiosMedicionTest {
         LecturaRio(estacion = estacion, valor = valor, unidad = "m3/s", umbral_alerta = ua, umbral_emergencia = ue, estado = estado, fecha = fecha, hora = hora)
 
     @Test
-    fun una_medicion_de_hace_mas_de_24_h_no_es_tranquilo() {
+    fun una_medicion_de_hace_mas_de_30_h_no_es_tranquilo() {
         val r = Rios.resumir(RioCauceSenal("huallaga", listOf(l("Picota", 938.54, "normal", fecha = "2026-12-01", hora = "18:00"))), "Río Huallaga", AHORA)
         assertEquals(Nivel.SIN_DATO, r.nivel)
         assertEquals(MedicionAna.VIEJA, r.medicionAna)
@@ -77,6 +78,34 @@ class RiosMedicionTest {
             Rios.lineaSinDestacado(listOf(sinUmbral, sinLecturas, viejo)),
         )
         assertEquals(Tiempo.fechaHoraMs("2026-12-18", "14:00"), Rios.ultimaLectura(listOf(sinUmbral, viejo)))
+    }
+
+    @Test
+    fun en_un_corte_largo_cada_estacion_dice_desde_cuando_sin_culpar_a_ana() {
+        // la web (lib/lenguaje.js sinDatosEstacion): la estacion con la fecha de su propia ultima lectura; la fecha del
+        // pais la dice una sola vez la nota del corte
+        val viejo = RioCauceSenal("huallaga", listOf(l("Picota", 938.54, "normal", fecha = "2026-12-01", hora = "18:00")))
+        val r = Rios.resumir(viejo, "Río Huallaga", AHORA, falta = FaltaAna.CORTE_LARGO)
+        assertEquals(Nivel.SIN_DATO, r.nivel)
+        assertEquals("sin datos de ANA desde el 1 dic 18:00", r.texto)
+        assertEquals("Estación Picota (ANA): sin datos desde el 1 dic 18:00", r.medicion)
+        assertEquals("Sin caudales de ANA de este río", Rios.lineaSinDestacado(listOf(r), FaltaAna.CORTE_LARGO))
+        val sinLecturas = Rios.resumir(RioCauceSenal("x"), "Río X", AHORA, falta = FaltaAna.CORTE_LARGO)
+        assertEquals("sin caudales de ANA", sinLecturas.texto)
+        assertEquals("Sin caudales de ANA de estos ríos", Rios.lineaSinDestacado(listOf(r, sinLecturas), FaltaAna.CORTE_LARGO))
+        val sinUmbral = Rios.resumir(RioCauceSenal("z", listOf(l("Z", 12.0, null, ua = null, ue = null))), "Río Z", AHORA)
+        assertEquals(
+            "1 río medido por ANA, sin nivel de alerta publicado; sin caudales de ANA de los otros 2",
+            Rios.lineaSinDestacado(listOf(sinUmbral, sinLecturas, r), FaltaAna.CORTE_LARGO),
+        )
+        // una alerta vieja se sigue diciendo con su hora, tambien en un corte largo
+        val alerta = Rios.resumir(RioCauceSenal("huallaga", listOf(l("Picota", 8500.0, "alerta", fecha = "2026-12-16"))), "Río Huallaga", AHORA, falta = FaltaAna.CORTE_LARGO)
+        assertEquals("alerta en Picota en su última medición (16 dic, 14:00)", alerta.texto)
+        // con el relevo de ANA o la ingesta de SIFEC detenidos, la falla es de SIFEC: nunca "ANA no envía"
+        val sifec = Rios.resumir(viejo, "Río Huallaga", AHORA, falta = FaltaAna.SIFEC)
+        assertEquals("sin medición reciente de ANA (última: 1 dic, 18:00)", sifec.texto)
+        assertEquals("Sin medición reciente de ANA de este río (última: 1 dic, 18:00)", Rios.lineaSinDestacado(listOf(sifec), FaltaAna.SIFEC))
+        assertEquals("sin medición reciente de ANA", Rios.resumir(RioCauceSenal("x"), "Río X", AHORA, falta = FaltaAna.SIFEC).texto)
     }
 
     @Test

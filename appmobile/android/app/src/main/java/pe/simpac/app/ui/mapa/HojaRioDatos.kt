@@ -25,7 +25,7 @@ data class EstacionEnHoja(val lectura: CaudalActual, val km: Double?, val origen
  *   publicado (Cauces.lecturaParaOrigen); sin origen, la que da el color al trazo.
  * - `peorEnAlerta`: la que da el color al trazo (Cauces.peorLectura, la de peor estado), solo si esta en alerta o
  *   emergencia de crecida y no es la mostrada.
- * - `alDia`: la mostrada tiene una medicion de las ultimas 24 h; si no, la hoja no la presenta como calma.
+ * - `alDia`: la mostrada tiene una medicion de las ultimas 30 h; si no, la hoja no la presenta como calma.
  */
 data class EstacionesHojaRio(val mostrada: EstacionEnHoja?, val peorEnAlerta: EstacionEnHoja?, val alDia: Boolean)
 
@@ -56,22 +56,27 @@ object HojaRioDatos {
 
     /**
      * Por que la medicion de una estacion no vale para hoy (la hoja lo dice antes que la medicion); null si esta al dia.
-     * "ANA no envía mediciones de la estación Taruca desde el 1 dic, 18:00."
+     * Sin culpar a nadie, como la mencion de la web (lib/zonaRio.js estadoZona): "ANA no tiene una medición reciente de
+     * la estación Taruca: la última es del 1 dic, 18:00." En un corte largo de ANA (`corteLargo`), la estacion con la
+     * fecha de su propia ultima lectura: "Estación Taruca (ANA): sin datos desde el 1 dic 18:00." (la del pais la dice
+     * la nota de la capa, una vez).
      */
-    fun medicionVieja(c: CaudalActual, ahoraMs: Long = System.currentTimeMillis()): String? {
+    fun medicionVieja(c: CaudalActual, ahoraMs: Long = System.currentTimeMillis(), corteLargo: Boolean = false): String? {
         if (Cauces.medicionAlDia(c, ahoraMs)) return null
         val ms = Cauces.lecturaMs(c)
         return when {
+            corteLargo && c.valor == null -> Cauces.sinDatosEstacion(c.estacion, null, ahoraMs)
             c.valor == null -> "ANA no tiene una medición reciente de la estación ${c.estacion}."
             ms == null -> "ANA no dice cuándo midió la estación ${c.estacion}: su medición no se toma como de hoy."
-            else -> "ANA no envía mediciones de la estación ${c.estacion} desde el ${Tiempo.horaCorta(ms)}."
+            corteLargo -> Cauces.sinDatosEstacion(c.estacion, ms, ahoraMs)
+            else -> "ANA no tiene una medición reciente de la estación ${c.estacion}: la última es del ${Tiempo.horaCorta(ms)}."
         }
     }
 
     /**
      * "En Pucallpa (a 126 km de donde tocaste) el río Ucayali está en alerta (ANA). El color del trazo es el de esa
      * estación." La segunda frase no va si el color lo pone un aviso hidrologico de SENAMHI. Si esa medicion tiene
-     * mas de 24 h no se dice "está": "estaba en alerta en su última medición de ANA (1 dic, 18:00)".
+     * mas de 30 h no se dice "está": "estaba en alerta en su última medición de ANA (1 dic, 18:00)".
      */
     fun textoPeor(p: EstacionEnHoja, r: RioDibujo, ahoraMs: Long = System.currentTimeMillis()): String {
         val nombre = r.nombre.trim().replace(Regex("^r[ií]o\\s+", RegexOption.IGNORE_CASE), "")

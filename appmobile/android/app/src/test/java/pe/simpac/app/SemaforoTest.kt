@@ -135,11 +135,15 @@ class SemaforoTest {
         assertEquals(1, z.coberturaLluvia)
         assertEquals(RiosZona.ANA_SIN_DATOS, z.riosZona)
         assertEquals(Nivel.SIN_DATO, z.nivel)
+        // la ingesta no anoto que ANA no respondiera: sin culpar a nadie (zonaAhora.js SIN_LECTOR)
         assertEquals(
-            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero ANA no envía mediciones de sus ríos: no se puede decir que los ríos estén normales.",
+            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero no llegan mediciones de ANA de sus ríos: no se puede decir que los ríos estén normales.",
             Semaforo.fraseZona(z),
         )
-        assertEquals("Sin datos de Cajamarca: ANA no envía mediciones", TextosMapa.chipZona(z.nivel, "Cajamarca", Semaforo.motivoChip(z)).texto)
+        assertEquals("Sin datos de Cajamarca: no llegan datos nuevos de ANA", TextosMapa.chipZona(z.nivel, "Cajamarca", Semaforo.motivoChip(z)).texto)
+        // con la falla anotada por la ingesta, "ANA no envía"
+        val conFalla = zona(caudales = emptyList(), lluvia = listOf(LLUVIA_CAJAMARCA), latidos = con(latido("ingesta", resumen = """{"fallas":["ana:timeout"]}""")))
+        assertEquals("Sin datos de Cajamarca: ANA no envía mediciones", TextosMapa.chipZona(conFalla.nivel, "Cajamarca", Semaforo.motivoChip(conFalla)).texto)
         // un rio con trazo y estaciones tambien cuenta como conocido, aunque no haya rio vigilado
         val crisnejas = RioCauceResumen("crisnejas", "Río Crisnejas", "Cajamarca, La Libertad", "Crisnejas", listOf("San Marcos"))
         assertEquals(Nivel.SIN_DATO, zona(caudales = emptyList(), vigilados = emptyList(), rios = listOf(crisnejas), lluvia = listOf(LLUVIA_CAJAMARCA)).nivel)
@@ -167,15 +171,76 @@ class SemaforoTest {
     }
 
     @Test
-    fun caso2_una_lectura_de_31_horas_no_es_calma_y_se_dice_desde_cuando() {
+    fun caso2_una_lectura_de_31_horas_es_un_corte_largo_y_se_dice_con_una_sola_fecha() {
+        // la lectura mas nueva del pais tiene 31 h: un corte largo de ANA (salud.js anaEnCorteLargo), sin culpar a ANA
         val z = zona(caudales = listOf(MASHCON_HOY.copy(fecha = "2026-12-17", hora = "08:00")), lluvia = listOf(LLUVIA_CAJAMARCA))
         assertEquals(RiosZona.ANA_SIN_DATOS, z.riosZona)
         assertEquals(Nivel.SIN_DATO, z.nivel)
+        assertTrue(z.corteLargo)
         assertEquals(
-            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero ANA no envía mediciones de sus ríos desde ayer a las 08:00: no se puede decir que los ríos estén normales.",
+            "No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 17 dic.",
             Semaforo.fraseZona(z),
         )
-        assertEquals("ANA no envía mediciones desde ayer a las 08:00", Semaforo.motivoSinDato(z))
+        assertEquals("ríos sin datos de ANA desde el 17 dic", Semaforo.motivoSinDato(z))
+        // la frase ya lo dice: la nota del corte no se repite; con otro texto, va una vez
+        assertNull(Semaforo.notaCorte(z, Semaforo.fraseZona(z)))
+        assertEquals("Los caudales de ANA no llegan a SIFEC desde el 17 dic.", Semaforo.notaCorte(z, "En Cajamarca: 1 río en alerta."))
+    }
+
+    @Test
+    fun un_corte_corto_de_ana_se_dice_desde_cuando() {
+        // la lectura mas nueva tiene 7 h (mas de 3 h, menos de 30 h): no llegan datos nuevos de ANA, con su hora (sin culpar
+        // a ANA: la ingesta no anoto que no respondiera)
+        val z = zona(caudales = listOf(MASHCON_HOY.copy(hora = "08:00")), lluvia = listOf(LLUVIA_CAJAMARCA))
+        assertEquals(RiosZona.ANA_SIN_DATOS, z.riosZona)
+        assertEquals(Nivel.SIN_DATO, z.nivel)
+        assertFalse(z.corteLargo)
+        assertFalse(z.sifecDetenido)
+        assertEquals(
+            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero no llegan mediciones de ANA de sus ríos desde las 08:00: no se puede decir que los ríos estén normales.",
+            Semaforo.fraseZona(z),
+        )
+        assertEquals("no llegan datos nuevos de ANA desde las 08:00", Semaforo.motivoSinDato(z))
+        // la ingesta anoto que ANA no respondio: entonces si, "ANA no envía"
+        val anotada = zona(
+            caudales = listOf(MASHCON_HOY.copy(hora = "08:00")), lluvia = listOf(LLUVIA_CAJAMARCA),
+            latidos = con(latido("ingesta", resumen = """{"fallas":["ana:timeout"]}""")),
+        )
+        assertEquals("ANA no envía mediciones desde las 08:00", Semaforo.motivoSinDato(anotada))
+        assertNull(Semaforo.notaCorte(z, "otro texto"))
+    }
+
+    @Test
+    fun con_la_ingesta_de_sifec_detenida_la_falla_es_de_sifec() {
+        // la ingesta no corre desde las 09:00 (sin el relevo de ANA): los rios no se actualizan por SIFEC, no por ANA
+        val z = zona(caudales = listOf(MASHCON_HOY.copy(hora = "08:30")), latidos = con(latido("ingesta", ts = "2026-12-18T09:00:00-05:00")))
+        assertTrue(z.anaAtrasada)
+        assertTrue(z.sifecDetenido)
+        assertEquals(Tiempo.parsearMs("2026-12-18T09:00:00-05:00"), z.sifecDesdeMs)
+        assertEquals(Nivel.SIN_DATO, z.nivel)
+        assertEquals("En Cajamarca: SIFEC no actualiza los ríos de ANA desde las 09:00.", Semaforo.fraseZona(z))
+        assertEquals("ríos de ANA sin actualizar desde las 09:00", Semaforo.motivoSinDato(z))
+        assertFalse(Semaforo.fraseZona(z).contains("ANA no envía"))
+        // con el relevo de ANA al dia la ingesta detenida no toca a los rios: no hay culpa de SIFEC
+        val conRelevo = zona(
+            caudales = listOf(MASHCON_HOY.copy(hora = "08:30")),
+            latidos = con(latido("ingesta", ts = "2026-12-18T09:00:00-05:00")) + latido("ana", ts = "2026-12-18T14:30:00-05:00"),
+        )
+        assertFalse(conRelevo.sifecDetenido)
+        assertEquals(
+            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero no llegan mediciones de ANA de sus ríos desde las 08:30: no se puede decir que los ríos estén normales.",
+            Semaforo.fraseZona(conRelevo),
+        )
+    }
+
+    @Test
+    fun el_relevo_de_ana_detenido_dice_desde_lo_ultimo_que_llego() {
+        // el relevo (latido 'ana') dejo de escribir a las 11:00; lo ultimo que llego de ANA es de las 10:40 (ts_captura)
+        val c = MASHCON_HOY.copy(hora = "10:00", ts_captura = "2026-12-18T15:40:00Z")
+        val z = zona(caudales = listOf(c), latidos = LATIDOS_OK + latido("ana", ts = "2026-12-18T11:00:00-05:00"))
+        assertTrue(z.sifecDetenido)
+        assertEquals(Tiempo.parsearMs("2026-12-18T10:40:00-05:00"), z.sifecDesdeMs)
+        assertEquals("En Cajamarca: SIFEC no actualiza los ríos de ANA desde las 10:40.", Semaforo.fraseZona(z))
     }
 
     @Test
@@ -211,7 +276,7 @@ class SemaforoTest {
         assertEquals(Nivel.SIN_DATO, z.nivel)
         assertEquals(
             "SIFEC no pudo leer los avisos de SENAMHI desde las 08:00: puede haber avisos nuevos que no se muestran. " +
-                "Ningún río de ANA está en alerta en Cajamarca: su estación con nivel de alerta, medida en las últimas 24 horas, no lo pasa.",
+                "Ningún río de ANA está en alerta en Cajamarca: su estación con nivel de alerta, medida en las últimas 30 horas, no lo pasa.",
             Semaforo.fraseZona(z),
         )
         assertEquals("Avisos de SENAMHI sin leer desde las 08:00", Semaforo.avisosSinLeer(z))
@@ -221,7 +286,7 @@ class SemaforoTest {
         val conAlerta = zona(alertas = alerta, latidos = caido)
         assertEquals(Nivel.ALERTA, conAlerta.nivel)
         assertEquals(
-            "En Cajamarca: 1 río en alerta. SIFEC no pudo leer los avisos de SENAMHI desde las 08:00: puede haber avisos nuevos que no se muestran.",
+            "En Cajamarca: 1 río en alerta según ANA. SIFEC no pudo leer los avisos de SENAMHI desde las 08:00: puede haber avisos nuevos que no se muestran.",
             Semaforo.fraseZona(conAlerta),
         )
         assertEquals("Alerta en Cajamarca; avisos de SENAMHI sin leer desde las 08:00", TextosMapa.chipZona(conAlerta.nivel, "Cajamarca", Semaforo.motivoChip(conAlerta)).texto)
@@ -238,11 +303,11 @@ class SemaforoTest {
             val z = zona(latidos = latidos)
             assertEquals(Nivel.NORMAL, z.nivel)
             assertFalse(z.avisosConfirmados)
-            assertEquals("Ningún río de ANA está en alerta en Cajamarca: su estación con nivel de alerta, medida en las últimas 24 horas, no lo pasa.", Semaforo.fraseZona(z))
+            assertEquals("Ningún río de ANA está en alerta en Cajamarca: su estación con nivel de alerta, medida en las últimas 30 horas, no lo pasa.", Semaforo.fraseZona(z))
         }
         // con los avisos confirmados, la frase completa
         assertEquals(
-            "En Cajamarca no hay avisos de SENAMHI por lluvias ni ríos de ANA en alerta; ninguna de sus 2 estaciones de ANA con nivel de alerta, medidas en las últimas 24 horas, lo pasa.",
+            "En Cajamarca no hay avisos de SENAMHI por lluvias ni ríos de ANA en alerta; ninguna de sus 2 estaciones de ANA con nivel de alerta, medidas en las últimas 30 horas, lo pasa.",
             Semaforo.fraseZona(zona(caudales = listOf(MASHCON_HOY, CHONTA_HOY))),
         )
     }
@@ -274,31 +339,42 @@ class SemaforoTest {
         assertEquals(RiosZona.SOLO_BAJAS, z.riosZona)
         assertEquals(Nivel.SIN_DATO, z.nivel)
         assertEquals(
-            "En Loreto no hay avisos de SENAMHI por lluvias, pero sus estaciones de ANA medidas en las últimas 24 horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales.",
+            "En Loreto no hay avisos de SENAMHI por lluvias, pero sus estaciones de ANA medidas en las últimas 30 horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales.",
             Semaforo.fraseZona(z),
+        )
+        // la frase de los rios sola (la de la web): "con ellas", porque la red hidrometrica de SENAMHI si podria decirlo
+        assertEquals(
+            "En Loreto, las estaciones de ANA medidas en las últimas 30 horas solo tienen nivel de alerta por río bajo: con ellas no se puede decir que los ríos estén normales.",
+            Semaforo.fraseRios(z),
         )
     }
 
-    // ---- backend3: con la ingesta diciendo que ANA no responde, una lectura vale 6 h ----
+    // ---- backend3: con ANA atrasada (su lectura mas nueva del pais con mas de 3 h), una lectura vale 3 h ----
 
     @Test
-    fun con_ana_atrasada_la_ventana_es_de_6_horas() {
+    fun con_ana_atrasada_la_ventana_es_de_3_horas() {
         val mashcon7h = MASHCON_HOY.copy(hora = "07:00")   // 8 h antes de las 15:00
         val anaCaida = con(latido("ingesta", resumen = """{"fallas":["ana:timeout"]}"""))
         val z = zona(caudales = listOf(mashcon7h), latidos = anaCaida)
         assertTrue(z.anaAtrasada)
-        assertEquals(6, z.ventanaH)
+        assertEquals(3, z.ventanaH)
         assertEquals(0, z.cobertura)
         assertEquals(Nivel.SIN_DATO, z.nivel)
-        // sin la falla de ANA vale 24 h y la frase lo dice
-        val bien = zona(caudales = listOf(mashcon7h))
-        assertFalse(bien.anaAtrasada)
-        assertEquals(24, bien.ventanaH)
-        assertEquals(Nivel.NORMAL, bien.nivel)
-        assertTrue(Semaforo.fraseZona(bien).contains("medida en las últimas 24 horas"))
-        // una lectura reciente de otra parte del pais desmiente la falla
+        // sin falla anotada pasa lo mismo (solo la hora, como titular.py ana_caida): ANA responde sin nada nuevo y una
+        // lectura de hace 8 h ya no da la calma
+        val sinFalla = zona(caudales = listOf(mashcon7h))
+        assertTrue(sinFalla.anaAtrasada)
+        assertEquals(3, sinFalla.ventanaH)
+        assertEquals(Nivel.SIN_DATO, sinFalla.nivel)
+        // una lectura reciente de otra parte del pais (con nivel de alerta) dice que ANA llega: vale 30 h y la frase lo dice
         val lima = CaudalActual(estacion = "Chosica", rio = "Rimac", departamento = "Lima", fecha = "2026-12-18", hora = "14:00", valor = 30.0, umbral_alerta = 100.0)
-        assertFalse(zona(caudales = listOf(mashcon7h, lima), latidos = anaCaida).anaAtrasada)
+        val bien = zona(caudales = listOf(mashcon7h, lima), latidos = anaCaida)
+        assertFalse(bien.anaAtrasada)
+        assertEquals(30, bien.ventanaH)
+        assertEquals(Nivel.NORMAL, bien.nivel)
+        assertTrue(Semaforo.fraseZona(bien).contains("medida en las últimas 30 horas"))
+        // una sin nivel de alerta no lo desmiente (titular.py SQL_ANA)
+        assertTrue(zona(caudales = listOf(mashcon7h, lima.copy(umbral_alerta = null)), latidos = anaCaida).anaAtrasada)
     }
 
     // ---- minor 10: una alerta vencida no se muestra ni sube la zona ----
@@ -322,11 +398,11 @@ class SemaforoTest {
         assertEquals("No se pudieron leer las alertas oficiales de Cajamarca.", Semaforo.fraseZona(zona(alertas = null)))
         assertTrue(Semaforo.fraseZona(zona(caudales = emptyList(), vigilados = emptyList())).endsWith("no se puede decir que esté todo normal."))
         assertEquals(
-            "En Cajamarca no hay avisos de SENAMHI por lluvias ni ríos de ANA en alerta; su estación de ANA con nivel de alerta, medida en las últimas 24 horas, no lo pasa.",
+            "En Cajamarca no hay avisos de SENAMHI por lluvias ni ríos de ANA en alerta; su estación de ANA con nivel de alerta, medida en las últimas 30 horas, no lo pasa.",
             Semaforo.fraseZona(zona()),
         )
         assertEquals(
-            "En Cajamarca: aviso naranja de SENAMHI por lluvias, vigente o por empezar.",
+            "En Cajamarca: aviso naranja de SENAMHI por lluvias.",
             Semaforo.fraseZona(zona(alertas = listOf(AlertaActual(tipo = "aviso", referencia = "a", zona = "Cajamarca", nivel = "alerta")))),
         )
     }

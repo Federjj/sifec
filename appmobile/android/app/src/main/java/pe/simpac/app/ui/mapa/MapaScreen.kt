@@ -6,9 +6,6 @@ import android.provider.Settings
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -57,7 +54,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,8 +104,8 @@ import pe.simpac.app.ui.componentes.presionable
  *
  * Movimiento: una barra fina de progreso bajo el selector mientras el mapa o alguna capa pide datos
  * (solo si la espera pasa de 300 ms, para que un cambio rapido no parpadee); mientras llega el nivel de
- * tu zona, un chip "Leyendo tu zona..." con rueda; los chips flotantes entran y salen con fundido y un
- * deslizamiento corto; la camara vuela (500 ms) al centrar o encuadrar. El selector y la barra de capas
+ * tu zona, un chip "Leyendo tu zona..." con rueda; los chips flotantes son fijos (aparecen y se van sin
+ * animacion: son datos); la camara vuela (500 ms) al centrar o encuadrar. El selector y la barra de capas
  * aparecen ya puestos (sin entradas escalonadas: es una pantalla de datos). Los botones de zoom son de
  * Material 3 (arriba a la izquierda, misma superficie que el boton de ubicacion); los de osmdroid van
  * apagados en GestorMapa. Nada de esto recompone ni recrea el MapView (que vive en un `remember`).
@@ -280,56 +276,41 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
             }
 
             // chips flotantes: a la derecha de los botones de zoom (start 64 dp) para no cruzarlos;
-            // los anchos (avisos) se parten en dos lineas dentro de ese espacio
+            // los anchos (avisos) se parten en dos lineas dentro de ese espacio. Fijos: aparecen y se van
+            // de una vez, sin entrada ni salida animada (con un fundido, el chip que se iba seguia ocupando
+            // su lugar y el que llegaba aparecia debajo y luego subia: se veian deslizarse y estirarse)
             Column(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(start = 64.dp, end = 16.dp, top = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // chip con el nivel de tu zona (texto + color); mientras llega, un chip con rueda que dice
                 // que se esta leyendo (una silueta gris sobre el mapa claro parecia un texto que faltaba)
-                AnimatedVisibility(visible = estado.chip == null && estado.cargando, enter = entrarChip, exit = salirChip) {
-                    ChipCarga("Leyendo tu zona...")
-                }
-                val chip = recordarUltimo(estado.chip)
-                AnimatedVisibility(visible = estado.chip != null, enter = entrarChip, exit = salirChip) {
-                    if (chip != null) {
-                        // el nivel lo calcula Semaforo.zona, la misma funcion y los mismos datos que el disco de Inicio;
-                        // texto con textoSobreFondo (4,5:1)
-                        Text(
-                            chip.texto,
-                            Modifier.background(Color(chip.nivel.fondo), RoundedCornerShape(999.dp)).padding(horizontal = 12.dp, vertical = 8.dp)
-                                .semantics { contentDescription = "Nivel de tu zona: ${chip.texto}" },
-                            color = Color(chip.nivel.textoSobreFondo), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                val chip = estado.chip
+                if (chip == null && estado.cargando) ChipCarga("Leyendo tu zona...")
+                if (chip != null) {
+                    // el nivel lo calcula Semaforo.zona, la misma funcion y los mismos datos que el disco de Inicio;
+                    // texto con textoSobreFondo (4,5:1)
+                    Text(
+                        chip.texto,
+                        Modifier.background(Color(chip.nivel.fondo), RoundedCornerShape(999.dp)).padding(horizontal = 12.dp, vertical = 8.dp)
+                            .semantics { contentDescription = "Nivel de tu zona: ${chip.texto}" },
+                        color = Color(chip.nivel.textoSobreFondo), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 // no dice "Sin conexión": el Repositorio da la copia por cualquier fallo (tambien con SIFEC caido)
-                AnimatedVisibility(visible = estado.deCache, enter = entrarChip, exit = salirChip) {
-                    ChipAviso(Errores.copiaGuardada(estado.copiaEn))
-                }
+                if (estado.deCache) ChipAviso(Errores.copiaGuardada(estado.copiaEn))
                 // una capa prendida que no se pudo cargar (android18): el detalle es su nota en la hoja Capas
-                val textoFallo = recordarUltimo(estado.chipFallo)
-                AnimatedVisibility(visible = estado.chipFallo != null, enter = entrarChip, exit = salirChip) {
-                    ChipAviso(textoFallo ?: "")
-                }
+                estado.chipFallo?.let { ChipAviso(it) }
                 // chip del nowcasting: que se ve (o por que no se ve nada)
-                val textoNowcast = recordarUltimo(estado.chipNowcast)
-                AnimatedVisibility(visible = estado.chipNowcast != null, enter = entrarChip, exit = salirChip) {
-                    ChipInfo(textoNowcast ?: "")
-                }
-                AnimatedVisibility(visible = Capa.LLUVIA_OBSERVADA in estado.capas && estado.lluviaObsSinServidor, enter = entrarChip, exit = salirChip) {
-                    ChipAviso(Lluvia.SIN_SERVIDOR)
-                }
+                estado.chipNowcast?.let { ChipInfo(it) }
+                if (Capa.LLUVIA_OBSERVADA in estado.capas && estado.lluviaObsSinServidor) ChipAviso(Lluvia.SIN_SERVIDOR)
                 // capas pesadas: un chip discreto mientras llegan, que se va solo
                 val textoCarga = when {
                     estado.fenCargando -> "Cargando El Niño..."
                     Capa.LLUVIA_OBSERVADA in estado.cargandoCapas -> "Cargando la lluvia de SENAMHI..."
                     else -> null
                 }
-                val ultimoTextoCarga = recordarUltimo(textoCarga)
-                AnimatedVisibility(visible = textoCarga != null, enter = entrarChip, exit = salirChip) {
-                    ChipCarga(ultimoTextoCarga ?: "")
-                }
+                textoCarga?.let { ChipCarga(it) }
             }
 
             // zoom + y - de Material 3, uno sobre otro arriba a la izquierda (los de osmdroid van apagados):
@@ -489,25 +470,6 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
             )
         }
     }
-}
-
-/**
- * Entrada y salida de los chips flotantes sobre el mapa: solo un fundido corto. Son datos (el nivel de tu zona, una
- * copia guardada, una capa que fallo): no se deslizan ni se estiran, y con "quitar animaciones" del sistema el
- * fundido no dura nada (Compose escala las duraciones con la escala de animacion del sistema).
- */
-private val entrarChip: EnterTransition = fadeIn(tween(180, easing = FastOutSlowInEasing))
-private val salirChip: ExitTransition = fadeOut(tween(150, easing = FastOutSlowInEasing))
-
-/**
- * Devuelve `valor` y, cuando es nulo, el ultimo no nulo que hubo: asi un chip que se esta yendo
- * conserva su texto durante la animacion de salida en vez de encogerse vacio.
- */
-@Composable
-private fun <T : Any> recordarUltimo(valor: T?): T? {
-    val ultimo = remember { mutableStateOf(valor) }
-    if (valor != null) SideEffect { ultimo.value = valor }
-    return valor ?: ultimo.value
 }
 
 /**

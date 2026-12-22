@@ -13,7 +13,9 @@ import java.io.InterruptedIOException
  * frase completa ("La foto pesa demasiado (máximo 3 MB)."), con motivo OTRO.
  *
  * `motivo` dice que paso, para elegir el consejo (paraPersona) y para saber si vale otro intento.
- * `codigo` y `detalle` son solo para el registro (registrar, Log): nunca van a la pantalla.
+ * `codigo` y `detalle` son solo para el registro (registrar, Log): nunca van a la pantalla. `codigoBd`: el "code" que
+ * PostgREST pone en el cuerpo de un 4xx ("PGRST202": la funcion no existe; "42883": Postgres no la encuentra), para
+ * distinguir una funcion que falta de otro 404 (una ruta mal escrita, un proxy).
  *
  * El constructor de siempre sigue sirviendo: ErrorConsulta(mensaje) es OTRO y ErrorConsulta(mensaje,
  * causa) con un IOException de causa es SIN_CONEXION (asi lo usa TransporteOkHttp).
@@ -24,6 +26,7 @@ open class ErrorConsulta(
     val motivo: Motivo = if (causa is IOException) Motivo.SIN_CONEXION else Motivo.OTRO,
     val codigo: Int? = null,
     val detalle: String? = null,
+    val codigoBd: String? = null,
 ) : IOException(mensaje, causa) {
 
     enum class Motivo {
@@ -73,10 +76,21 @@ open class ErrorConsulta(
             )
         }
 
-        /** El servicio respondio con un codigo que no es 2xx: 5xx es un error suyo; lo demas, que no acepto la consulta. */
-        fun porCodigo(codigo: Int, detalle: String? = null): ErrorConsulta =
-            if (codigo in 500..599) ErrorConsulta("el servicio no está disponible ahora", null, Motivo.SERVIDOR, codigo, detalle)
-            else ErrorConsulta("el servicio no aceptó la consulta", null, Motivo.RECHAZADA, codigo, detalle)
+        /**
+         * El servicio respondio con un codigo que no es 2xx: 5xx es un error suyo; lo demas, que no acepto la consulta.
+         * `codigoBd`: el "code" de PostgREST en el cuerpo, si lo trae (codigoDeCuerpo).
+         */
+        fun porCodigo(codigo: Int, detalle: String? = null, codigoBd: String? = null): ErrorConsulta =
+            if (codigo in 500..599) ErrorConsulta("el servicio no está disponible ahora", null, Motivo.SERVIDOR, codigo, detalle, codigoBd)
+            else ErrorConsulta("el servicio no aceptó la consulta", null, Motivo.RECHAZADA, codigo, detalle, codigoBd)
+
+        private val CODIGO_BD = Regex("\"code\"\\s*:\\s*\"([^\"]{1,16})\"")
+
+        /**
+         * El "code" del cuerpo de error de PostgREST ({"code":"PGRST202","message":...}); null si no lo trae. Solo se
+         * mira el comienzo del cuerpo: el resto no se guarda (puede traer datos de la consulta).
+         */
+        fun codigoDeCuerpo(cuerpo: String?): String? = cuerpo?.take(2048)?.let { CODIGO_BD.find(it)?.groupValues?.get(1) }
 
         /** La respuesta llego pero no se entiende (JSON con otra forma, cuerpo vacio). */
         fun respuestaIlegible(causa: Throwable?, detalle: String? = null): ErrorConsulta =

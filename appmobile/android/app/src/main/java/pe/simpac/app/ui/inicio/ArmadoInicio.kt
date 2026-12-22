@@ -39,8 +39,28 @@ import java.time.LocalDate
  *    frase de reglas: la del rio si un rio sube el nivel por encima de las alertas, y si no Semaforo.fraseZona.
  *  - Nada que falte (una consulta caida, ANA sin medir, un lector de SENAMHI caido, una copia guardada vieja) se dice
  *    como calma.
+ *  - El aviso de huaicos de SENAMHI (quebrada_en) va aparte (QuebradaInicio): no cambia el nivel ni la frase.
  */
 object ArmadoInicio {
+    /**
+     * El chip de alertas sin alertas oficiales en la zona pero con el aviso de huaicos de SENAMHI destacado (dentro de una
+     * de sus zonas o a 1 km o menos): no calma.
+     */
+    const val SIN_OTRAS_ALERTAS = "Sin otras alertas oficiales; hay aviso de huaicos"
+
+    /**
+     * El chip de alertas de la zona con `oficiales` alertas oficiales: con el lector de avisos de SENAMHI caido, eso (puede
+     * haber avisos que no se leyeron); con el aviso de huaicos destacado (`huaicos`), que lo hay (es oficial aunque no sea
+     * una alerta de la zona: el chip va sin color, el del aviso esta en su bloque); si no, cuantas.
+     */
+    fun textoChipAlertas(oficiales: Int, avisosSinLeer: String?, huaicos: Boolean): String = when {
+        oficiales == 0 && avisosSinLeer != null -> avisosSinLeer
+        oficiales == 0 && huaicos -> SIN_OTRAS_ALERTAS
+        oficiales == 0 -> "Sin alertas oficiales vigentes"
+        oficiales == 1 -> "1 alerta oficial"
+        else -> "$oficiales alertas oficiales"
+    }
+
     /** La estacion de lluvia de SENAMHI mas cercana se muestra si queda a esto o menos. */
     const val LLUVIA_CERCA_KM = 30.0
     /** Un aviso hidrologico de un rio con trazo sube tu zona si su estacion queda a esto o menos (Semaforo.RADIO_LOCAL_KM). */
@@ -51,6 +71,8 @@ object ArmadoInicio {
      */
     const val COPIA_VIEJA_MS = 90 * 60_000L
     private const val HORA_MS = 60 * 60_000L
+    /** "SENAMHI marca en naranja": lo que se compara para no repetir la marca de SENAMHI que el texto ya dice. */
+    private val MARCA_COLOR = Regex("^SENAMHI marca en \\S+")
     private val DIAS = listOf("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
     /**
@@ -66,11 +88,17 @@ object ArmadoInicio {
         val vigDepto = d.vigilados.dato?.let { Rios.vigiladosDe(it, depto) } ?: emptyList()
 
         // ---- el semaforo: el mismo calculo que el chip del mapa (Semaforo.zona) ----
+        // la ultima lectura del historial solo cuenta si caudal_actual (ayer y hoy) no tiene ninguna con nivel de alerta
+        val respaldoPais = caudales?.takeIf { Salud.sinLecturaConUmbral(it) }?.let { d.ultimaPais.dato?.let { f -> Tiempo.fechaHoraMs(f.fecha, f.hora) } }
+        val faltaRespaldoDepto = caudales != null && Salud.sinLecturaConUmbral(caudales, depto)
+        val respaldoDepto = if (faltaRespaldoDepto) d.ultimaDepto.dato?.let { f -> Tiempo.fechaHoraMs(f.fecha, f.hora) } else null
         val z = Semaforo.zona(
             EntradaZona(
                 departamento = depto, centro = d.centro, alertas = d.alertas.dato, caudales = caudales, vigilados = d.vigilados.dato,
                 senalesVigilados = d.senalesVigilados.dato, rios = resumenes, senalesRios = d.senalesRios.dato, lluvia = d.lluvia.dato,
-                latidos = d.latidos.dato, latidosEnMs = d.latidos.obtenidoEn, leyendo = copia, ahoraMs = ahoraMs,
+                latidos = d.latidos.dato, latidosEnMs = d.latidos.obtenidoEn, hidro = d.hidroSenamhi.dato,
+                respaldoPaisMs = respaldoPais, respaldoDeptoMs = respaldoDepto, respaldoDeptoLeido = !faltaRespaldoDepto || d.ultimaDepto is Consulta.Bien,
+                leyendo = copia, ahoraMs = ahoraMs,
             ),
         )
         val alertasZona = z.alertasZona
@@ -127,8 +155,17 @@ object ArmadoInicio {
         val fallaRios = d.rios.fallo ?: d.senalesRios.fallo ?: d.caudales.fallo ?: d.vigilados.fallo
             ?: (if (vigDepto.isNotEmpty()) d.senalesVigilados.fallo else null)
         val avisoRios = fallaRios?.let { ErrorConsulta.paraPersona(it, "No se pudieron leer todos los ríos de $depto") }
-        val lineaRios = if (destacado == null && fallaRios == null) Rios.lineaSinDestacado(rios) else null
-        val medidor = caudales?.let { c -> medidorZona(destacado, rios, vigDepto, resumenes, c, d.centro, ahoraMs) }
+        val lineaRios = if (destacado == null && fallaRios == null) Rios.lineaSinDestacado(rios, z.faltaAna) else null
+        // "Hace más de 3 h" (la hora del rio en rojo) solo si los rios de ANA no se actualizan por SIFEC: la ingesta detenida
+        // sin el relevo de ANA al dia, o el worker entero (zonaAhora.js riosDesactualizados)
+        val riosDesactualizados = (z.salud?.get("ingesta")?.viejo == true && !Salud.relevoAlDia(z.salud)) ||
+            Salud.fallasAna(z.salud, z.anaUltimaPaisMs, null, z.anaAtrasada, ahoraMs).any { it.codigo == "sifec" }
+        // el medidor con la ventana de la zona (con ANA atrasada, 3 h: una lectura de las 08:00 va en gris a las 15:00) y,
+        // en un corte largo (del pais o solo del departamento), la estacion con la fecha de su propia ultima lectura
+        val medidor = caudales?.let { c ->
+            medidorZona(destacado, rios, vigDepto, resumenes, c, d.centro, ahoraMs, z.corteLargo || z.deptoSinDatos, z.ventanaH * HORA_MS)
+        }
+            ?.let { m -> if (m.atrasada && !riosDesactualizados) m.copy(atrasada = false) else m }
         val vigilado = vigDepto.firstOrNull()
         val distancias = vigilado?.let { v ->
             DistanciasRio.chips(
@@ -200,8 +237,14 @@ object ArmadoInicio {
             fuentes += Fuente(
                 "Ríos (ANA)",
                 when {
-                    ultima == null -> "ANA no envía mediciones de estos ríos"
-                    ahoraMs - ultima > z.ventanaH * HORA_MS -> "ANA no envía mediciones desde el ${Tiempo.horaCorta(ultima)}"
+                    // en un corte largo (del pais, o de las estaciones del departamento hace mas de 30 h), sin fecha ni
+                    // culpa: la fecha la dice una sola vez la frase o la nota del corte
+                    z.corteLargo || z.deptoSinDatos -> "sin caudales de ANA"
+                    z.sifecDetenido -> "SIFEC no actualiza los ríos de ANA${z.sifecDesdeMs?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: ""}"
+                    // sin que quien lee ANA anotara que no respondio, sin culparla (Semaforo: sinLector)
+                    ultima == null -> if (z.sinLector) "no llegan mediciones de ANA de estos ríos" else "ANA no envía mediciones de estos ríos"
+                    ahoraMs - ultima > z.ventanaH * HORA_MS ->
+                        (if (z.sinLector) "no llegan datos nuevos de ANA" else "ANA no envía mediciones") + " ${Tiempo.desdeCuando(ultima, ahoraMs)}"
                     else -> "ANA midió ${Tiempo.diaHora(ultima, ahoraMs)}"
                 } + (fallaHidro?.let { "; $it" } ?: ""),
             )
@@ -233,6 +276,19 @@ object ArmadoInicio {
         fun nota(prefijo: String, vararg cs: Consulta<*>): String? =
             if (copia) null else cs.filter { it.deCache }.mapNotNull { it.obtenidoEn }.minOrNull()?.let { "$prefijo ${cuandoGuardado(it, ahoraMs)}." }
 
+        // lo que se ve de entrada como texto de la zona: el titular corto de la BD si sirve (su detalle va plegado y puede
+        // no verse); si no, la frase de reglas (zonaAhora.js compara con titular.texto)
+        val textos = if (usable) listOf(titular?.titular_corto ?: titular?.titular) else listOf(frase, fraseDetalle)
+        // la nota del corte largo de ANA (o del de un solo departamento), una sola vez: no si el texto ya lo dice
+        // (zonaAhora.js notaAna)
+        val notaAna = if (calmaVieja) null else Semaforo.notaCorte(z, *textos.toTypedArray())
+        // lo que marca la red hidrometrica de SENAMHI, si el texto visible no dice ya "SENAMHI marca en <el mismo color>"
+        // (zonaAhora.js marcaDicha): nunca sube el nivel
+        val marcaSenamhi = z.marcaSenamhi?.takeIf { m ->
+            val color = MARCA_COLOR.find(m)?.value ?: m
+            textos.none { it?.contains(color) == true }
+        }
+
         val ambasFallaron = d.titular is Consulta.Fallo && d.alertas is Consulta.Fallo
         return EstadoInicio(
             cargando = false,
@@ -260,7 +316,8 @@ object ArmadoInicio {
             rioDestacado = destacado,
             detalleDestacado = destacado?.let { trazados[it.rioAna]?.detalle },
             metaDestacado = destacado?.let { metaRio(it, ahoraMs) },
-            atrasoDestacado = destacado?.let { it.fuente != "SENAMHI" && it.lecturaMs != null && !it.sinMedicion && Tiempo.desactualizado(it.lecturaMs, ahoraMs) } == true,
+            atrasoDestacado = riosDesactualizados &&
+                destacado?.let { it.fuente != "SENAMHI" && it.lecturaMs != null && !it.sinMedicion && Tiempo.desactualizado(it.lecturaMs, ahoraMs) } == true,
             lineaRios = lineaRios,
             avisoRios = avisoRios,
             riosLeidos = d.rios.leida && d.caudales.leida,
@@ -287,6 +344,13 @@ object ArmadoInicio {
             conexionLenta = lenta,
             copiaVieja = copiaVieja,
             avisosSinLeer = avisosSinLeer,
+            marcaSenamhi = marcaSenamhi,
+            notaAna = notaAna,
+            // el aviso de huaicos va aparte: no entra en el nivel ni en la frase de la zona (Semaforo no lo lee)
+            quebrada = QuebradaInicio.desde(
+                d.quebrada, d.puntoQuebrada, d.porGps, Departamentos.porNombre(depto)?.capital ?: depto, ahoraMs,
+                margenM = d.margenQuebradaM, pendiente = d.quebradaPendiente,
+            ),
             notaRios = nota("Ríos: datos guardados", d.caudales, d.vigilados, d.senalesVigilados, d.rios, d.senalesRios),
             notaNino = nota("Contexto El Niño guardado", d.snapshot),
             notaPronostico = nota("Pronóstico guardado", d.pronostico),
@@ -348,39 +412,70 @@ object ArmadoInicio {
         caudales: List<CaudalActual>,
         centro: Coord,
         ahoraMs: Long,
+        corteLargo: Boolean = false,
+        ventanaMs: Long = Cauces.MEDICION_VIEJA_MS,
     ): MedidorInicio? {
-        destacado?.let { r -> medidorDe(r, vigDepto, resumenes, caudales, centro, ahoraMs)?.let { return it } }
+        destacado?.let { r -> medidorDe(r, vigDepto, resumenes, caudales, centro, ahoraMs, corteLargo, ventanaMs)?.let { return it } }
         return rios.asSequence()
             .filter { it != destacado }
-            .mapNotNull { medidorDe(it, vigDepto, resumenes, caudales, centro, ahoraMs) }
+            .mapNotNull { medidorDe(it, vigDepto, resumenes, caudales, centro, ahoraMs, corteLargo, ventanaMs) }
             .firstOrNull { it.lectura.umbral_alerta != null }
     }
 
     /**
      * El medidor de un rio: su estacion de ANA mas cercana al centro con nivel de alerta (Cauces.lecturaParaOrigen), entre
-     * las que midieron en las ultimas 24 h (si ninguna, la ultima medicion conocida, que se pinta en gris). null sin valor.
+     * las que midieron en la ventana de la zona (`ventanaMs`: 30 h, o 3 h con ANA atrasada; si ninguna, la ultima medicion
+     * conocida, que se pinta en gris). null sin valor. Sin medicion al dia, `sinMedicion` lo dice como la web
+     * (lenguaje.js textosSinMedicion): en un corte largo de ANA, la estacion con la fecha de su propia ultima lectura y
+     * cuanto marco ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00. Última lectura: 0.34 m³/s."); si no,
+     * "Estación Mashcón (ANA): sin medición reciente. Última lectura: ayer 00:00 (hace 39 h) · 0.34 m³/s".
      */
-    private fun medidorDe(r: RioResumen, vigDepto: List<RioVigiladoMapa>, resumenes: List<RioCauceResumen>?, caudales: List<CaudalActual>, centro: Coord, ahoraMs: Long): MedidorInicio? {
+    private fun medidorDe(
+        r: RioResumen, vigDepto: List<RioVigiladoMapa>, resumenes: List<RioCauceResumen>?, caudales: List<CaudalActual>, centro: Coord, ahoraMs: Long,
+        corteLargo: Boolean = false,
+        ventanaMs: Long = Cauces.MEDICION_VIEJA_MS,
+    ): MedidorInicio? {
         val lecturas: List<CaudalActual> = if (r.vigilado) {
             vigDepto.firstOrNull { it.id == r.rioAna }?.let { listOfNotNull(Cauces.caudalDelRio(it, caudales)) } ?: emptyList()
         } else {
             resumenes?.firstOrNull { it.rio_ana == r.rioAna }?.let { Cauces.lecturasDelCauce(it.rio, it.estaciones, caudales) } ?: emptyList()
         }.filter { it.valor != null }
         if (lecturas.isEmpty()) return null
-        val base = lecturas.filter { Cauces.medicionAlDia(it, ahoraMs) }.ifEmpty { lecturas }
+        val base = lecturas.filter { Cauces.medicionAlDia(it, ahoraMs, ventanaMs) }.ifEmpty { lecturas }
         val cercana = Cauces.lecturaParaOrigen(base, centro.lat, centro.lon)
         val c = cercana?.lectura ?: base.firstOrNull { it.umbral_alerta != null } ?: base.first()
+        val alDia = Cauces.medicionAlDia(c, ahoraMs, ventanaMs)
+        val lecturaMs = Cauces.lecturaMs(c)
+        val valor = c.valor?.let { "${Cauces.num(it)} ${if (c.unidad == "m3/s") "m³/s" else c.unidad ?: ""}".trim() }
+        val sinMedicion = when {
+            alDia -> null
+            corteLargo -> "${Cauces.sinDatosEstacion(c.estacion, lecturaMs, ahoraMs)}" + (valor?.let { " Última lectura: $it." } ?: "")
+            else -> sinMedicionReciente(c.estacion, lecturaMs, valor, ahoraMs)
+        }
         return MedidorInicio(
             rio = nombreRio(r.nombre),
             estacion = c.estacion,
             lectura = c,
             texto = Cauces.textoRio(c),
             escala = EscalaMedidor.de(c),
-            alDia = Cauces.medicionAlDia(c, ahoraMs),
+            alDia = alDia,
             km = cercana?.km,
             cuando = Cauces.lecturaMs(c)?.let { Tiempo.diaHora(it, ahoraMs) },
-            atrasada = Cauces.medicionAlDia(c, ahoraMs) && Tiempo.desactualizado(Cauces.lecturaMs(c), ahoraMs),
+            atrasada = alDia && Tiempo.desactualizado(Cauces.lecturaMs(c), ahoraMs),
+            sinMedicion = sinMedicion,
         )
+    }
+
+    /**
+     * Una estacion sin medicion que valga hoy (fuera de un corte largo), como la web (lenguaje.js textosSinMedicion y
+     * zonaAhora.js textoUltimaLectura): "Estación Mashcón (ANA): sin medición reciente. Última lectura: ayer 00:00 (hace
+     * 39 h) · 0.34 m³/s". Sin fecha, solo lo primero.
+     */
+    fun sinMedicionReciente(estacion: String?, lecturaMs: Long?, valor: String?, ahoraMs: Long): String {
+        val cabeza = estacion?.takeIf { it.isNotBlank() }?.let { "Estación $it (ANA): sin medición reciente." }
+            ?: "ANA no tiene una medición reciente de esta estación."
+        val ultima = lecturaMs?.let { Tiempo.ultimaLectura(it, ahoraMs) + (valor?.let { v -> " · $v" } ?: "") }
+        return listOfNotNull(cabeza, ultima).joinToString(" ")
     }
 
     // ---- lluvia ----

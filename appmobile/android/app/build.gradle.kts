@@ -86,9 +86,10 @@ android {
         minSdk = 26
         targetSdk = 36
         // 3 / 2.1: primer release con el nombre SIFEC (25-11-2026); el 2 / 2.0 fue el ultimo publicado como SIMPAC.
+        // 4 / 2.2: el mismo semaforo y los mismos textos que la web y el servidor (22-12-2026).
         // Subir siempre el versionCode para que el telefono instale la app nueva como actualizacion.
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")

@@ -163,16 +163,21 @@ private fun ListaAlertas(estado: EstadoAlertas, miZona: Boolean, onReintentar: (
         }
         if (oficiales.isEmpty()) {
             item(key = "vacio") {
+                // "no hay" solo de lo que SIFEC pudo revisar: con ANA atrasada o el lector de avisos caido, lo que falta
+                val (titulo, texto) = VacioAlertas.textos(miZona, ambito, estado.revision(miZona), estado.fallaAvisos, estado.avisosConfirmados)
                 EstadoVacio(
                     icono = Icons.Outlined.Notifications,
-                    titulo = if (miZona) "Sin alertas oficiales en tu zona" else "Sin alertas oficiales en el país",
-                    texto = if (miZona) "No hay alertas ni avisos oficiales vigentes en $ambito. Si SENAMHI o ANA publican uno, aparecerá aquí."
-                    else "No hay alertas ni avisos oficiales vigentes en el país.",
+                    titulo = titulo,
+                    texto = texto,
                     modifier = filaAnimada(),
                     accionTexto = "Actualizar",
                     onAccion = onReintentar,
                 )
             }
+        } else {
+            // con alertas en la lista, lo que no se pudo revisar va arriba, una vez (la web: notasAlertas)
+            val notas = VacioAlertas.notasConLista(estado.revision(miZona)) + listOfNotNull(estado.fallaAvisos)
+            if (notas.isNotEmpty()) item(key = "notas_fuentes") { LineaDato(notas.joinToString(" "), filaAnimada()) }
         }
         items(oficiales, key = { it.clave }) { TarjetaAlerta(it, filaAnimada()) }
         if (lluvia.isNotEmpty()) {

@@ -113,15 +113,19 @@ class MapaHojaRioTest {
     }
 
     @Test
-    fun una_medicion_de_mas_de_24_horas_no_se_presenta_como_calma() {
+    fun una_medicion_de_mas_de_30_horas_no_se_presenta_como_calma() {
         val vieja = TINGO.copy(fecha = "2026-12-01", hora = "18:00")
         val e = HojaRioDatos.estaciones(rio(PICOTA, vieja), HUANUCO, null, AHORA)
         assertEquals(vieja, e.mostrada!!.lectura)
         assertFalse(e.alDia)
         // tranquila y vieja: el estado que se muestra es "sin dato", no tranquilo
         assertEquals(EstadoCauce.SD, Cauces.estadoCauce(Cauces.textoRio(vieja), null, e.alDia).estado)
-        assertEquals("ANA no envía mediciones de la estación Tingo Maria desde el 1 dic, 18:00.", HojaRioDatos.medicionVieja(vieja, AHORA))
+        // sin culpar a nadie: de cuando es la ultima (lib/zonaRio.js estadoZona)
+        assertEquals("ANA no tiene una medición reciente de la estación Tingo Maria: la última es del 1 dic, 18:00.", HojaRioDatos.medicionVieja(vieja, AHORA))
         assertEquals("ANA no tiene una medición reciente de la estación Tingo Maria.", HojaRioDatos.medicionVieja(TINGO.copy(valor = null), AHORA))
+        // en un corte largo de ANA, la estacion con la fecha de su propia ultima lectura (lib/lenguaje.js sinDatosEstacion)
+        assertEquals("Estación Tingo Maria (ANA): sin datos desde el 1 dic 18:00.", HojaRioDatos.medicionVieja(vieja, AHORA, corteLargo = true))
+        assertEquals("Estación Tingo Maria (ANA): sin medición reciente.", HojaRioDatos.medicionVieja(TINGO.copy(valor = null), AHORA, corteLargo = true))
         assertEquals("ANA no dice cuándo midió la estación Tingo Maria: su medición no se toma como de hoy.", HojaRioDatos.medicionVieja(TINGO.copy(fecha = null), AHORA))
         assertNull(HojaRioDatos.medicionVieja(TINGO, AHORA))
         // un rio dibujado solo por un aviso de SENAMHI no tiene estacion que mostrar
@@ -133,26 +137,47 @@ class MapaHojaRioTest {
 
     @Test
     fun la_nota_de_rios_dice_si_ana_envia_mediciones() {
+        // sin latidos no se sabe de quien es la falla: no se culpa a nadie
         assertEquals(
-            "ANA no está enviando mediciones de los ríos: sin ellas no se sabe cómo están. Solo se dibujan los ríos con aviso hidrológico de SENAMHI.",
+            "No hay mediciones recientes de ANA de los ríos: sin ellas no se sabe cómo están. Solo se dibujan los ríos con aviso hidrológico de SENAMHI.",
             TextosMapa.notaRios(emptyList(), AHORA),
         )
         // filas sin valor tampoco son mediciones
         assertEquals(TextosMapa.notaRios(emptyList(), AHORA), TextosMapa.notaRios(listOf(PICOTA.copy(valor = null)), AHORA))
-        assertEquals("2 estaciones de ANA con medición de las últimas 24 horas. Medición más reciente: hoy 14:00.", TextosMapa.notaRios(listOf(PICOTA, TINGO), AHORA))
-        assertEquals("1 estación de ANA con medición de las últimas 24 horas. Medición más reciente: hoy 14:00.", TextosMapa.notaRios(listOf(PICOTA), AHORA))
+        assertEquals("2 estaciones de ANA con medición de las últimas 30 horas. Medición más reciente: hoy 14:00.", TextosMapa.notaRios(listOf(PICOTA, TINGO), AHORA))
+        assertEquals("1 estación de ANA con medición de las últimas 30 horas. Medición más reciente: hoy 14:00.", TextosMapa.notaRios(listOf(PICOTA), AHORA))
         val tingoVieja = TINGO.copy(fecha = "2026-12-01", hora = "18:00")
         assertEquals(
-            "1 de 2 estaciones de ANA no tienen medición de las últimas 24 horas; si su última medición era tranquila, su río se ve en gris. Medición más reciente: hoy 14:00.",
+            "1 de 2 estaciones de ANA no tienen medición de las últimas 30 horas; si su última medición era tranquila, su río se ve en gris. Medición más reciente: hoy 14:00.",
             TextosMapa.notaRios(listOf(PICOTA, tingoVieja), AHORA),
         )
         assertEquals(
-            "ANA no envía mediciones de los ríos desde hace más de 24 horas. Medición más reciente: 16 dic, 06:00. Un río cuya última medición era tranquila se ve en gris: no se sabe cómo está hoy.",
+            "Ninguna estación de ANA tiene medición de las últimas 30 horas. Medición más reciente: 16 dic, 06:00. Un río cuya última medición era tranquila se ve en gris: no se sabe cómo está hoy.",
             TextosMapa.notaRios(listOf(tingoVieja, PICOTA.copy(fecha = "2026-12-16", hora = "06:00")), AHORA),
         )
         assertEquals("Niveles de ríos: ANA, medición más reciente hoy 14:00", TextosMapa.fuenteRios(listOf(tingoVieja, PICOTA), AHORA))
         assertEquals("Niveles de ríos: ANA, medición más reciente ayer 18:00", TextosMapa.fuenteRios(listOf(PICOTA.copy(fecha = "2026-12-17", hora = "18:00")), AHORA))
         assertEquals("Niveles de ríos: ANA (no está enviando mediciones)", TextosMapa.fuenteRios(emptyList(), AHORA))
+        assertEquals("Niveles de ríos: ANA (sin caudales)", TextosMapa.fuenteRios(emptyList(), AHORA, corteLargo = true))
+    }
+
+    @Test
+    fun la_nota_de_rios_dice_de_quien_es_la_falla_de_ana() {
+        // las notas de Salud.notasRiosAna (la web: map/saludCapas.js fallasCapa) van primero y reemplazan a lo de siempre
+        val corte = listOf("Los caudales de ANA no llegan a SIFEC desde el 19 dic.")
+        assertEquals(
+            "Los caudales de ANA no llegan a SIFEC desde el 19 dic. Solo se dibujan los ríos con aviso hidrológico de SENAMHI.",
+            TextosMapa.notaRios(emptyList(), AHORA, corte),
+        )
+        val vieja = PICOTA.copy(fecha = "2026-12-16", hora = "06:00")
+        assertEquals(
+            "Los caudales de ANA no llegan a SIFEC desde el 19 dic. Medición más reciente: 16 dic, 06:00. Un río cuya última medición era tranquila se ve en gris: no se sabe cómo está hoy.",
+            TextosMapa.notaRios(listOf(vieja), AHORA, corte),
+        )
+        assertEquals(
+            "No llegan datos nuevos de ANA desde las 09:00. 1 estación de ANA con medición de las últimas 30 horas. Medición más reciente: hoy 09:00.",
+            TextosMapa.notaRios(listOf(PICOTA.copy(hora = "09:00")), AHORA, listOf("No llegan datos nuevos de ANA desde las 09:00.")),
+        )
     }
 
     @Test

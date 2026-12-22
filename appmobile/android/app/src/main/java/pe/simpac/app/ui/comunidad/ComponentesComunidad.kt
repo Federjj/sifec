@@ -154,7 +154,7 @@ fun GlifoReporte(tipo: String?, modifier: Modifier = Modifier, tamano: Int = 36)
 }
 
 /**
- * Foto del reporte desde la URL publica del bucket (Coil): esqueleto con brillo mientras baja, fundido
+ * Foto del reporte desde la URL publica del bucket (Coil): esqueleto quieto (sin brillo) mientras baja, fundido
  * de 180 ms al llegar y, si falla, un bloque neutro con icono y texto (nunca un hueco en blanco).
  */
 @Composable

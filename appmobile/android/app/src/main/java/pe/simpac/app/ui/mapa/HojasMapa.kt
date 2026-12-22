@@ -222,9 +222,9 @@ private fun HojaEstacionRio(e: EstacionRioDibujo, estado: EstadoMapa) {
     val zona = estado.mashcon?.takeIf { it.caudal == e.caudal }?.estado
         ?: estado.rios.firstOrNull { r -> e.caudal in r.lecturas }?.estado?.zona
     val cuenca = zona?.let { Rios.cuenca(it) }
-    // una medicion de mas de 24 h no prueba calma: el disco va en gris y la hoja dice desde cuando no llegan
+    // una medicion de mas de 30 h no prueba calma: el disco va en gris y la hoja dice desde cuando no llegan
     val sinMedicion = !e.porAviso && !e.alDia && e.estado == EstadoCauce.SD
-    val vieja = if (e.alDia) null else HojaRioDatos.medicionVieja(e.caudal)
+    val vieja = if (e.alDia) null else HojaRioDatos.medicionVieja(e.caudal, corteLargo = estado.corteAna)
     Hoja {
         Titulo(
             if (sinMedicion) "${e.nombreRio} - sin medición reciente de ANA"
@@ -265,7 +265,7 @@ private fun HojaEstacionRio(e: EstacionRioDibujo, estado: EstadoMapa) {
  * Hoja de un rio del pais (rios1). Muestra la estacion de ANA mas cercana a donde se toco el trazo (o a ti), con
  * su distancia, y no la peor del rio: tocar el Huallaga en Huanuco ya no muestra Lagunas, en Loreto. Si la que da
  * el color al trazo (la peor) esta en alerta y es otra, lo dice aparte con su distancia. Una medicion de mas de
- * 24 h no se presenta como calma: la hoja dice desde cuando ANA no envia mediciones.
+ * 30 h no se presenta como calma: la hoja dice desde cuando no hay una medicion reciente de ANA.
  */
 @Composable
 private fun HojaRio(sel: Seleccion.Rio, estado: EstadoMapa) {
@@ -285,7 +285,7 @@ private fun HojaRio(sel: Seleccion.Rio, estado: EstadoMapa) {
     // el estado de la estacion que se muestra: una medicion vieja y tranquila es "sin dato", no calma
     val cauceMostrada = t?.let { Cauces.estadoCauce(it, null, datos.alDia) }
     val sinMedicion = c != null && !datos.alDia && cauceMostrada?.estado == EstadoCauce.SD
-    val vieja = if (c != null && !datos.alDia) HojaRioDatos.medicionVieja(c) else null
+    val vieja = if (c != null && !datos.alDia) HojaRioDatos.medicionVieja(c, corteLargo = estado.corteAna) else null
     // el aviso hidrologico vigente aunque no coloree el trazo (sentido indeterminado, o mas bajo que lo que mide ANA)
     val senalHidro = if (aviso == null) est.zona.senales.firstOrNull { it.clave == "hidro" || it.clave == "hidro_indeterminado" } else null
     val urlAviso = (aviso ?: est.zona.hidro?.aviso)?.url?.takeIf { it.startsWith("https://") }
@@ -368,7 +368,8 @@ private fun HojaMashcon(m: MashconDibujo, obtenidoEn: Long?) {
         )
         Pastilla(if (sinMedicion) "Sin medición reciente de ANA" else m.estado.nivel.titulo, if (sinMedicion) Paleta.SIN_DATO else Paleta.zona(m.estado.nivel))
         m.rio.departamento?.let { LineaFuente(it) }
-        // lo que falta o esta viejo va primero ("ANA no envía mediciones de la estación de este río desde el ...")
+        // lo que falta o esta viejo va primero ("ANA no tiene una medición reciente de la estación de este río: la última
+        // es ..."; en un corte largo de ANA, "Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.")
         m.estado.menciones.forEach { Parrafo(it) }
         val cuenca = Rios.cuenca(m.estado)
         // la medicion de ANA siempre, con su estacion si hay otras senales ("Estación Mashcón (ANA): tranquila", sin
@@ -907,14 +908,14 @@ private fun Leyenda(capa: Capa, estado: EstadoMapa) {
                 Muestra(Paleta.cauce(EstadoCauce.ATENTO), "Ámbar: cerca del nivel de alerta (criterio SIFEC)", linea = true)
                 Muestra(Paleta.cauce(EstadoCauce.ALERTA), "Naranja: pasó el nivel de alerta (ANA) o aviso hidrológico naranja", linea = true)
                 Muestra(Paleta.cauce(EstadoCauce.EMERGENCIA), "Rojo: pasó el nivel de emergencia o aviso hidrológico rojo", linea = true)
-                Muestra(Paleta.cauce(EstadoCauce.SD), "Gris: sin nivel de alerta publicado o sin medición de ANA de las últimas 24 horas; en vista país, los ríos sin alerta", linea = true)
+                Muestra(Paleta.cauce(EstadoCauce.SD), "Gris: sin nivel de alerta publicado o sin medición de ANA de las últimas 30 horas; en vista país, los ríos sin alerta", linea = true)
                 Muestra(Paleta.rio(EstadoCauce.NORMAL), "Disco: estación de caudal de ANA, con el color de su estado (gris si no tiene medición reciente)")
                 Muestra(Paleta.zona(NivelZona.ATENTOS), "Halo que late: aviso de lluvia o lluvia medida sobre su cuenca, el río puede subir (naranja o rojo si el río pasó un nivel de alerta); el color del cauce sigue siendo el estado de ANA", latido = true)
                 LineaFuente("Nombres de los ríos desde zoom ${Cauces.ROTULOS_DESDE}; trazo fino desde zoom ${Cauces.DETALLE_DESDE}.")
             }
             Capa.ZONAS -> {
                 Muestra(Paleta.zonaOscuro(NivelZona.SIN_SENALES), "Rayada con borde oscuro: terreno bajo junto al río (menos de ~2 m); lisa tenue: algo más alto (~3 m)")
-                Muestra(Paleta.zona(NivelZona.SIN_SENALES), "Azul: sin señales de crecida conocidas (toca la zona: dice si ANA no envía mediciones)")
+                Muestra(Paleta.zona(NivelZona.SIN_SENALES), "Azul: sin señales de crecida conocidas (toca la zona: dice si falta una medición reciente de ANA)")
                 Muestra(Paleta.zona(NivelZona.ATENTOS), "Ámbar: señales de crecida o lluvia fuerte en su cuenca")
                 Muestra(Paleta.zona(NivelZona.ALERTA), "Naranja: el río pasó su nivel de alerta o hay aviso hidrológico naranja")
                 Muestra(Paleta.zona(NivelZona.EMERGENCIA), "Rojo: pasó su nivel de emergencia o aviso hidrológico rojo")

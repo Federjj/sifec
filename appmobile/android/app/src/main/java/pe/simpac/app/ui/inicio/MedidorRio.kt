@@ -63,7 +63,7 @@ private fun unidad(u: String?): String = if (u == "m3/s") "m³/s" else u ?: ""
 /**
  * Medidor de la estacion de ANA del rio de la zona (la misma escala que el medidor de la web, en barra): el valor con
  * cifras tabulares, la barra con los tramos de nivel de peligro (normal, cerca, alerta, emergencia) y la marca de cada
- * umbral, la frase de ANA y cuando se midio. Una medicion de mas de 24 h va en gris, sin tramos ni marca: no dice como
+ * umbral, la frase de ANA y cuando se midio. Una medicion de mas de 30 h va en gris, sin tramos ni marca: no dice como
  * esta el rio hoy, solo cual fue la ultima. TalkBack lee los textos (valor, umbrales, frase, estacion) una vez: la barra
  * es solo dibujo y no tiene etiqueta propia (antes repetia el valor y los umbrales).
  */
@@ -98,7 +98,10 @@ internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
             Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(
-            if (m.alDia) m.texto.frase else "Sin medición en las últimas 24 horas: la última${m.cuando?.let { ", del $it," } ?: ""} fue $valor. No dice cómo está el río ahora.",
+            if (m.alDia) m.texto.frase
+            else m.sinMedicion ?: ArmadoInicio.sinMedicionReciente(
+                m.estacion, Cauces.lecturaMs(m.lectura), m.lectura.valor?.let { valor }, System.currentTimeMillis(),
+            ),
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         )
         LineaFuente(textoEstacion(m))

@@ -9,9 +9,9 @@ import pe.simpac.app.data.RioVigiladoMapa
 
 /** Si la medicion de ANA de un rio dice como esta hoy. */
 enum class MedicionAna {
-    /** Hay una lectura de las ultimas 24 h: lo que dice el rio vale para hoy. */
+    /** Hay una lectura de las ultimas 30 h: lo que dice el rio vale para hoy. */
     AL_DIA,
-    /** Hay lecturas, pero la mas nueva tiene mas de 24 h (o no dice cuando se midio). */
+    /** Hay lecturas, pero la mas nueva tiene mas de 30 h (o no dice cuando se midio). */
     VIEJA,
     /** Ninguna estacion de ANA del rio envio lecturas (caudal_actual guarda solo ayer y hoy). */
     SIN_LECTURAS,
@@ -31,6 +31,27 @@ enum class MedicionAna {
  * ("En Picota (a 120 km) el río Huallaga está en alerta (ANA)."). `vigilado`: rio vigilado de la zona (el
  * Mashcon). `urlAvisoHidro`: el aviso hidrologico vigente de SENAMHI para el rio, si hay.
  */
+/**
+ * Por que faltan las mediciones de ANA, para los textos de los rios (lo decide Semaforo.zona, como la web:
+ * zonaAhora.js riosZona sifecDetenido y salud.js anaEnCorteLargo).
+ */
+enum class FaltaAna {
+    /** Quien lee ANA anoto que no respondio (Salud.lectorSinAna), o el rio solo no publica: "ANA no envía mediciones (última: ...)". */
+    ANA,
+    /**
+     * ANA atrasada sin que quien la lee haya anotado que no respondio (la web: zonaAhora.js rz.sinLector): no se culpa
+     * a nadie, "sin medición reciente de ANA desde las 08:00".
+     */
+    SIN_LECTOR,
+    /**
+     * Un corte largo de ANA: cada estacion dice desde cuando no tiene datos, sin culpar a nadie; la nota del pais ("Los
+     * caudales de ANA no llegan a SIFEC desde el 19 dic.") va una sola vez en la pantalla.
+     */
+    CORTE_LARGO,
+    /** Se detuvo el relevo de ANA o la ingesta de SIFEC: la falla es de SIFEC, nunca "ANA no envía". */
+    SIFEC,
+}
+
 data class RioResumen(
     val rioAna: String,
     val nombre: String,
@@ -67,7 +88,7 @@ data class SenalCuenca(val clave: String, val linea: String, val detalle: String
  * Estado de un rio con trazo a partir de rio_cauce_senal: la estacion de ANA que corresponde (con origen, la
  * mas cercana con nivel de alerta: Cauces.lecturaParaOrigen; sin origen, la peor) o el aviso hidrologico
  * vigente de SENAMHI si es mas alto (Cauces.hidroVigente, la misma regla que el mapa). Un rio en nivel bajo
- * (vaciante) es como mucho "aviso". Sin una medicion de las ultimas 24 h no hay "normal": se dice que ANA no
+ * (vaciante) es como mucho "aviso". Sin una medicion de las ultimas 30 h no hay "normal": se dice que ANA no
  * envia mediciones, con la hora de la ultima, y el nivel queda SIN_DATO (una alerta vieja si se dice, con su
  * hora). La senal de la cuenca (aviso de lluvias o lluvia medida) no cambia ese nivel: se dice aparte.
  */
@@ -86,11 +107,11 @@ object Rios {
     /** Cuando midio ANA esa lectura (fecha + hora de Lima); null si no lo dice. */
     fun lecturaMs(l: LecturaRio): Long? = Tiempo.fechaHoraMs(l.fecha, l.hora)
 
-    /** La lectura tiene valor y se midio hace 24 h o menos (Cauces.MEDICION_VIEJA_MS). */
-    fun alDia(l: LecturaRio, ahoraMs: Long = System.currentTimeMillis()): Boolean {
+    /** La lectura tiene valor y se midio hace `ventanaMs` o menos (30 h, Cauces.MEDICION_VIEJA_MS; 3 h con ANA atrasada). */
+    fun alDia(l: LecturaRio, ahoraMs: Long = System.currentTimeMillis(), ventanaMs: Long = Cauces.MEDICION_VIEJA_MS): Boolean {
         if (l.valor == null) return false
         val ms = lecturaMs(l) ?: return false
-        return ahoraMs - ms <= Cauces.MEDICION_VIEJA_MS
+        return ahoraMs - ms <= ventanaMs
     }
 
     /** Nivel del semaforo que dice una lectura: la crecida con su nivel, el nivel bajo como mucho "aviso". */
@@ -154,7 +175,9 @@ object Rios {
      * posicion de cada estacion) se muestra la estacion mas cercana con nivel de alerta y se avisa si otra del
      * mismo rio, a 150 km o menos, esta en alerta; sin ellos, la peor estacion (en empate, la primera). `rio`:
      * el nombre del rio en ANA (rio_cauce_mapa.rio) para no confundir estaciones homonimas de otros rios.
-     * `sinEstacion`: el rio no tiene estaciones de ANA (rio_cauce_mapa.estaciones vacio).
+     * `sinEstacion`: el rio no tiene estaciones de ANA (rio_cauce_mapa.estaciones vacio). `ventanaMs`: cuanto vale una
+     * medicion (30 h; con ANA atrasada, 3 h, la ventana de la zona: Semaforo.zona), para que la lista no diga "tranquilo"
+     * con una lectura que la zona ya no cuenta.
      */
     fun resumir(
         senal: RioCauceSenal,
@@ -164,9 +187,11 @@ object Rios {
         caudales: List<CaudalActual> = emptyList(),
         rio: String? = null,
         sinEstacion: Boolean = false,
+        falta: FaltaAna = FaltaAna.ANA,
+        ventanaMs: Long = Cauces.MEDICION_VIEJA_MS,
     ): RioResumen {
         val lecturas = senal.lecturas
-        val vigentes = lecturas.filter { alDia(it, ahoraMs) }
+        val vigentes = lecturas.filter { alDia(it, ahoraMs, ventanaMs) }
         val filas: Map<LecturaRio, CaudalActual> =
             if (origen == null) emptyMap() else lecturas.mapNotNull { l -> posicion(l, rio, caudales)?.let { l to it } }.toMap()
 
@@ -214,7 +239,7 @@ object Rios {
                     ?.let { Cauces.textoOtraEnAlerta(it, nombre) }
             }
         } else if (lecturas.isNotEmpty()) {
-            // hay lecturas pero ninguna de las ultimas 24 h: no prueban calma; una alerta de crecida se dice con su hora
+            // hay lecturas pero ninguna en la ventana: no prueban calma; una alerta de crecida se dice con su hora
             estadoMedicion = MedicionAna.VIEJA
             val ultima = lecturas.maxByOrNull { lecturaMs(it) ?: Long.MIN_VALUE }!!
             val ultimaMs = lecturaMs(ultima)
@@ -229,13 +254,31 @@ object Rios {
                 medicion = medicion(peor.estacion, "en ${nivelPeor.etiqueta.lowercase()}") + ", última medición$cuando"
             } else {
                 lecturaMs = ultimaMs
-                texto = "ANA no envía mediciones" + (ultimaMs?.let { " (última: ${Tiempo.horaCorta(it)})" } ?: "")
-                medicion = "Estación ${ultima.estacion?.takeIf { it.isNotBlank() } ?: "de ANA"} (ANA): " +
-                    (ultimaMs?.let { "sin medición desde el ${Tiempo.horaCorta(it)}" } ?: "sin fecha de medición")
+                val estacion = ultima.estacion?.takeIf { it.isNotBlank() }
+                val cuando = ultimaMs?.let { " (última: ${Tiempo.horaCorta(it)})" } ?: ""
+                if (falta == FaltaAna.CORTE_LARGO) {
+                    // la estacion con la fecha de su propia ultima lectura (la del pais la dice la nota del corte, una vez)
+                    texto = "sin datos de ANA" + (ultimaMs?.let { " ${Tiempo.desdeLectura(it, ahoraMs)}" } ?: "")
+                    medicion = Cauces.sinDatosEstacion(estacion ?: "de ANA", ultimaMs, ahoraMs).removeSuffix(".")
+                } else {
+                    texto = when (falta) {
+                        // sin culpar a nadie, con desde cuando (la web: SIN_LECTOR y fraseCorta "sin medición reciente de ANA")
+                        FaltaAna.SIN_LECTOR -> "sin medición reciente de ANA" + (ultimaMs?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: "")
+                        FaltaAna.SIFEC -> "sin medición reciente de ANA$cuando"
+                        else -> "ANA no envía mediciones$cuando"
+                    }
+                    medicion = "Estación ${estacion ?: "de ANA"} (ANA): " +
+                        (ultimaMs?.let { "sin medición desde el ${Tiempo.horaCorta(it)}" } ?: "sin fecha de medición")
+                }
             }
         } else {
             estadoMedicion = if (sinEstacion) MedicionAna.SIN_ESTACION else MedicionAna.SIN_LECTURAS
-            texto = if (sinEstacion) "ANA no tiene estaciones en este río" else "ANA no envía mediciones de este río"
+            texto = when {
+                sinEstacion -> "ANA no tiene estaciones en este río"
+                falta == FaltaAna.CORTE_LARGO -> "sin caudales de ANA"
+                falta == FaltaAna.SIFEC || falta == FaltaAna.SIN_LECTOR -> "sin medición reciente de ANA"
+                else -> "ANA no envía mediciones de este río"
+            }
         }
 
         // el aviso hidrologico vigente de SENAMHI manda si es mas alto (la misma regla que el mapa)
@@ -274,24 +317,31 @@ object Rios {
      * señales hoy", que se mostraba aunque ANA no hubiera enviado nada en dias: "ANA no envía mediciones de estos
      * ríos (última: 1 dic, 18:00)", "ANA no tiene estaciones en este río", "1 río medido por ANA, sin nivel de alerta
      * publicado; ANA no envía mediciones de los otros 2 (última: ...)". Nunca afirma calma. Null si no hay rios.
+     * `falta` (FaltaAna): en un corte largo de ANA, "Sin caudales de ANA de estos ríos" (sin fecha: la del pais la dice
+     * la nota del corte); con el relevo o la ingesta detenidos, "Sin medición reciente de ANA de estos ríos (...)".
      */
-    fun lineaSinDestacado(rios: List<RioResumen>): String? {
+    fun lineaSinDestacado(rios: List<RioResumen>, falta: FaltaAna = FaltaAna.ANA): String? {
         if (rios.isEmpty()) return null
         val sinMedicion = rios.filter { it.sinMedicion }
-        val ultima = ultimaLectura(sinMedicion)?.let { " (última: ${Tiempo.horaCorta(it)})" } ?: ""
+        val ultima = if (falta == FaltaAna.CORTE_LARGO) "" else ultimaLectura(sinMedicion)?.let { " (última: ${Tiempo.horaCorta(it)})" } ?: ""
         if (rios.all { it.medicionAna == MedicionAna.SIN_ESTACION }) {
             return if (rios.size == 1) "ANA no tiene estaciones en este río" else "ANA no tiene estaciones en estos ríos"
         }
+        val sinDatos = when (falta) {
+            FaltaAna.ANA -> "ANA no envía mediciones"
+            FaltaAna.CORTE_LARGO -> "sin caudales de ANA"
+            FaltaAna.SIFEC, FaltaAna.SIN_LECTOR -> "sin medición reciente de ANA"
+        }
         if (sinMedicion.size == rios.size) {
-            return (if (rios.size == 1) "ANA no envía mediciones de este río" else "ANA no envía mediciones de estos ríos") + ultima
+            return sinDatos.replaceFirstChar { it.uppercase() } + (if (rios.size == 1) " de este río" else " de estos ríos") + ultima
         }
         // los medidos hoy no tienen nivel de alerta publicado (si no, alguno se destacaria): se dice sin afirmar calma
         val medidos = rios.size - sinMedicion.size
         val base = if (medidos == 1) "1 río medido por ANA, sin nivel de alerta publicado" else "$medidos ríos medidos por ANA, sin nivel de alerta publicado"
         return when (sinMedicion.size) {
             0 -> base
-            1 -> "$base; ANA no envía mediciones del otro$ultima"
-            else -> "$base; ANA no envía mediciones de los otros ${sinMedicion.size}$ultima"
+            1 -> "$base; $sinDatos del otro$ultima"
+            else -> "$base; $sinDatos de los otros ${sinMedicion.size}$ultima"
         }
     }
 
@@ -317,7 +367,7 @@ object Rios {
 
     /**
      * Cuantas estaciones de ANA del departamento tienen nivel de alerta de crecida y una medicion de las ultimas
-     * `ventanaMs` (24 h; 6 h con ANA sin enviar datos: Salud.anaAtrasada): lo que SIFEC puede revisar alli (la
+     * `ventanaMs` (30 h; 3 h con ANA atrasada: Salud.anaAtrasada): lo que SIFEC puede revisar alli (la
      * cobertura de usePanorama en la web, con la medicion al dia). Una estacion de nivel bajo (vaciante: su nivel de
      * emergencia queda por debajo del de alerta) no cuenta: vigila que el rio no baje, no dice nada de una crecida
      * (Enapu en Loreto). Con 0 no se puede decir "normal" sin alertas: la zona queda "sin datos" (Semaforo.zona).
@@ -379,12 +429,14 @@ object Rios {
         ahoraMs: Long = System.currentTimeMillis(),
         origen: Coord? = null,
         resumenes: List<RioCauceResumen> = emptyList(),
+        falta: FaltaAna = FaltaAna.ANA,
+        ventanaMs: Long = Cauces.MEDICION_VIEJA_MS,
     ): List<RioResumen> {
         val deZona = vigiladosDe(vigilados, departamento)
         val propios = deZona.map { v ->
             resumir(
                 deVigilado(v, senalesVigilados.firstOrNull { it.rio == v.id }, caudales), v.nombre ?: v.id, ahoraMs,
-                origen, caudales, v.rio_ana, sinEstacion = v.estacion_ana.isNullOrBlank(),
+                origen, caudales, v.rio_ana, sinEstacion = v.estacion_ana.isNullOrBlank(), falta = falta, ventanaMs = ventanaMs,
             ).copy(vigilado = true)
         }
         val repetido = { c: RioCauceSenal ->
@@ -397,7 +449,7 @@ object Rios {
         return propios + cauces.filterNot(repetido).map { c ->
             val info = porId[c.rio_ana]
             resumir(c, nombres[c.rio_ana] ?: info?.nombre ?: c.rio_ana, ahoraMs, origen, caudales, info?.rio,
-                sinEstacion = info != null && info.estaciones.isEmpty())
+                sinEstacion = info != null && info.estaciones.isEmpty(), falta = falta, ventanaMs = ventanaMs)
         }
     }
 }

@@ -263,6 +263,44 @@ data class CaudalActual(
     val estado: String? = null,
     val lat: Double? = null,
     val lon: Double? = null,
+    /** Cuando llego la lectura a SIFEC (no cuando midio ANA): con ella se sabe hasta cuando leyo el relevo de ANA. */
+    val ts_captura: String? = null,
+)
+
+/**
+ * lectura_caudal (solo lo que hace falta): la ultima lectura de ANA del historial. caudal_actual guarda solo ayer y
+ * hoy; en un corte de ANA llega vacia y esta fila dice desde cuando no llegan sus caudales (Salud.ultimaLecturaPais).
+ */
+@Serializable
+data class LecturaCaudalBreve(
+    val estacion: String? = null,
+    val rio: String? = null,
+    val departamento: String? = null,
+    val fecha: String? = null,
+    val hora: String? = null,
+)
+
+/**
+ * hidro_senamhi_actual: la ultima lectura de una estacion de la red hidrometrica de SENAMHI, con el color que le pone
+ * SENAMHI (nivel_alerta: normal, amarillo, naranja o rojo). Ese color nunca es una alerta de SIFEC (HidroSenamhi).
+ */
+@Serializable
+data class HidroSenamhiActual(
+    val codigo: String? = null,
+    val estacion: String? = null,
+    val rio: String? = null,
+    val cuenca: String? = null,
+    val departamento: String? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val fecha_hora: String? = null,
+    val valor: Double? = null,
+    val unidad: String? = null,
+    val umbral_rojo: Double? = null,
+    val tendencia: String? = null,
+    val anomalia_pct: Double? = null,
+    val nivel_alerta: String? = null,
+    val variable: String? = null,
 )
 
 /** rio_vigilado_mapa: un rio vigilado (hoy solo el Mashcon) con su cauce y afluentes en GeoJSON. */
@@ -547,4 +585,24 @@ data class Latido(
     val servicio: String,
     val ts: String? = null,
     val resumen: JsonElement? = null,
+)
+
+/**
+ * quebrada_en(lon, lat): el aviso de SENAMHI de posibles huaicos (activacion de quebradas) en un punto (migracion
+ * 20261222000000_aviso_quebrada). Siempre llega una fila; la lee dominio/Quebrada.kt. No sube el nivel de la zona.
+ */
+@Serializable
+data class FilaQuebrada(
+    val estado: String? = null,          // con_zonas | sin_zonas | pendiente | sin_lectura
+    val nivel: Int? = null,              // 2 amarillo, 3 naranja, 4 rojo: la zona de nivel mas alto a 1 km o menos
+    val color: String? = null,
+    val distancia_m: Double? = null,     // 0 dentro o a 225 m o menos del borde; si no, 226 a 1000
+    val departamento: String? = null,
+    val provincia: String? = null,       // provincia y distrito como los da SENAMHI: sin tildes y a veces cortados
+    val distrito: String? = null,
+    val fecha: String? = null,           // el dia del aviso que rige (AAAA-MM-DD)
+    val numero: Int? = null,             // el dia del anio
+    val inicio: String? = null,          // 13:00 de Lima de su fecha
+    val fin: String? = null,             // 13:00 de Lima del dia siguiente
+    val leido_en: String? = null,        // la ultima corrida que lo confirmo (null si no se leyo)
 )

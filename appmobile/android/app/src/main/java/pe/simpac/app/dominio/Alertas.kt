@@ -19,9 +19,10 @@ data class GrupoAlerta(val alerta: AlertaActual, val zonas: List<String>) {
  * Reglas de la lista de alertas (las mismas de frontend/src/lib/alertas.js y lib/nivel.js):
  * - la lluvia medida (tipo 'lluvia') NO es oficial y siempre vale "aviso", venga como venga;
  * - un rio muy bajo (tipo 'nivel_bajo') tambien es como mucho "aviso" (en la web, nivel.js nivelEfectivo);
- * - un aviso hidrologico de SENAMHI (tipo 'aviso_hidro', desde el 18-12-2026: backend/ingesta/rios.py) llega
- *   en el departamento de su estacion; si esa estacion queda lejos de la ciudad de referencia (en_capital =
- *   false) cuenta como "aviso" para el departamento (nivelEnZona), como en el titular y el push;
+ * - un aviso de SENAMHI por lluvias, un aviso hidrologico (tipo 'aviso_hidro', desde el 18-12-2026:
+ *   backend/ingesta/rios.py) o un rio de ANA (tipo 'caudal') en alerta o emergencia que no llega entero al
+ *   departamento (llegaEntero: ni a la ciudad de referencia ni, un aviso por lluvias, a un cuarto de sus estaciones)
+ *   cuenta como "aviso" para el departamento (nivelEnZona), como nivel.js nivelEfectivo, el titular y el push;
  * - orden: emergencia > alerta > aviso; dentro del nivel, oficiales primero; despues la mas reciente;
  * - un aviso de SENAMHI llega una vez por departamento: en la lista se junta en una tarjeta (agrupar) y en
  *   los conteos se cuenta una vez (contar).
@@ -29,6 +30,11 @@ data class GrupoAlerta(val alerta: AlertaActual, val zonas: List<String>) {
 object Alertas {
     private val COLOR_AVISO = mapOf("aviso" to "amarillo", "alerta" to "naranja", "emergencia" to "rojo")
     private val ORDEN_COLOR = listOf("amarillo", "naranja", "rojo")
+    private val ORDEN_NIVEL = listOf("aviso", "alerta", "emergencia")
+
+    /** Los tipos que cuentan como "aviso" en el departamento si no llegan enteros (nivel.js nivelEfectivo). */
+    private val PARCIALES = setOf("aviso", "aviso_hidro", "caudal")
+    private val TIPOS_CONOCIDOS = setOf("aviso", "aviso_hidro", "caudal", "nivel_bajo", "lluvia")
 
     /** Un aviso que cubre al menos esta fraccion de las estaciones del departamento cuenta entero (backend/ingesta/titular.py). */
     const val COBERTURA_ENTERA = 0.25
@@ -61,14 +67,15 @@ object Alertas {
     }
 
     /**
-     * Lo que la fila suma al semaforo del departamento: nivelDe, salvo un aviso hidrologico en alerta o emergencia
-     * cuya estacion no llega a la ciudad de referencia, que cuenta como "aviso" (un rio de otra provincia no vuelve
-     * EMERGENCIA todo el departamento; Inicio sube la zona con la distancia real a la estacion cuando la conoce).
-     * Los avisos por lluvias y las alertas de ANA siguen con su nivel entero, como en la web.
+     * Lo que la fila suma al semaforo del departamento (nivel.js nivelEfectivo y titular.py _efectivo): nivelDe, salvo
+     * un aviso por lluvias, un aviso hidrologico o un rio de ANA en alerta o emergencia que no llega entero al
+     * departamento (llegaEntero), que cuenta como "aviso": un aviso naranja que cubre el 10 % de Lima y no su capital,
+     * o un rio de otra provincia, no vuelven ALERTA o EMERGENCIA todo el departamento (Inicio sube la zona con la
+     * distancia real a la estacion cuando la conoce).
      */
     fun nivelEnZona(a: AlertaActual): Nivel {
         val n = nivelDe(a)
-        return if (a.tipo == "aviso_hidro" && (n == Nivel.ALERTA || n == Nivel.EMERGENCIA) && !llegaEntero(a)) Nivel.AVISO else n
+        return if (a.tipo in PARCIALES && (n == Nivel.ALERTA || n == Nivel.EMERGENCIA) && !llegaEntero(a)) Nivel.AVISO else n
     }
 
     /**
@@ -185,60 +192,167 @@ object Alertas {
         return null
     }
 
-    /**
-     * Los avisos hidrologicos en la frase de la zona (titular.py _texto_hidro), con su color oficial: "aviso
-     * hidrológico naranja de SENAMHI por el río Pachitea" (o "por un río"), mas ", que no dice si el río crece o baja"
-     * si SENAMHI no lo dice y ", en otra parte del departamento" si su estacion no llega a la ciudad de referencia (por
-     * eso cuenta como aviso); varios: "2 avisos hidrológicos de SENAMHI por ríos (el más alto, rojo)".
-     */
-    private fun textoHidro(hidro: List<AlertaActual>): String {
-        val porAviso = hidro.groupBy { it.referencia?.trim().orEmpty() }.values
-            .map { filas -> filas.maxBy { ORDEN_COLOR.indexOf(colorHidro(it)) } }
-        val parcial = { a: AlertaActual -> nivelEnZona(a).orden > nivelDe(a).orden }
-        if (porAviso.size == 1) {
-            val a = porAviso.first()
-            var texto = "aviso hidrológico ${colorHidro(a)} de SENAMHI " + (rioDeHidro(a)?.let { "por el río $it" } ?: "por un río")
-            if (hidroSinSentido(a)) texto += ", que no dice si el río crece o baja"
-            if (parcial(a)) texto += ", en otra parte del departamento"
-            return texto
-        }
-        val peor = porAviso.map { colorHidro(it) }.maxBy { ORDEN_COLOR.indexOf(it) }
-        val deEse = porAviso.filter { colorHidro(it) == peor }
-        val nota = when {
-            deEse.all { parcial(it) } -> ", en otra parte del departamento"
-            deEse.all { hidroSinSentido(it) } -> ", sin decir si el río crece o baja"
-            else -> ""
-        }
-        return "${porAviso.size} avisos hidrológicos de SENAMHI por ríos (el más alto, $peor$nota)"
+    // ---- las alertas de un departamento en palabras (nivel.js describir; titular.py _describir) ----
+
+    private fun ordenNivel(n: String?): Int = ORDEN_NIVEL.indexOf(n)
+
+    /** "amarillo", "naranja" o "rojo" de un nivel de alerta_actual; null si no es uno de ellos. */
+    private fun colorDe(n: String?): String? = n?.let { COLOR_AVISO[it] }
+
+    private fun nivelTexto(n: Nivel): String = when (n) {
+        Nivel.EMERGENCIA -> "emergencia"
+        Nivel.ALERTA -> "alerta"
+        else -> "aviso"
     }
 
     /**
-     * Lo que dicen las alertas en una frase (lib/nivel.js describir): "aviso naranja de SENAMHI por lluvias,
-     * vigente o por empezar, aviso hidrológico rojo de SENAMHI por el río Pachitea y 1 río en alerta". null sin alertas.
+     * Un aviso de SENAMHI (por lluvias o hidrologico) agrupado por referencia en un departamento (nivel.js
+     * agruparAvisos): `nivel`, el oficial mas alto (con su fila); `efectivo`, el mas alto con el que cuenta
+     * (nivelEnZona); `parcial`, el oficial es mayor que el que cuenta (llega solo a una parte del departamento).
      */
-    fun describir(alertas: List<AlertaActual>): String? {
-        val partes = mutableListOf<String>()
-        val avisos = alertas.filter { it.tipo == "aviso" }
-        if (avisos.isNotEmpty()) {
-            val cuantos = avisos.map { it.referencia?.trim().orEmpty() }.toSet().size
-            val peor = listOf("emergencia", "alerta", "aviso").firstOrNull { nv -> avisos.any { it.nivel == nv } }?.let { COLOR_AVISO[it] }
-            partes += if (cuantos == 1) {
-                "aviso ${peor?.let { "$it " } ?: ""}de SENAMHI por lluvias, vigente o por empezar"
-            } else {
-                "$cuantos avisos de SENAMHI por lluvias, vigentes o por empezar" + (peor?.let { " (el más alto, $it)" } ?: "")
+    private class AvisoAgrupado(
+        val nivel: String?,
+        val efectivo: Nivel,
+        val fila: AlertaActual,
+        val zonas: List<String>,
+        val zonasPico: List<String>,
+    ) {
+        val parcial: Boolean get() = ordenNivel(nivel) > ordenNivel(nivelTexto(efectivo))
+    }
+
+    private fun agruparAvisos(alertas: List<AlertaActual>, tipo: String): List<AvisoAgrupado> {
+        val grupos = LinkedHashMap<String, MutableList<AlertaActual>>()
+        for (a in alertas) if (a.tipo == tipo) grupos.getOrPut(a.referencia ?: "") { mutableListOf() } += a
+        fun zonas(filas: List<AlertaActual>) = filas.mapNotNull { it.zona?.takeIf { z -> z.isNotBlank() } }.distinct()
+        return grupos.keys.sorted().map { ref ->
+            val filas = grupos.getValue(ref)
+            var fila = filas.first()
+            for (a in filas.drop(1)) if (ordenNivel(a.nivel) > ordenNivel(fila.nivel)) fila = a
+            AvisoAgrupado(
+                nivel = fila.nivel,
+                efectivo = Nivel.maximo(filas.map { nivelEnZona(it) }),
+                fila = fila,
+                zonas = zonas(filas),
+                zonasPico = zonas(filas.filter { it.nivel == fila.nivel }),
+            )
+        }
+    }
+
+    /**
+     * "a 120 km de Pucallpa": de la fila (con punto) a la ciudad de referencia de su departamento (nivel.js lejos y
+     * distanciaCiudad); sin punto, "en otra parte de Ucayali".
+     */
+    private fun lejos(a: AlertaActual, donde: String): String {
+        val c = Departamentos.porNombre(a.zona)
+        val lat = a.lat
+        val lon = a.lon
+        if (c == null || lat == null || lon == null) return "en otra parte de $donde"
+        return "a ${Math.round(Geo.distanciaKm(lat, lon, c.lat, c.lon))} km de ${c.capital}"
+    }
+
+    /** El departamento de la frase o, sin el, los de lo que se describe ("Cajamarca y Piura", "3 departamentos"). */
+    private fun donde(departamento: String?, zonas: List<String>): String = departamento ?: when {
+        zonas.isEmpty() -> "su departamento"
+        zonas.size <= 2 -> Cauces.lista(zonas)
+        else -> "${zonas.size} departamentos"
+    }
+
+    /**
+     * Los avisos de SENAMHI por lluvias (nivel.js textoAvisos; titular.py _texto_avisos): "aviso naranja de SENAMHI por
+     * lluvias", "aviso naranja de SENAMHI por lluvias en parte de Lima" (cuenta como aviso), "aviso naranja de SENAMHI
+     * por lluvias (rojo en parte de Cajamarca)" o "2 avisos de SENAMHI por lluvias (el más alto, naranja, en parte de
+     * Lima)".
+     */
+    private fun textoAvisos(avisos: List<AvisoAgrupado>, departamento: String?): String {
+        if (avisos.size == 1) {
+            val a = avisos.first()
+            val color = colorDe(a.nivel) ?: a.nivel ?: "amarillo"
+            val d = donde(departamento, a.zonasPico.ifEmpty { a.zonas })
+            return when {
+                !a.parcial -> "aviso $color de SENAMHI por lluvias"
+                a.efectivo == Nivel.AVISO -> "aviso $color de SENAMHI por lluvias en parte de $d"
+                else -> "aviso ${colorDe(nivelTexto(a.efectivo))} de SENAMHI por lluvias ($color en parte de $d)"
             }
         }
-        val hidro = alertas.filter { it.tipo == "aviso_hidro" }
-        if (hidro.isNotEmpty()) partes += textoHidro(hidro)
-        for (nivel in listOf("emergencia", "alerta")) {
-            val rios = alertas.count { it.tipo == "caudal" && it.nivel == nivel }
-            if (rios > 0) partes += "${n(rios, "río", "ríos")} en $nivel"
+        val peor = avisos.map { it.nivel }.maxBy { ordenNivel(it) }
+        val pico = avisos.filter { it.nivel == peor }
+        val enParte = pico.all { it.parcial }
+        val nota = if (enParte) ", en parte de ${donde(departamento, pico.flatMap { it.zonasPico.ifEmpty { it.zonas } }.distinct())})" else ")"
+        return "${avisos.size} avisos de SENAMHI por lluvias (el más alto, ${colorDe(peor) ?: peor}$nota"
+    }
+
+    /**
+     * Los avisos hidrologicos (nivel.js textoHidro; titular.py _texto_hidro), con su color oficial: "aviso hidrológico
+     * naranja de SENAMHI por el río Pachitea", mas ", que no dice si el río crece o baja" si SENAMHI no lo dice y ", a
+     * 120 km de Pucallpa" si llega solo a una parte del departamento (por eso cuenta como aviso); varios: "2 avisos
+     * hidrológicos de SENAMHI (el más alto, rojo)", con la nota que compartan los del color mas alto.
+     */
+    private fun textoHidro(hidro: List<AvisoAgrupado>, departamento: String?): String {
+        if (hidro.size == 1) {
+            val h = hidro.first()
+            var texto = "aviso hidrológico ${colorHidro(h.fila)} de SENAMHI" + (rioDeHidro(h.fila)?.let { " por el río $it" } ?: "")
+            if (hidroSinSentido(h.fila)) texto += ", que no dice si el río crece o baja"
+            if (h.parcial) texto += ", ${lejos(h.fila, donde(departamento, h.zonas))}"
+            return texto
         }
+        val peor = hidro.map { colorHidro(it.fila) }.maxBy { ORDEN_COLOR.indexOf(it) }
+        val deEse = hidro.filter { colorHidro(it.fila) == peor }
+        val nota = when {
+            deEse.all { it.parcial } -> ", en parte de ${donde(departamento, deEse.flatMap { it.zonas }.distinct())}"
+            deEse.all { hidroSinSentido(it.fila) } -> ", sin decir si el río crece o baja"
+            else -> ""
+        }
+        return "${hidro.size} avisos hidrológicos de SENAMHI (el más alto, $peor$nota)"
+    }
+
+    /** "Chilete (Jequetepeque)" -> ("Chilete", "Jequetepeque"); sin parentesis, (referencia, null) (nivel.js estacionRio). */
+    private val ESTACION_RIO = Regex("^\\s*(.+?)\\s*\\(([^()]+)\\)\\s*$")
+
+    /**
+     * Los rios de ANA en crecida (nivel.js textosRios; titular.py _textos_rios): por nivel, "2 ríos en emergencia según
+     * ANA" si llegan enteros, y los lejanos aparte (cuentan como aviso): "río Ucayali en alerta según ANA en Requena, a
+     * 412 km de Pucallpa" o "3 ríos en alerta según ANA en otras partes de Ucayali".
+     */
+    private fun textosRios(alertas: List<AlertaActual>, departamento: String?): List<String> {
+        val rios = alertas.filter { it.tipo == "caudal" }
+        val partes = mutableListOf<String>()
+        for (nivel in listOf("emergencia", "alerta")) {
+            val delNivel = rios.filter { it.nivel == nivel }
+            val (lejanos, enteros) = delNivel.partition { nivelTexto(nivelEnZona(it)) != nivel }
+            if (enteros.isNotEmpty()) partes += "${n(enteros.size, "río", "ríos")} en $nivel según ANA"
+            val d = donde(departamento, lejanos.mapNotNull { it.zona?.takeIf { z -> z.isNotBlank() } }.distinct())
+            if (lejanos.size == 1) {
+                val r = lejanos.first()
+                val m = ESTACION_RIO.find(r.referencia.orEmpty())
+                val estacion = m?.groupValues?.get(1) ?: r.referencia.orEmpty().trim()
+                val rio = m?.groupValues?.get(2)?.trim()?.let { "río $it" } ?: "un río"
+                partes += "$rio en $nivel según ANA en ${estacion.ifBlank { r.referencia.orEmpty() }}, ${lejos(r, d)}"
+            } else if (lejanos.isNotEmpty()) {
+                partes += "${lejanos.size} ríos en $nivel según ANA en otras partes de $d"
+            }
+        }
+        return partes
+    }
+
+    /**
+     * Lo que dicen las alertas de `departamento` en una frase (nivel.js describir; titular.py _describir): "aviso amarillo
+     * de SENAMHI por lluvias, aviso hidrológico rojo de SENAMHI por el río Pachitea, 1 río en emergencia según ANA, 2 ríos
+     * muy bajos según ANA y lluvia por encima de la referencia de SENAMHI en 3 estaciones". Lo que llega solo a una
+     * parte del departamento lo dice ("en parte de Lima", "a 120 km de Pucallpa"). Sin `departamento`, "en parte de"
+     * nombra los departamentos de cada caso. null sin alertas.
+     */
+    fun describir(alertas: List<AlertaActual>, departamento: String? = null): String? {
+        val partes = mutableListOf<String>()
+        val avisos = agruparAvisos(alertas, "aviso")
+        if (avisos.isNotEmpty()) partes += textoAvisos(avisos, departamento)
+        val hidro = agruparAvisos(alertas, "aviso_hidro")
+        if (hidro.isNotEmpty()) partes += textoHidro(hidro, departamento)
+        partes += textosRios(alertas, departamento)
         val bajos = alertas.count { it.tipo == "nivel_bajo" }
-        if (bajos > 0) partes += n(bajos, "río muy bajo", "ríos muy bajos")
+        if (bajos > 0) partes += "${n(bajos, "río muy bajo", "ríos muy bajos")} según ANA"
         val lluvia = alertas.filter { it.tipo == "lluvia" }.map { it.referencia }.toSet().size
         if (lluvia > 0) partes += "lluvia por encima de la referencia de SENAMHI en ${n(lluvia, "estación", "estaciones")}"
-        val otras = alertas.count { it.tipo !in setOf("aviso", "aviso_hidro", "caudal", "nivel_bajo", "lluvia") }
+        val otras = alertas.count { it.tipo !in TIPOS_CONOCIDOS }
         if (otras > 0) partes += n(otras, "alerta de otro tipo", "alertas de otro tipo")
         return when (partes.size) {
             0 -> null

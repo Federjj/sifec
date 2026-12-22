@@ -2,9 +2,12 @@ package pe.simpac.app.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import pe.simpac.app.dominio.Caja
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Geo
+import pe.simpac.app.dominio.Quebrada
 import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Senamhi
@@ -186,10 +189,66 @@ class Repositorio(
     suspend fun caudales(): Resultado<List<CaudalActual>> = consultarConPlazo(
         "caudales", TTL_RIOS_MS,
         { supabase.get("caudal_actual", mapOf(
-            "select" to "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon",
+            "select" to "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,ts_captura",
             "order" to "estacion", "limit" to "1000")) },
         { lista<CaudalActual>(it) },
     )
+
+    /**
+     * La ultima lectura de ANA del historial (lectura_caudal) con valor y nivel de alerta, del pais o de `departamento`
+     * (null si no hay ninguna); 10 min. caudal_actual guarda solo ayer y hoy: en un corte de ANA llega vacia y esta
+     * lectura dice desde cuando no llegan sus caudales (la web: lib/queries.js getUltimaLecturaCaudal; el servidor:
+     * titular.py SQL_ANA, que tambien pide el nivel de alerta).
+     */
+    suspend fun ultimaLecturaCaudal(departamento: String? = null): Resultado<LecturaCaudalBreve?> {
+        val filtros = buildMap {
+            put("select", "estacion,rio,departamento,fecha,hora")
+            put("valor", "not.is.null")
+            put("umbral_alerta", "not.is.null")
+            if (departamento != null) put("departamento", "eq.$departamento")
+            put("order", "fecha.desc,hora.desc")
+            put("limit", "1")
+        }
+        return consultarConPlazo(
+            "ultima_caudal:${departamento ?: ""}", TTL_RIOS_MS,
+            { supabase.get("lectura_caudal", filtros) },
+            { lista<LecturaCaudalBreve>(it).firstOrNull() },
+        )
+    }
+
+    /**
+     * La ultima lectura de cada estacion de la red hidrometrica de SENAMHI (hidro_senamhi_actual; 5 min). Con ANA sin
+     * medir, la red toda en normal hace sus veces; sus colores se muestran pero nunca suben el nivel (HidroSenamhi).
+     */
+    suspend fun hidroSenamhi(): Resultado<List<HidroSenamhiActual>> = consultarConPlazo(
+        "hidro_senamhi", TTL_AVISOS_MS,
+        { supabase.get("hidro_senamhi_actual", mapOf(
+            "select" to "codigo,estacion,rio,cuenca,departamento,lat,lon,fecha_hora,valor,unidad,umbral_rojo,tendencia,anomalia_pct,nivel_alerta,variable",
+            "order" to "codigo", "limit" to "1000")) },
+        { lista<HidroSenamhiActual>(it) },
+    )
+
+    /**
+     * El aviso de SENAMHI de posibles huaicos en un punto: POST /rest/v1/rpc/quebrada_en {lon, lat} (siempre una fila;
+     * null si llega vacia). Va siempre a la red y no se guarda en disco: el punto puede ser la posicion de la persona,
+     * que SIFEC no guarda, y una copia vieja no dice el aviso que rige. Lanza ErrorConsulta; con codigo 404 la funcion
+     * no existe en la BD (migracion sin aplicar) y Inicio no muestra el bloque (QuebradaInicio).
+     */
+    suspend fun quebradaEn(lat: Double, lon: Double): Resultado<FilaQuebrada?> {
+        try {
+            val argumentos = buildJsonObject {
+                put("lon", lon)
+                put("lat", lat)
+            }.toString()
+            val fila = Quebrada.fila(supabase.rpc("quebrada_en", argumentos))
+            return Resultado(fila, System.currentTimeMillis(), false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ErrorConsulta.registrar("quebrada", e)
+            throw if (e is ErrorConsulta) e else ErrorConsulta.respuestaIlegible(e, "quebrada: ${e.javaClass.simpleName}")
+        }
+    }
 
     /** Rios vigilados con cauce y afluentes (rio_vigilado_mapa; hoy solo el Mashcon; 10 min). */
     suspend fun riosVigilados(): Resultado<List<RioVigiladoMapa>> = consultarConPlazo(
@@ -399,7 +458,7 @@ class Repositorio(
 
     /**
      * Los latidos de las tareas que deciden lo que Inicio y el mapa pueden afirmar (Salud.SERVICIOS: avisos de SENAMHI,
-     * ingesta de ANA y avisos hidrologicos), en una sola consulta; 5 min. Lo lee Semaforo.zona: con el lector de avisos
+     * ingesta, relevo de ANA, pronostico y avisos hidrologicos), en una sola consulta; 5 min. Lo lee Semaforo.zona: con el lector de avisos
      * caido no se dice "no hay avisos" y la zona no queda en "Normal".
      */
     suspend fun latidos(servicios: List<String> = Salud.SERVICIOS): Resultado<List<Latido>> {

@@ -39,6 +39,9 @@ class CopiaInicioTest {
     private val SENALES_VIGILADO = """[{"rio":"mashcon","avisos_hidro":[{"numero":1854,"nivel":3,"sentido":"crecida","inicio":"2026-12-18T05:00:00Z","url":"https://www.senamhi.gob.pe/aviso-1854"}]}]"""
     private val LLUVIA = """[{"clave":"x1","nombre":"AUGUSTO WEBERBAUER","departamento":"Cajamarca","pp_1h":2.1,"umbral_1h":10.0,"pp_6h":5.0,"umbral_6h":20.0,"medido_en":"2026-12-18T19:00:00Z","lat":-7.17,"lon":-78.49}]"""
     private val LATIDOS = """[{"servicio":"avisos","ts":"2026-12-18T19:50:00Z","resumen":{"fallas":[]}},{"servicio":"ingesta","ts":"2026-12-18T19:55:00Z","resumen":{"fallas":["ana:timeout"],"fallando_desde":{"ana":"2026-12-02T14:00:00Z"}}}]"""
+    private val HIDRO = """[{"codigo":"230801","estacion":"HUALLAPE","rio":"Chinchipe","cuenca":"Chinchipe","departamento":"Cajamarca","lat":-5.3,"lon":-78.9,"fecha_hora":"2026-12-18T13:00:00Z","valor":2.4,"unidad":"m","nivel_alerta":"naranja","variable":"nivel"}]"""
+    private val ULTIMA_PAIS = """[{"estacion":"Alamor","rio":"Alamor","departamento":"Piura","fecha":"2026-12-19","hora":"00:00"}]"""
+    private val ULTIMA_CAJAMARCA = """[{"estacion":"Mashcón","rio":"Mashcon","departamento":"Cajamarca","fecha":"2026-12-18","hora":"23:00"}]"""
     private val ZONAS = """[{"clave":"z1","rio":"mashcon","tipo":"inundable","geojson":{"type":"Polygon","coordinates":[[[-78.52,-7.17],[-78.50,-7.17],[-78.50,-7.15],[-78.52,-7.15],[-78.52,-7.17]]]}}]"""
 
     @Test
@@ -58,6 +61,9 @@ class CopiaInicioTest {
         cache.guardar(CopiaInicio.Claves.LLUVIA_AHORA, LLUVIA, guardado)
         cache.guardar(CopiaInicio.Claves.ZONAS_RIO_VIGILADO, ZONAS, guardado)
         cache.guardar(CopiaInicio.Claves.latidos(), LATIDOS, guardado)
+        cache.guardar(CopiaInicio.Claves.HIDRO_SENAMHI, HIDRO, guardado)
+        cache.guardar(CopiaInicio.Claves.ultimaCaudal(), ULTIMA_PAIS, guardado)
+        cache.guardar(CopiaInicio.Claves.ultimaCaudal("Cajamarca"), ULTIMA_CAJAMARCA, guardado)
 
         val repo = Repositorio(ClienteSupabase("", ""), ClienteApi(), cache)
         val copia = CopiaInicio(cache).leer("Cajamarca", CENTRO, API, porGps = true, gps = EstadoGps.SIN_USAR)!!
@@ -82,10 +88,18 @@ class CopiaInicioTest {
         // los latidos de los lectores (lo que se puede afirmar): la misma clave que Repositorio.latidos
         assertEquals(repo.latidos().dato, copia.latidos.dato)
         assertEquals(listOf("avisos", "ingesta"), copia.latidos.dato?.map { it.servicio })
+        // la red hidrometrica de SENAMHI y la ultima lectura de ANA del historial (pais y departamento)
+        assertEquals(repo.hidroSenamhi().dato, copia.hidroSenamhi.dato)
+        assertEquals(listOf("HUALLAPE"), copia.hidroSenamhi.dato?.map { it.estacion })
+        assertEquals(repo.ultimaLecturaCaudal().dato, copia.ultimaPais.dato)
+        assertEquals("Alamor", copia.ultimaPais.dato?.estacion)
+        assertEquals(repo.ultimaLecturaCaudal("Cajamarca").dato, copia.ultimaDepto.dato)
+        assertEquals("2026-12-18", copia.ultimaDepto.dato?.fecha)
 
         // todo va como copia, con la hora en que se guardo
         listOf(copia.titular, copia.alertas, copia.pronostico, copia.rios, copia.senalesRios, copia.snapshot, copia.caudales,
-            copia.vigilados, copia.senalesVigilados, copia.lluvia, copia.zonasVigilado, copia.latidos).forEach {
+            copia.vigilados, copia.senalesVigilados, copia.lluvia, copia.zonasVigilado, copia.latidos, copia.hidroSenamhi, copia.ultimaPais,
+            copia.ultimaDepto).forEach {
             assertTrue(it.deCache)
             assertEquals(guardado, it.obtenidoEn)
         }

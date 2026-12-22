@@ -126,8 +126,8 @@ class AlertasTest {
 
     @Test
     fun describir_nombra_los_avisos_hidrologicos_con_su_color_oficial() {
-        // sin detalle: el color de su nivel y "por un río"
-        assertEquals("aviso hidrológico naranja de SENAMHI por un río", Alertas.describir(listOf(hidro("alerta", null, enCapital = null))))
+        // sin detalle: el color de su nivel, sin nombrar un rio que no se sabe (nivel.js textoHidro)
+        assertEquals("aviso hidrológico naranja de SENAMHI", Alertas.describir(listOf(hidro("alerta", null, enCapital = null))))
         assertEquals("aviso hidrológico rojo de SENAMHI por el río Pachitea", Alertas.describir(listOf(hidro("emergencia", ROJO_PACHITEA, enCapital = true))))
         // rios.py guarda como "aviso" el rojo que no dice el sentido: el color sale del detalle, y se dice que no lo dice
         val sinSentido = hidro("aviso", ROJO_SIN_SENTIDO, enCapital = true)
@@ -139,17 +139,21 @@ class AlertasTest {
         )
         // lejos de la ciudad de referencia: por eso cuenta como aviso
         assertEquals(
-            "aviso hidrológico rojo de SENAMHI por el río Pachitea, en otra parte del departamento",
+            "aviso hidrológico rojo de SENAMHI por el río Pachitea, en otra parte de Huánuco",
             Alertas.describir(listOf(hidro("emergencia", ROJO_PACHITEA, enCapital = false))),
+        )
+        assertEquals(
+            "aviso hidrológico rojo de SENAMHI por el río Pachitea, en otra parte de Huánuco",
+            Alertas.describir(listOf(hidro("emergencia", ROJO_PACHITEA, enCapital = false)), "Huánuco"),
         )
         // varios: el mas alto por su color oficial
         assertEquals(
-            "2 avisos hidrológicos de SENAMHI por ríos (el más alto, rojo, sin decir si el río crece o baja)",
+            "2 avisos hidrológicos de SENAMHI (el más alto, rojo, sin decir si el río crece o baja)",
             Alertas.describir(listOf(hidro("alerta", null, enCapital = true, numero = 1930), sinSentido)),
         )
         // ya no es "alerta de otro tipo"; va despues de los avisos por lluvias
         assertEquals(
-            "aviso amarillo de SENAMHI por lluvias, vigente o por empezar, aviso hidrológico naranja de SENAMHI por un río y 1 río en alerta",
+            "aviso amarillo de SENAMHI por lluvias, aviso hidrológico naranja de SENAMHI y 1 río en alerta según ANA",
             Alertas.describir(listOf(AMARILLO_CAJ, hidro("alerta", null, enCapital = null), PICOTA)),
         )
         assertEquals("Aviso hidrológico de SENAMHI", Alertas.tipoTexto(sinSentido))
