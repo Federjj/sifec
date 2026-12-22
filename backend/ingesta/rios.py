@@ -35,8 +35,8 @@ La tarea 'rios' (cada hora) llama a actualizar(), que:
      que dice si el aviso es de crecida o de vaciante y la tendencia que marca SENAMHI) de TODOS
      los avisos vigentes del país que aún no lo tienen, o cuyo fin o nivel cambió en la lista
      desde que se leyó (SENAMHI corrigió o extendió el aviso): los de las estaciones vigiladas
-     primero, MAX_DETALLES como máximo por corrida (el resto queda 'indeterminado' y no enciende
-     nada hasta la próxima), en serie y con pausa. Un dato que no cuadra con la lista (fin de
+     primero, MAX_DETALLES como máximo por corrida (los demás esperan a la próxima; mientras, uno
+     'indeterminado' cuenta como aviso), en serie y con pausa. Un dato que no cuadra con la lista (fin de
      otro día, valor más de 10 veces el umbral) no se guarda. Todo antes de abrir la transacción.
   4. En una transacción (con un candado para que dos corridas no se pisen): upsert de todas
      las filas de la lista (sin pisar las columnas del detalle ni un sentido ya fijado por el
@@ -53,18 +53,25 @@ leyenda del nivel rojo del detalle (fuente.sentido_del_detalle); si la leyenda n
 queda 'indeterminado' y se anota en el latido. Desde la migración alertas_verdad (18-12-2026),
 "SITUACIÓN ACTUAL DEL CAUDAL ..." sin una leyenda que lo aclare es 'crecida' (70 de 70 con
 detalle lo fueron); los "... DEL NIVEL ..." siguen 'indeterminado'. Un título explícito manda sobre
-la leyenda (si no coinciden, se anota). El frontend (lib/zonaRio.js, lib/cauces.js) y titular.py
-solo encienden un río con sentido 'crecida'. La función SQL aviso_hidrologico_sentido aplica la
-misma regla (fuente.sentido_del_aviso) en un trigger, de modo que la BD nunca guarda 'crecida' sin
-esa evidencia aunque la escriba un worker con código viejo. El detalle de la API trae además la
-tendencia (ascending: el río sube o baja); como el trigger no la mira, aquí solo se compara: si
-contradice al sentido que queda, o lo sabe cuando la leyenda no lo aclara, se anota en el latido
-(fuente.sentido_de_la_tendencia).
+la leyenda (si no coinciden, se anota). Un aviso de 'crecida' enciende la zona de su río con su
+color en la web (lib/zonaRio.js nivelDeAvisoHidro, lib/cauces.js), en titular.py (_rio_vigilado) y
+en la app (Cauces.hidroVigente); uno 'indeterminado' la deja en 'atentos' ("no indica si es crecida
+o descenso": nunca falsa calma), de cualquier color en la web y en titular.py, y en la app el
+naranja y el rojo (el amarillo, desde su cambio de diciembre de 2026: un APK de antes no lo
+cuenta); uno de 'descenso' no la enciende. La función SQL aviso_hidrologico_sentido aplica la
+misma regla del sentido (fuente.sentido_del_aviso) en un trigger, de modo que la BD nunca guarda
+'crecida' sin esa evidencia aunque la escriba un worker con código viejo. El detalle de la API
+trae además la tendencia (ascending: el río sube o baja); como el trigger no la mira, aquí solo se
+compara: si contradice al sentido que queda, o lo sabe cuando la leyenda no lo aclara, se anota en
+el latido (fuente.sentido_de_la_tendencia).
 
 Alertas (tipo 'aviso_hidro', desde el 18-12-2026; antes la tarea no creaba filas en `alerta`):
 una por aviso en curso (vigente y sin terminar) con sentido 'crecida' (el que dejó el trigger, que
 se vuelve a leer en la transacción), con su nivel (2 'aviso', 3 'alerta', 4 'emergencia'), y una
-de nivel 'aviso' por los 'indeterminado' naranja o rojo ("no indica si es crecida o descenso"). Un
+de nivel 'aviso' por cada 'indeterminado', de cualquier color ("no indica si es crecida o
+descenso"; el amarillo desde el 22-12-2026: antes no tenía fila y no salía en Alertas ni contaba en
+el nivel del departamento, aunque la web y titular.py ya dejaban su río en 'atentos'; la app, desde
+su cambio de diciembre de 2026, y con la fila un APK de antes también lo muestra en Alertas). Un
 'descenso' nunca da alerta. referencia 'SENAMHI hidro N.º 1935' (con el año si dos avisos en curso
 comparten número), zona = departamento de la estación (el de la API; si no, el de la tabla
 estacion; si no, el primero de rio_cauce.departamento), punto = la estación, valor y umbral = lo
@@ -104,7 +111,8 @@ Resumen del latido 'rios':
               y el último de cada estación (con el respaldo, solo los vigentes, y fin_dia null: no se sabe)
   detalles    ca de los avisos cuyo detalle se leyó y guardó en esta corrida
   indeterminados  ca de los avisos vigentes que siguen sin sentido conocido tras esta corrida
-              (sin detalle todavía, o con una leyenda que no lo aclara): no encienden ningún río
+              (sin detalle todavía, o con una leyenda que no lo aclara): cuentan como aviso, de
+              cualquier color (su alerta es 'aviso' y su río queda en 'atentos')
   purgados    avisos borrados por antigüedad
   alertas     filas 'aviso_hidro' escritas en alerta (None si no se escribió nada: sin las tablas, o
               lista caída, rara o lenta)
@@ -423,7 +431,7 @@ def _sentido(f: fuente.FilaAviso, d: dict, avisos: list[str]) -> str | None:
     """
     Sentido que se guarda con el detalle: el del título si es explícito (INCREMENTO/DESCENSO); si
     no, el de la leyenda del nivel rojo; si tampoco, 'crecida' en "SITUACIÓN ACTUAL DEL CAUDAL ..."
-    (se anota) y None en lo demás (la fila queda 'indeterminado' y no enciende ningún río). Si el
+    (se anota) y None en lo demás (la fila queda 'indeterminado' y cuenta como aviso). Si el
     título y la leyenda no coinciden, manda el título y se anota. Es la regla del trigger
     aviso_hidrologico_sentido (fuente.sentido_del_aviso): la tendencia del detalle (ascending) no
     decide, pero si contradice al sentido que queda, o lo sabe cuando nada más lo dice, se anota.
@@ -445,8 +453,8 @@ def _sentido(f: fuente.FilaAviso, d: dict, avisos: list[str]) -> str | None:
                 avisos.append(f"{aviso}: la leyenda no dice si es crecida o vaciante; queda crecida por el título "
                               f"(SITUACIÓN ACTUAL DEL CAUDAL){marca}")
                 return "crecida"
-            avisos.append(f"{aviso}: la leyenda no dice si es crecida o vaciante; queda indeterminado (no enciende "
-                          f"ningún río){marca}")
+            avisos.append(f"{aviso}: la leyenda no dice si es crecida o vaciante; queda indeterminado (cuenta como "
+                          f"aviso){marca}")
             return None
     if tendencia and tendencia != sentido:
         avisos.append(f"{aviso}: SENAMHI marca tendencia de {tendencia} pero {quien} dice {sentido}; se deja {sentido}")
@@ -568,7 +576,7 @@ def detalle_alerta(f: fuente.FilaAviso, bd: dict, nivel: int, sentido: str) -> s
     """
     El detalle de la alerta: río, estación, color, lo que registró la estación frente a su umbral
     rojo, las áreas que SENAMHI nombra y, en un rojo, qué significa ese nivel en este aviso.
-    sentido: 'crecida' o 'indeterminado' (un aviso naranja o rojo que no dice si sube o baja).
+    sentido: 'crecida' o 'indeterminado' (un aviso de cualquier color que no dice si sube o baja).
     """
     del_titulo = _RIO_DEL_TITULO.search(f.titulo or "")
     rio = _legible(f.rio) or _legible(del_titulo.group(1) if del_titulo else None)
@@ -605,7 +613,11 @@ def referencia(f: fuente.FilaAviso, con_anio: bool = False) -> str:
 
 def _con_alerta(filas: list[fuente.FilaAviso], bd: dict[int, dict],
                 ahora: datetime) -> list[tuple[fuente.FilaAviso, dict, int, str]]:
-    """(fila, lo de la BD, nivel 2 a 4, sentido) de los avisos en curso que dan alerta (alertas_de_avisos)."""
+    """
+    (fila, lo de la BD, nivel 2 a 4, sentido) de los avisos en curso que dan alerta (alertas_de_avisos): los de
+    crecida y los 'indeterminado' de cualquier color (también el amarillo: la web y titular.py ya dejan su río en
+    'atentos', y la app desde su cambio de diciembre de 2026); nunca un 'descenso'.
+    """
     out = []
     for f in filas:
         b = bd.get(f.ca)
@@ -616,8 +628,6 @@ def _con_alerta(filas: list[fuente.FilaAviso], bd: dict[int, dict],
         sentido = b.get("sentido")
         if nivel not in NIVEL_ALERTA or sentido not in ("crecida", "indeterminado"):
             continue
-        if sentido == "indeterminado" and nivel < 3:
-            continue
         out.append((f, b, nivel, sentido))
     return out
 
@@ -626,7 +636,7 @@ def alertas_de_avisos(filas: list[fuente.FilaAviso], bd: dict[int, dict], zonas:
                       ahora: datetime, avisos: list[str]) -> list[dict]:
     """
     Parámetros de SQL_ALERTA_HIDRO de los avisos en curso (vigentes y con fin oficial después de
-    `ahora`): 'crecida' con el nivel del aviso; 'indeterminado' naranja o rojo como 'aviso'; nunca
+    `ahora`): 'crecida' con el nivel del aviso; 'indeterminado' de cualquier color como 'aviso'; nunca
     'descenso'. bd: lo que quedó en aviso_hidrologico (SQL_EN_CURSO: nivel, sentido, fin, valor,
     unidad, umbral_rojo, areas, significado_rojo). zonas: el departamento de cada aviso (None: sin
     alerta, se anota en `avisos`).

@@ -27,8 +27,9 @@ Cómo se arma (plan de seguridad del informe):
   3. La respuesta se valida: texto plano de una línea, sin URL ni emojis ni caracteres raros, 240
      caracteres como mucho, empieza con el nombre del departamento, cada número que trae aparece en
      los insumos, no afirma emergencia, desborde o inundación que las fuentes no indiquen ni
-     "normal" o "tranquilo" cuando no hay datos o falta una fuente. Si falla una sola regla se
-     descarta y entra el respaldo.
+     "normal" o "tranquilo" cuando no hay datos o falta una fuente, ni "sin señales" cuando el aviso
+     hidrológico del río vigilado va entre los del departamento. Si falla una sola regla se descarta y
+     entra el respaldo.
   4. Respaldo determinista (origen 'reglas'): el titular lo arma Python con las mismas frases del
      frontend (nivel más alto vigente, cuántas alertas, la fuente que falta, lo que prevé SENAMHI, el
      río vigilado si tiene señales, El Niño en una frase corta). Es lo que sale sin clave.
@@ -433,6 +434,10 @@ def _numero(texto) -> int | None:
 
 _COLOR_DETALLE = re.compile(r"aviso hidrol[oó]gico (amarillo|naranja|rojo)\b", re.I)
 SIN_SENTIDO = "no indica si es crecida o descenso"
+# Un aviso hidrológico que no dice si el río crece o baja, en las frases de SIFEC: la señal del río vigilado
+# termina así (_rio_vigilado) y el corto lo dice entre paréntesis (_texto_hidro, _rio_corto).
+SENAL_SIN_SENTIDO = "que no dice si el río crece o baja"
+SIN_SENTIDO_CORTO = " (no dice si crece o baja)"
 
 
 def _color_hidro(alerta: dict) -> str:
@@ -571,9 +576,11 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
     """
     Señales del río vigilado, como estadoZona (lib/zonaRio.js); solo lo que sube de nivel. `caudales`
     son las lecturas de ANA que todavía valen; `contados` = (números, claves de río) de los avisos
-    hidrológicos que ya son alertas del departamento: esos no se cuentan dos veces. Un aviso hidrológico
-    que todavía no empieza (inicio en el futuro; rio_senal lo trae desde que se emite) no cuenta: su
-    alerta tampoco se ve en alerta_actual hasta su inicio, y el nivel es el de ahora.
+    hidrológicos que ya son alertas del departamento: esos no se cuentan dos veces, pero sus números van
+    en 'hidro_arriba' (solo si hay alguno: la huella de los demás no cambia), así hechos() no deja al río
+    sin señales al lado de la línea de su propio aviso. Un aviso hidrológico que todavía no empieza
+    (inicio en el futuro; rio_senal lo trae desde que se emite) no cuenta: su alerta tampoco se ve en
+    alerta_actual hasta su inicio, y el nivel es el de ahora.
     """
     numeros, rios_contados = contados
     senales: list[tuple[str, str]] = []
@@ -592,12 +599,17 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
             senales.append(("atentos", f"está cerca de su nivel de alerta (lleva {medida}; el nivel de alerta de ANA es "
                                        f"{_num(caudal['umbral_alerta'])} {caudal['unidad']}; 'cerca' es un criterio de SIFEC)"))
     nombres = {clave(rio.get("rio_ana") or ""), clave(re.sub(r"^r[ií]o\s+", "", rio.get("nombre") or "", flags=re.I))}
-    hidros = [] if (nombres - {""}) & set(rios_contados) else [
-        h for h in (rio.get("avisos_hidro") or [])
-        if h.get("nivel") in DE_AVISO_HIDRO and h.get("sentido") != "descenso"
-        and not (_fecha(h.get("fin")) and _fecha(h["fin"]) <= ahora)
-        and not (_fecha(h.get("inicio")) and _fecha(h["inicio"]) > ahora)
-        and _numero(h.get("numero")) not in numeros]
+    de_su_rio = bool((nombres - {""}) & set(rios_contados))
+    vigentes = [h for h in (rio.get("avisos_hidro") or [])
+                if h.get("nivel") in DE_AVISO_HIDRO and h.get("sentido") != "descenso"
+                and not (_fecha(h.get("fin")) and _fecha(h["fin"]) <= ahora)
+                and not (_fecha(h.get("inicio")) and _fecha(h["inicio"]) > ahora)]
+
+    def arriba(h: dict) -> bool:
+        # ya es una alerta del departamento: por su número, o porque hay una por el mismo río
+        return de_su_rio or _numero(h.get("numero")) in numeros
+
+    hidros = [h for h in vigentes if not arriba(h)]
     crecidas = [h for h in hidros if h.get("sentido") == "crecida"]
     if crecidas:
         h = max(crecidas, key=lambda x: x["nivel"])
@@ -607,7 +619,7 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
         # como nivelDeAvisoHidro (lib/zonaRio.js): sin sentido conocido es 'atentos', no el color del aviso
         h = max(hidros, key=lambda x: x["nivel"])
         senales.append(("atentos", f"tiene aviso hidrológico {COLOR_HIDRO[h['nivel']]} de SENAMHI (N.º {h.get('numero')}), "
-                                   "que no dice si el río crece o baja"))
+                                   + SENAL_SIN_SENTIDO))
     fuertes = [a for a in (rio.get("avisos_lluvia") or []) if a.get("en_curso") and (a.get("nivel") or 0) >= 3]
     if fuertes:
         a = max(fuertes, key=lambda x: x["nivel"])
@@ -619,8 +631,12 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
                                    + "); no es un aviso oficial"))
     senales.sort(key=lambda s: -ORDEN_RIO.index(s[0]))
     nivel = senales[0][0] if senales else "sin_senales"
-    return {"nombre": rio["nombre"], "nivel": nivel, "senales": [s[1] for s in senales],
-            "medicion_ana": bool(caudal)}
+    salida = {"nombre": rio["nombre"], "nivel": nivel, "senales": [s[1] for s in senales],
+              "medicion_ana": bool(caudal)}
+    ya_contados = sorted({n for h in vigentes if arriba(h) and (n := _numero(h.get("numero"))) is not None})
+    if ya_contados:
+        salida["hidro_arriba"] = ya_contados
+    return salida
 
 
 def _enfen(c: dict | None, ahora: datetime) -> dict | None:
@@ -921,7 +937,7 @@ def _agrupar(alertas: list[dict], tipo: str, depto: str) -> list[dict]:
     oficial más alto (con su color y su detalle), el efectivo más alto y si el más alto llega solo a una
     parte del departamento (parcial: su nivel oficial es mayor que el que cuenta). Un aviso hidrológico
     lleva el color de su detalle (_color_hidro) y sin_sentido si no dice si el río crece o baja (rios.py
-    lo escribe con nivel 'aviso' aunque sea naranja o rojo).
+    lo escribe con nivel 'aviso', sea amarillo, naranja o rojo).
     """
     grupos: dict[str, dict] = {}
     filas: dict[str, dict] = {}
@@ -1190,7 +1206,7 @@ def _texto_hidro(hidro: list[dict], d: str, corto: bool = False) -> str:
     'aviso hidrológico naranja de SENAMHI por el río Pachitea' (y 'a 120 km de Pucallpa' si queda lejos, o
     'que no dice si el río crece o baja' si SENAMHI no lo dice: entonces cuenta como aviso).
     """
-    sin_sentido = " (no dice si crece o baja)" if corto else ", que no dice si el río crece o baja"
+    sin_sentido = SIN_SENTIDO_CORTO if corto else f", {SENAL_SIN_SENTIDO}"
     if len(hidro) == 1:
         h = hidro[0]
         texto = f"aviso hidrológico {h['color']} de SENAMHI" + (f" por el río {h['rio']}" if h.get("rio") else "")
@@ -1284,9 +1300,17 @@ def _manda_rio(i: dict) -> bool:
 
 
 def _rio_corto(rio: dict) -> str:
-    """'Río Mashcón tiene aviso hidrológico rojo de SENAMHI' (la señal más alta, sin el paréntesis ni la cifra)."""
-    senal = re.split(r"\s*[:(;]", rio["senales"][0])[0]
-    return f"{rio['nombre']} {senal}"
+    """
+    'Río Mashcón tiene aviso hidrológico rojo de SENAMHI' (la señal más alta, sin el paréntesis ni la cifra).
+    Si es un aviso hidrológico que no dice si el río crece o baja, lo conserva como el corto de _texto_hidro:
+    'Río Mashcón tiene aviso hidrológico naranja de SENAMHI (no dice si crece o baja)'; sin eso se leería
+    como un aviso de crecida.
+    """
+    senal = rio["senales"][0]
+    corta = re.split(r"\s*[:(;]", senal)[0]
+    if senal.endswith(SENAL_SIN_SENTIDO):
+        corta += SIN_SENTIDO_CORTO
+    return f"{rio['nombre']} {corta}"
 
 
 def _faltan(i: dict, afecta_nivel: bool) -> list[dict]:
@@ -1633,8 +1657,21 @@ def hechos(i: dict) -> str:
         lineas.append("Lluvia de SENAMHI en la última hora: sin estaciones con dato reciente en el departamento")
     rio = i.get("rio_vigilado")
     if rio:
-        lineas.append(f"Río vigilado {rio['nombre']}: nivel {rio['nivel']}"
-                      + (": " + "; ".join(rio["senales"]) if rio["senales"] else " (sin señales de crecida ahora)"))
+        senales = f"nivel {rio['nivel']}: " + "; ".join(rio["senales"]) if rio["senales"] else None
+        arriba = rio.get("hidro_arriba")
+        if arriba:
+            # _rio_vigilado no vuelve a contar los avisos que ya son alertas del departamento: sin decirlo, el río
+            # quedaría sin señales al lado de la línea de su propio aviso
+            if len(arriba) == 1:
+                ya = (f"su aviso hidrológico de SENAMHI N.º {arriba[0]} ya va arriba, con los del departamento "
+                      "(no se cuenta dos veces); fuera de él")
+            else:
+                ya = (f"sus avisos hidrológicos de SENAMHI N.º {_unir([str(n) for n in arriba])} ya van arriba, "
+                      "con los del departamento (no se cuentan dos veces); fuera de ellos")
+            lineas.append(f"Río vigilado {rio['nombre']}: {ya}, {senales or 'sin otras señales'}")
+        else:
+            lineas.append(f"Río vigilado {rio['nombre']}: "
+                          + (senales or f"nivel {rio['nivel']} (sin señales de crecida ahora)"))
     e = i.get("enfen")
     lineas.append(f"ENFEN: {e['estado']} ({e['frase']}), comunicado {e['comunicado']} del {e['fecha_legible']}"
                   + (" (puede haber uno más nuevo)" if e["atrasado"] else "") if e else "ENFEN: sin comunicado leído")
@@ -1710,7 +1747,8 @@ def validar(texto: str, i: dict) -> str:
     motivo si no. Las reglas: texto plano de una línea, 240 caracteres como mucho, sin URL ni caracteres
     fuera de los de un titular, empieza con el departamento, cada número aparece en los insumos, no
     afirma emergencia, desborde o inundación que las fuentes no respalden, no dice "normal" sin datos o
-    con una fuente caída ni "sin alertas" con alertas.
+    con una fuente caída ni "sin alertas" con alertas, ni "sin señales" cuando el aviso hidrológico del
+    río vigilado va entre los del departamento (hidro_arriba).
     """
     limpio = re.sub(r"\s+", " ", (texto or "")).strip().strip("\"“”")
     if not limpio:
@@ -1745,6 +1783,11 @@ def validar(texto: str, i: dict) -> str:
         raise RespuestaInvalida(f"dice '{_TRANQUILO.search(sin_enfen).group(0)}' sin datos para afirmarlo")
     if nivel in ("aviso", "alerta", "emergencia") and re.search(r"\bsin (alertas?|avisos?)\b", sin_enfen, re.I):
         raise RespuestaInvalida("dice que no hay alertas o avisos y sí los hay")
+    # el río vigilado no vuelve a contar el aviso hidrológico que ya es alerta del departamento (_rio_vigilado), pero
+    # lo tiene: decir que está sin señales sería falsa calma
+    if rio.get("hidro_arriba") and re.search(r"\bsin se[ñn]al(es)?\b", limpio, re.I):
+        raise RespuestaInvalida("dice sin señales y el río vigilado tiene su aviso hidrológico entre los del "
+                                "departamento")
     return limpio
 
 

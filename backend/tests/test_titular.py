@@ -491,6 +491,15 @@ class TestValidar(unittest.TestCase):
         tarea.validar("Cajamarca: aviso naranja de SENAMHI por lluvias. ENFEN: sin alerta de El Niño ni La Niña.",
                       _insumos(enfen=ENFEN_NO_ACTIVO))
 
+    def test_rio_vigilado_sin_senales(self):
+        # sin ningún aviso suyo puede decirse; con su aviso hidrológico arriba, entre los del departamento, no
+        # (test_indeterminado_amarillo_como_el_naranja_y_una_sola_vez)
+        i = _insumos(rios=[{**RIOS[0], "avisos_lluvia": []}])
+        self.assertEqual(i["rio_vigilado"], {"nombre": "Río Mashcón", "nivel": "sin_senales", "senales": [],
+                                             "medicion_ana": True})
+        texto = "Cajamarca: aviso naranja de SENAMHI por lluvias; el río Mashcón, sin señales de crecida."
+        self.assertEqual(tarea.validar(texto, i), texto)
+
 
 # ---------------------------------------------------------------------------------------
 # Qué se escribe para un departamento
@@ -862,14 +871,39 @@ class TestAvisoHidrologico(unittest.TestCase):
         self.assertEqual(i["nivel"], "aviso")
         self.assertEqual(i["rio_vigilado"]["nivel"], "sin_senales")
         self.assertNotIn("N.º 1935", tarea.titular_reglas(i)[1])
+        # pero los hechos del modelo no dejan al río sin señales al lado de su propio aviso rojo: dicen que va arriba
+        self.assertEqual(i["rio_vigilado"]["hidro_arriba"], [1935])
+        hechos = tarea.hechos(i)
+        self.assertIn("- Río vigilado Río Mashcón: su aviso hidrológico de SENAMHI N.º 1935 ya va arriba, con los del "
+                      "departamento (no se cuenta dos veces); fuera de él, sin otras señales\n", hechos)
+        self.assertNotIn("sin señales", hechos)
+        # con otras señales, el nivel del río es el de ellas (sin contar el aviso de arriba) y se dice igual
+        con_lluvia = _insumos(alertas=[mashcon], rios=[{**rios[0], "avisos_lluvia": RIOS[0]["avisos_lluvia"]}])
+        self.assertEqual((con_lluvia["nivel"], con_lluvia["rio_vigilado"]["nivel"], con_lluvia["rio_vigilado"]["hidro_arriba"]),
+                         ("aviso", "atentos", [1935]))
+        self.assertIn("- Río vigilado Río Mashcón: su aviso hidrológico de SENAMHI N.º 1935 ya va arriba, con los del "
+                      "departamento (no se cuenta dos veces); fuera de él, nivel atentos: tiene aviso naranja de SENAMHI "
+                      "por lluvias sobre su cuenca\n", tarea.hechos(con_lluvia))
         # por número aunque el río no se reconozca en el texto del aviso
         sin_rio = {**mashcon, "detalle": "Aviso hidrológico vigente"}
-        self.assertEqual(_insumos(alertas=[sin_rio], rios=rios)["rio_vigilado"]["nivel"], "sin_senales")
+        rio = _insumos(alertas=[sin_rio], rios=rios)["rio_vigilado"]
+        self.assertEqual((rio["nivel"], rio["hidro_arriba"]), ("sin_senales", [1935]))
+        # dos avisos del río ya contados
+        dos = [{"numero": n, "nivel": 4, "sentido": "crecida", "fin": None} for n in (1936, 1935)]
+        otro = {**mashcon, "referencia": "SENAMHI hidro N.º 1936"}
+        i = _insumos(alertas=[mashcon, otro], rios=[{**rios[0], "avisos_hidro": dos}])
+        self.assertEqual(i["rio_vigilado"]["hidro_arriba"], [1935, 1936])
+        self.assertIn("- Río vigilado Río Mashcón: sus avisos hidrológicos de SENAMHI N.º 1935 y 1936 ya van arriba, con "
+                      "los del departamento (no se cuentan dos veces); fuera de ellos, sin otras señales\n", tarea.hechos(i))
 
     def test_el_rio_vigilado_sube_el_nivel_del_departamento(self):
         rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 1940, "nivel": 3, "sentido": "crecida", "fin": None}]}]
         i = _insumos(alertas=[], rios=rios)
         self.assertEqual((i["nivel"], i["rio_vigilado"]["nivel"]), ("alerta", "alerta"))
+        # nada suyo va arriba: los insumos no cambian de forma (ni la huella) y los hechos lo dicen como siempre
+        self.assertNotIn("hidro_arriba", i["rio_vigilado"])
+        self.assertIn("- Río vigilado Río Mashcón: nivel alerta: tiene aviso hidrológico naranja de SENAMHI (N.º 1940)\n",
+                      tarea.hechos(i))
         titular, detalle = tarea.titular_reglas(i)
         self.assertTrue(titular.startswith("Cajamarca: Río Mashcón tiene aviso hidrológico naranja de SENAMHI (N.º 1940)."),
                         titular)
@@ -886,6 +920,28 @@ class TestAvisoHidrologico(unittest.TestCase):
         self.assertIn("que no dice si el río crece o baja", i["rio_vigilado"]["senales"][0])
         rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 70483, "nivel": 4, "sentido": "descenso"}]}]
         self.assertEqual(_insumos(alertas=[], rios=rios)["rio_vigilado"]["nivel"], "sin_senales")
+
+    def test_indeterminado_solo_por_el_rio_vigilado_el_corto_lo_aclara(self):
+        # sin su fila en alerta (p. ej. un aviso sin departamento) el aviso que no dice si el río crece o baja cuenta
+        # solo por el río vigilado: el corto, que es el cuerpo del push, no lo deja como si fuera de crecida
+        for nivel, color in ((2, "amarillo"), (3, "naranja"), (4, "rojo")):
+            with self.subTest(color=color):
+                rios = [{**RIOS[0], "avisos_lluvia": [],
+                         "avisos_hidro": [{"numero": 1700, "nivel": nivel, "sentido": "indeterminado", "fin": None}]}]
+                i = _insumos(alertas=[], rios=rios)
+                self.assertEqual((i["nivel"], i["rio_vigilado"]["nivel"]), ("aviso", "atentos"))
+                titular, _ = tarea.titular_reglas(i)
+                self.assertTrue(titular.startswith(f"Cajamarca: Río Mashcón tiene aviso hidrológico {color} de SENAMHI "
+                                                   "(N.º 1700), que no dice si el río crece o baja."), titular)
+                corto = tarea.titular_corto(i)
+                self.assertEqual(corto, f"Cajamarca: Río Mashcón tiene aviso hidrológico {color} de SENAMHI (no dice si "
+                                        "crece o baja).")
+                for texto in (titular, corto):
+                    self.assertEqual(tarea.validar(texto, i), texto)
+        # el de crecida sigue sin la aclaración (test_el_rio_vigilado_sube_el_nivel_del_departamento)
+        rios = [{**RIOS[0], "avisos_lluvia": [], "avisos_hidro": [{"numero": 1700, "nivel": 2, "sentido": "crecida"}]}]
+        self.assertEqual(tarea.titular_corto(_insumos(alertas=[], rios=rios)),
+                         "Cajamarca: Río Mashcón tiene aviso hidrológico amarillo de SENAMHI.")
 
     def test_un_aviso_que_todavia_no_empieza_no_cuenta_en_el_rio_vigilado(self):
         # rio_senal trae el aviso desde que se emite; su alerta (desde = inicio) no se ve en alerta_actual hasta
@@ -931,6 +987,47 @@ class TestAvisoHidrologico(unittest.TestCase):
         i = _insumos("Loreto", alertas=[alerta, otro], rios=[])
         self.assertTrue(tarea.titular_reglas(i)[0].startswith(
             "Loreto: 2 avisos hidrológicos de SENAMHI (el más alto, rojo, sin decir si el río crece o baja)."))
+
+    def test_indeterminado_amarillo_como_el_naranja_y_una_sola_vez(self):
+        # rios.py escribe la fila 'aviso' de un aviso indeterminado de cualquier color, también la del amarillo: el
+        # titular lo dice una sola vez (por el departamento) aunque el río vigilado lo traiga en rio_senal, como un naranja
+        for nivel, color in ((2, "amarillo"), (3, "naranja")):
+            with self.subTest(color=color):
+                f = FilaAviso(ca=70700, ce="220213", ce_api="220213", numero=1700, vigente=True, inicio_dia=HOY,
+                              titulo="SITUACIÓN ACTUAL DEL NIVEL DEL RÍO MASHCÓN - ESTACIÓN MASHCÓN",
+                              fin_dia=HOY + timedelta(days=1), duracion_h=None, nivel=nivel, sentido="indeterminado",
+                              rio="MASHCÓN", estacion="MASHCÓN")
+                alerta = {**HIDRO, "zona": "Cajamarca", "referencia": "SENAMHI hidro N.º 1700", "nivel": "aviso",
+                          "detalle": tarea_rios.detalle_alerta(f, {}, nivel, "indeterminado"), "lat": -7.10, "lon": -78.40}
+                rios = [{**RIOS[0], "avisos_lluvia": [],
+                         "avisos_hidro": [{"numero": 1700, "nivel": nivel, "sentido": "indeterminado", "fin": None}]}]
+                i = _insumos(alertas=[alerta], rios=rios)
+                self.assertEqual((i["nivel"], i["etiqueta"], i["alertas_oficiales"]), ("aviso", "Aviso", 1))
+                self.assertEqual(i["rio_vigilado"]["nivel"], "sin_senales")
+                [h] = i["avisos_hidro"]
+                self.assertEqual((h["color"], h["rio"], h.get("sin_sentido"), h["parcial"]), (color, "Mashcón", True, False))
+                titular, detalle = tarea.titular_reglas(i)
+                self.assertTrue(titular.startswith(f"Cajamarca: aviso hidrológico {color} de SENAMHI por el río Mashcón, "
+                                                   "que no dice si el río crece o baja."), titular)
+                for texto in (titular, detalle):
+                    self.assertEqual(texto.count("aviso hidrológico"), 1, texto)
+                self.assertNotIn("N.º 1700", detalle)
+                corto = tarea.titular_corto(i)
+                self.assertEqual(corto, f"Cajamarca: aviso hidrológico {color} de SENAMHI por el río Mashcón (no dice si "
+                                        "crece o baja).")
+                for texto in (titular, corto):
+                    self.assertEqual(tarea.validar(texto, i), texto)
+                # el río vigilado no lo vuelve a contar, pero los hechos del modelo no lo dejan sin señales al lado de la
+                # línea de su aviso, y un texto del modelo que lo diga se descarta (nunca falsa calma)
+                self.assertEqual(i["rio_vigilado"]["hidro_arriba"], [1700])
+                hechos = tarea.hechos(i)
+                self.assertIn("- Río vigilado Río Mashcón: su aviso hidrológico de SENAMHI N.º 1700 ya va arriba, con los "
+                              "del departamento (no se cuenta dos veces); fuera de él, sin otras señales\n", hechos)
+                self.assertNotIn("sin señales", hechos)
+                with self.assertRaises(tarea.RespuestaInvalida) as ctx:
+                    tarea.validar(f"Cajamarca: aviso hidrológico {color} de SENAMHI por el río Mashcón; el río sigue sin "
+                                  "señales de crecida.", i)
+                self.assertIn("sin señales", str(ctx.exception))
 
     def test_sin_rio_en_el_detalle_de_rios_py(self):
         f = FilaAviso(ca=67552, ce="220213", ce_api="220213", numero=12, titulo="AVISO", vigente=True, inicio_dia=HOY,

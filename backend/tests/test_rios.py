@@ -432,12 +432,13 @@ class TestTarea(_ConTarea):
                     detalles={**detalles, _url(3000, NAPO): _detalle(3000)})
         self.assertEqual(self.web.pedidos[3], _url(3000, NAPO))
 
-    def _enapu(self):
+    def _enapu(self, nivel=3):
         """
         El aviso 1649 de Enapu Perú ("SITUACIÓN ACTUAL ..."), vigente el 19-10-2026, y esa hora. La API
         publica la estación como '47252718' (ENAPU); la BD la guarda como '240102', el código de la web vieja.
+        nivel: el de la lista (el aviso real es naranja).
         """
-        fila = _vigente(70615, ce=ENAPU, numero=1649, ini="13/10/2026 06:00", fin="20/10/2026 12:00", nivel=3,
+        fila = _vigente(70615, ce=ENAPU, numero=1649, ini="13/10/2026 06:00", fin="20/10/2026 12:00", nivel=nivel,
                         titulo=TITULO_SITUACION)
         ahora = datetime(2026, 10, 19, 23, 0, tzinfo=timezone.utc)
         return _web([fila], ahora=ahora), ahora
@@ -468,11 +469,27 @@ class TestTarea(_ConTarea):
 
     def test_sin_detalle_o_sin_leyenda_clara_queda_indeterminado(self):
         web, ahora = self._enapu()
-        # sin tiempo para el detalle: el latido lo cuenta como indeterminado (no enciende nada)
+        # sin tiempo para el detalle: el latido lo cuenta como indeterminado y su alerta es 'aviso' (no indica si es
+        # crecida o descenso, pero no se calla)
         with mock.patch.object(tarea, "PLAZO_S", -1):
             conn, resumen = self.correr(web=web, ahora=ahora)
         self.assertEqual(resumen["indeterminados"], [70615])
         self.assertEqual(conn.avisos[70615]["sentido"], "indeterminado")
+        [a] = conn.alertas
+        self.assertEqual((a["referencia"], a["nivel"], a["zona"], a["valor"], a["hasta"]),
+                         ("SENAMHI hidro N.º 1649", "aviso", "Cajamarca", None, datetime(2026, 10, 20, 12, tzinfo=HORA_PERU)))
+        self.assertEqual(a["detalle"], "SENAMHI emitió un aviso hidrológico naranja para el río Mashcón (estación "
+                                       "Mashcón); no indica si es crecida o descenso.")
+        self.assertEqual(resumen["alertas"], 1)
+        # el amarillo, igual: su fila 'aviso' con su color (antes no tenía fila)
+        amarillo, _ = self._enapu(nivel=2)
+        with mock.patch.object(tarea, "PLAZO_S", -1):
+            conn, resumen = self.correr(web=amarillo, ahora=ahora)
+        self.assertEqual(resumen["indeterminados"], [70615])
+        self.assertEqual([(a["referencia"], a["nivel"], a["detalle"]) for a in conn.alertas],
+                         [("SENAMHI hidro N.º 1649", "aviso", "SENAMHI emitió un aviso hidrológico amarillo para el río "
+                                                              "Mashcón (estación Mashcón); no indica si es crecida o "
+                                                              "descenso.")])
         # con detalle pero una leyenda que no habla ni de desborde ni de descenso: igual, y se anota con la
         # tendencia que marca SENAMHI (que la BD no usa para decidir)
         neutra = copy.deepcopy(D_ENAPU)
@@ -482,17 +499,19 @@ class TestTarea(_ConTarea):
         self.assertEqual(resumen["detalles"], [70615])
         self.assertEqual(resumen["indeterminados"], [70615])
         self.assertEqual(resumen["avisos"], ["detalle 70615 (aviso 1649): la leyenda no dice si es crecida o vaciante; "
-                                             "queda indeterminado (no enciende ningún río); SENAMHI marca tendencia "
+                                             "queda indeterminado (cuenta como aviso); SENAMHI marca tendencia "
                                              "de descenso"])
         [[d]] = conn.params(tarea.SQL_DETALLE)
         self.assertIsNone(d["sentido"])                     # coalesce(null, sentido): no se toca
         self.assertEqual(conn.avisos[70615]["sentido"], "indeterminado")
         self.assertEqual(conn.avisos[70615]["valor"], 108.66)   # el resto del detalle sí se guarda
+        self.assertEqual([(a["referencia"], a["nivel"], a["valor"]) for a in conn.alertas],
+                         [("SENAMHI hidro N.º 1649", "aviso", 108.66)])
         # sin tendencia tampoco
         del neutra["data"]["hydrologicalWarning"]["ascending"], neutra["data"]["hydrologicalWarning"]["ascendingName"]
         _, resumen = self.correr(web=web, detalles={_url(70615, ENAPU): _bytes(neutra)}, ahora=ahora)
         self.assertEqual(resumen["avisos"], ["detalle 70615 (aviso 1649): la leyenda no dice si es crecida o vaciante; "
-                                             "queda indeterminado (no enciende ningún río)"])
+                                             "queda indeterminado (cuenta como aviso)"])
 
     def test_titulo_explicito_manda_sobre_la_leyenda(self):
         # "INCREMENTO ..." con el detalle del Napo (leyenda de vaciante y ascending false): se deja crecida y se anota
@@ -938,27 +957,47 @@ class TestTarea(_ConTarea):
         vigentes = [
             _vigente(1, nivel=2, **hasta_19), _vigente(2, nivel=3, **hasta_19), _vigente(3, nivel=4, **hasta_19),
             _vigente(4, nivel=3, titulo=situacion_nivel, **hasta_19),       # leyenda neutra: indeterminado
-            _vigente(5, nivel=2, titulo=situacion_nivel, **hasta_19),       # indeterminado amarillo: sin alerta
+            _vigente(5, nivel=2, titulo=situacion_nivel, **hasta_19),       # indeterminado amarillo: también 'aviso'
             _vigente(6, nivel=4, titulo=situacion_nivel, **hasta_19),       # leyenda de vaciante: descenso
             _vigente(7, nivel=3, titulo="DESCENSO DEL NIVEL DEL RÍO MASHCÓN - ESTACIÓN MASHCÓN", **hasta_19),
+            _vigente(8, nivel=4, titulo=situacion_nivel, **hasta_19),       # indeterminado rojo: 'aviso' como tope
         ]
         detalles = {_url(ca, MASHCON): _detalle(ca, nivel=nivel, fin=fin_19) for ca, nivel in ((1, 2), (2, 3), (3, 4))}
         detalles[_url(4, MASHCON)] = _detalle(4, nivel=3, fin=fin_19, base=neutra)
         detalles[_url(5, MASHCON)] = _detalle(5, nivel=2, fin=fin_19, base=neutra)
         detalles[_url(6, MASHCON)] = _detalle(6, nivel=4, fin=fin_19, base=D_ENAPU)
         detalles[_url(7, MASHCON)] = _detalle(7, nivel=3, fin=fin_19)
+        detalles[_url(8, MASHCON)] = _detalle(8, nivel=4, fin=fin_19, base=neutra)
         alertas, conn, resumen = self._alertas(*vigentes, detalles=detalles)
+        # un indeterminado de cualquier color da su alerta con nivel 'aviso' (la zona del río queda en atentos en la
+        # web y en titular.py; en la app, el amarillo desde su cambio de diciembre de 2026); los de descenso siguen
+        # sin alerta
         self.assertEqual({ca: a["nivel"] for ca, a in alertas.items()},
-                         {1: "aviso", 2: "alerta", 3: "emergencia", 4: "aviso"})
-        self.assertEqual({ca: conn.avisos[ca]["sentido"] for ca in range(1, 8)},
+                         {1: "aviso", 2: "alerta", 3: "emergencia", 4: "aviso", 5: "aviso", 8: "aviso"})
+        self.assertFalse({6, 7} & set(alertas))
+        self.assertEqual({ca: conn.avisos[ca]["sentido"] for ca in range(1, 9)},
                          {1: "crecida", 2: "crecida", 3: "crecida", 4: "indeterminado", 5: "indeterminado",
-                          6: "descenso", 7: "descenso"})
+                          6: "descenso", 7: "descenso", 8: "indeterminado"})
+        self.assertEqual(resumen["indeterminados"], [4, 5, 8])
         self.assertTrue(alertas[4]["detalle"].startswith(
             "SENAMHI emitió un aviso hidrológico naranja para el río Mashcón (estación Mashcón); no indica si es crecida "
             "o descenso. Registró 30.17 m3/s (umbral rojo: 18 m3/s). Las potenciales áreas"), alertas[4]["detalle"])
+        self.assertTrue(alertas[5]["detalle"].startswith(
+            "SENAMHI emitió un aviso hidrológico amarillo para el río Mashcón (estación Mashcón); no indica si es crecida "
+            "o descenso. Registró 30.17 m3/s (umbral rojo: 18 m3/s). Las potenciales áreas"), alertas[5]["detalle"])
+        self.assertTrue(alertas[8]["detalle"].startswith(
+            "SENAMHI emitió un aviso hidrológico rojo para el río Mashcón (estación Mashcón); no indica si es crecida "
+            "o descenso. Registró 30.17 m3/s (umbral rojo: 18 m3/s). Las potenciales áreas"), alertas[8]["detalle"])
         # el rojo dice además qué significa ese nivel; el amarillo y el naranja no
         self.assertIn("Se espera desborde del río", alertas[3]["detalle"])
-        self.assertNotIn("Se espera desborde del río", alertas[2]["detalle"])
+        for ca in (1, 2):
+            self.assertNotIn("Se espera desborde del río", alertas[ca]["detalle"])
+        # sin sentido conocido, igual: el rojo termina con su leyenda (aquí la neutra) y el amarillo y el naranja no
+        # la traen
+        self.assertTrue(alertas[8]["detalle"].endswith(". Indica condiciones del río con tendencia en su nivel."),
+                        alertas[8]["detalle"])
+        for ca in (4, 5):
+            self.assertNotIn("Indica condiciones del río", alertas[ca]["detalle"])
         self.assertTrue(alertas[3]["detalle"].startswith("SENAMHI emitió un aviso hidrológico rojo por crecida del río "
                                                          "Mashcón (estación Mashcón). Registró 30.17 m3/s (umbral "
                                                          "rojo: 18 m3/s). Las potenciales áreas"), alertas[3]["detalle"])
@@ -966,7 +1005,7 @@ class TestTarea(_ConTarea):
             self.assertLessEqual(len(a["detalle"]), tarea.MAX_DETALLE_ALERTA)
             self.assertEqual((a["zona"], a["lat"], a["lon"], a["estaciones"]), ("Cajamarca", None, None, [MASHCON]))
             self.assertEqual(a["hasta"], datetime(2026, 12, 19, 16, tzinfo=HORA_PERU))
-        self.assertEqual(resumen["alertas"], 4)
+        self.assertEqual(resumen["alertas"], 6)
 
     def test_situacion_actual_del_caudal_es_crecida(self):
         # sin detalle (no hubo tiempo), el trigger ya lo deja en crecida: alerta con su nivel
