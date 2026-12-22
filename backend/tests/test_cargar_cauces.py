@@ -4,14 +4,21 @@ normalización y comodín de nombres, parseo de respuestas reales de GeoSNIRH (m
 tests/muestras/ana_rios_*.json), emparejamiento por nombre + cercanía, unión de tramos, recorte,
 validación, copias en disco y el --aplicar con la BD simulada. También los ríos sin estación
 (bloque solo_trazo: búsqueda desde su punto, validación a 2000 m, fila sin estaciones) y la opción
-excluir_cerca_de (corte de lo que repite otro río y de los pedazos sueltos, que se conserva al
-recargar la copia), con el alias y las copias reales del repo. Sin red ni psycopg: emparejar toma
-ana_rios._bajar al llamar y las pruebas lo reemplazan.
+excluir_cerca_de (corte de lo que repite otro río o el trazo de rio_vigilado y de los pedazos sueltos,
+que se conserva al recargar la copia), con el alias y las copias reales del repo. Las estaciones: las
+de ANA de 90 días de lectura_caudal, los avisos sin fila en la tabla estacion con la coordenada de la
+red hidrométrica de SENAMHI (hidro_senamhi_estacion), las estaciones de la red sin aviso, el bloque
+estaciones_senamhi que fija el río de un código, la opción sigue_por (el San Juan sigue por el Chico
+y el Matagente hasta el mar), la opción quitar_sueltos (el pedazo suelto del registro del San Juan) y
+los km de una orilla de la Carta Nacional, que dibuja los ríos anchos con las dos. Sin red ni psycopg:
+emparejar toma ana_rios._bajar al llamar y las pruebas lo reemplazan.
 """
 import io
 import json
 import logging
+import math
 import tempfile
+import tracemalloc
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -220,6 +227,97 @@ class TestGeometria(unittest.TestCase):
             {"geometry": {"type": "MultiLineString", "coordinates": [linea, [[0, 0]]]}},
             {"geometry": {"type": "LineString", "coordinates": otro}}, {"geometry": None}]}), [linea, otro])
 
+    def test_km_dos_orillas(self):
+        # la Carta Nacional dibuja los ríos anchos con las dos orillas: dos líneas a 99 m
+        izq = _linea(-78.0, -7.0, -78.0, -7.1, n=11)                  # 11,12 km hacia el sur
+        der = _linea(-78.0009, -7.0, -78.0009, -7.1, n=11)            # la otra orilla, 99 m al oeste
+        largo = cc.longitud_km([izq])
+        self.assertAlmostEqual(cc.km_dos_orillas([izq, der]), 2 * largo, delta=0.01)
+        self.assertEqual(cc.km_dos_orillas([izq]), 0.0)
+        # a 331 m ya no es la otra orilla
+        self.assertEqual(cc.km_dos_orillas([izq, _linea(-78.003, -7.0, -78.003, -7.1, n=11)]), 0.0)
+        # media orilla: la mitad de abajo de izq y toda la otra; de izq, 99 m más arriba de la punta de la otra,
+        # mientras le queda al costado (a 45° o más: sin mirar al costado serían 109 m, hasta 150 m de la punta)
+        media = _linea(-78.0009, -7.05, -78.0009, -7.1, n=6)
+        self.assertAlmostEqual(cc.km_dos_orillas([izq, media]), 2 * largo / 2 + 0.099, delta=0.002)
+        # el cauce que sigue queda adelante y un afluente llega de frente: no cuentan aunque corran a menos de 150 m
+        sigue = _linea(-78.0, -7.1, -78.0, -7.2, n=11)                # empieza donde acaba izq
+        afluente = _linea(-78.02, -7.05, -78.0, -7.05)                # llega a la mitad de izq
+        self.assertEqual(cc.km_dos_orillas([izq, sigue, afluente]), 0.0)
+
+    def test_km_dos_orillas_pedazos_de_una_linea(self):
+        # la Carta Nacional parte un cauce en pedazos, pegados o con huecos: el que sigue queda adelante, no al
+        # costado, aunque esté a menos de 150 m (contaban como otra orilla: 7 km de 7 km)
+        d = 0.00063                                                   # 70 m de latitud
+        pegados = [[[-78.0, round(-7.0 - k * d, 6)], [-78.0, round(-7.0 - (k + 1) * d, 6)]] for k in range(100)]
+        con_huecos = [[[-78.0, round(-7.0 - k * (d + 0.00018), 6)], [-78.0, round(-7.0 - k * (d + 0.00018) - d, 6)]]
+                      for k in range(100)]                            # 20 m entre uno y otro
+        self.assertAlmostEqual(cc.longitud_km(pegados), 7.0, delta=0.01)
+        self.assertEqual(cc.km_dos_orillas(pegados), 0.0)
+        self.assertEqual(cc.km_dos_orillas(con_huecos), 0.0)
+        # también en curva: pedazos de 23 m sobre un arco de 300 m de radio
+        r, c = 300 / 111_320, math.cos(math.radians(7))
+        arco = [[round(-78.0 + r * math.cos(k * math.pi / 40) / c, 6), round(-7.0 + r * math.sin(k * math.pi / 40), 6)]
+                for k in range(41)]
+        self.assertEqual(cc.km_dos_orillas([arco[k:k + 2] for k in range(40)]), 0.0)
+
+    def test_km_dos_orillas_corren_juntas(self):
+        # cada una corre al menos 300 m (JUNTO_M) al costado de la otra: un pedazo más corto junto a la orilla no
+        # es la otra orilla; con 310 m cuentan el pedazo y lo de izq que lo tiene al costado (99 m más a cada lado)
+        izq = _linea(-78.0, -7.0, -78.0, -7.1, n=11)
+
+        def corta(metros):
+            return [[-78.0009, -7.05], [-78.0009, round(-7.05 - metros / 111_000, 6)]]
+
+        self.assertEqual(cc.km_dos_orillas([izq, corta(290)]), 0.0)
+        self.assertAlmostEqual(cc.km_dos_orillas([izq, corta(310)]), 2 * 0.309 + 0.198, delta=0.005)
+
+    def test_km_dos_orillas_desde_un_nudo(self):
+        # las dos orillas o los dos brazos de una isla salen del mismo nudo: se tocan y cuentan igual (las líneas
+        # que se tocaban no contaban: el San Juan, el Huancabamba y el Zapatilla quedaban largos)
+        izq = _linea(-78.0, -7.0, -78.0, -7.1, n=11)
+        largo = cc.longitud_km([izq])
+        der = [[-78.0, -7.0], [-78.0009, -7.001]] + _linea(-78.0009, -7.01, -78.0009, -7.1, n=10)
+        self.assertAlmostEqual(cc.km_dos_orillas([izq, der]), 2 * largo, delta=0.1)
+        brazo = [[-78.0, -7.02], [-78.0009, -7.021]] + _linea(-78.0009, -7.03, -78.0009, -7.07, n=5) + [[-78.0, -7.071]]
+        self.assertAlmostEqual(cc.km_dos_orillas([izq, brazo]), 2 * cc.longitud_km([brazo]), delta=0.1)
+
+    def test_km_dos_orillas_contorno(self):
+        # una sola línea que baja por una orilla y sube por la otra (puntas a 99 m): un contorno, como el San
+        # Alejandro de la Carta Nacional; se mira contra sí misma con lo que queda a más de 300 m de recorrido:
+        # cuenta todo menos 150 m de cada orilla junto a las puntas y 100 m junto a la vuelta (no contaba nada)
+        izq = _linea(-78.0, -7.0, -78.0, -7.1, n=11)
+        largo = cc.longitud_km([izq])
+        contorno = izq + _linea(-78.0009, -7.1, -78.0009, -7.0, n=11)
+        self.assertAlmostEqual(cc.km_dos_orillas([contorno]), 2 * largo - 0.5, delta=0.01)
+        # una línea abierta (puntas a 5,6 km) no se mira contra sí misma: un meandro que vuelve es el mismo cauce
+        horquilla = izq + _linea(-78.0009, -7.1, -78.0009, -7.05, n=6)
+        self.assertEqual(cc.km_dos_orillas([horquilla]), 0.0)
+        # con abiertas=True es al revés: la abierta se mira contra sí misma (las dos mitades de abajo menos unos 100 m
+        # de cada una junto a la vuelta, y 99 m de izq más arriba de la punta) y el contorno no
+        self.assertAlmostEqual(cc.km_dos_orillas([horquilla], abiertas=True), largo - 0.2 + 0.099, delta=0.01)
+        self.assertEqual(cc.km_dos_orillas([contorno], abiertas=True), 0.0)
+
+    def test_km_dos_orillas_segmentos_largos(self):
+        # cada segmento se anota en las celdas por las que pasa, no en todas las de su caja: dos orillas de un solo
+        # segmento de 63 km en diagonal, a 102 m (con la caja eran ~88 000 celdas y unos 45 MB; con una punta perdida
+        # en [0, 0] o lat y lon invertidas, cientos de millones de celdas)
+        izq = [[-78.0, -7.0], [-77.6, -7.4]]
+        der = [[-77.9987, -7.0], [-77.5987, -7.4]]
+        ya = tracemalloc.is_tracing()
+        if not ya:
+            tracemalloc.start()
+        tracemalloc.reset_peak()
+        antes = tracemalloc.get_traced_memory()[0]
+        try:
+            dobles = cc.km_dos_orillas([izq, der], paso_m=100)
+            pico = tracemalloc.get_traced_memory()[1] - antes
+        finally:
+            if not ya:
+                tracemalloc.stop()
+        self.assertAlmostEqual(dobles, 2 * cc.longitud_km([izq]), delta=0.3)
+        self.assertLess(pico, 5_000_000)
+
 
 CAUDAL = [
     {"rio": "Rímac", "departamento": "Lima", "estacion": "Chosica", "lat": -11.92986, "lon": -76.68964},
@@ -251,6 +349,17 @@ AVISOS = [
 ]
 VIGILADOS = [{"id": "mashcon", "rio_ana": "Mashcon", "estacion_ana": "Mashcón"}]
 ALIAS = {"rios": {"titicaca": {"sin_trazo": "Es el lago Titicaca: no hay cauce."}}, "senamhi": {"biavo": "biabo"}}
+# red hidrométrica de SENAMHI (hidro_senamhi_estacion, con la coordenada de la tabla estacion si falta)
+RED = [
+    {"codigo": "210503", "nombre": "PUENTE EGUIGUREN", "rio": "Piura", "departamento": None, "lat": -5.18792, "lon": -80.625},
+    {"codigo": "212607", "nombre": "PUENTE HUACHIPA", "rio": "Rímac", "departamento": "Lima", "lat": -12.01283, "lon": -76.89542},
+    {"codigo": "260501", "nombre": "LIMBANI", "rio": "Limbani", "departamento": "Puno", "lat": -14.1522, "lon": -69.6907},
+    {"codigo": "47265686", "nombre": "SIBAYO", "rio": "Colca", "departamento": "Arequipa", "lat": -15.494169, "lon": -71.463688},
+    {"codigo": "47278214", "nombre": "CHOSICA", "rio": "Rímac", "departamento": "Lima", "lat": -11.92986, "lon": -76.68964},
+    {"codigo": "999001", "nombre": "OTRA BIAVO", "rio": "Biavo", "departamento": "San Martín", "lat": -7.1, "lon": -76.5},
+    {"codigo": "999002", "nombre": "SIN COORDENADA", "rio": "Sama", "departamento": "Tacna", "lat": None, "lon": None},
+    {"codigo": "999003", "nombre": "SIN RIO", "rio": None, "departamento": "Lima", "lat": -12.0, "lon": -77.0},
+]
 
 
 class TestObjetivos(unittest.TestCase):
@@ -291,6 +400,124 @@ class TestObjetivos(unittest.TestCase):
         self.assertFalse(por["biabo"].solo_senamhi)
         por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, AVISOS, VIGILADOS, ALIAS)[0]}
         self.assertIn("biavo", por)
+
+    def test_estaciones_de_ana_homonimas(self):
+        # el aviso de SAN PEDRO del Charanal (47E08444) se iba al San Pedro del Santa (la última homónima), a
+        # 440 km, y el Santa lo soltaba: entre homónimas manda el río del título o, si no, la más cercana
+        avisos = AVISOS + [{"ce": "47E08444", "titulo": "INCREMENTO DEL CAUDAL DEL RÍO CHARANAL - ESTACIÓN SAN PEDRO",
+                            "n": 1, "nombre": "SAN PEDRO", "departamento": "Piura", "lat": -5.07954, "lon": -80.0162}]
+        red = [{"codigo": "999004", "nombre": "SAN PEDRO", "rio": "Quebrada Otra", "departamento": "Áncash",
+                "lat": -9.61, "lon": -77.51}]
+        por = {o.rio_ana: o for o in cc.armar_objetivos(CAUDAL, avisos, VIGILADOS, ALIAS, red)[0]}
+        self.assertEqual((por["charanal"].ces, por["santa"].ces), (["47E08444"], ["999004"]))
+        # sin el río del título ni coordenada no se elige ninguna
+        avisos = AVISOS + [{"ce": "47E08445", "titulo": "INCREMENTO DEL CAUDAL DEL RÍO OTRO - ESTACIÓN SAN PEDRO",
+                            "n": 1, "nombre": None, "departamento": None, "lat": None, "lon": None}]
+        por, notas = cc.armar_objetivos(CAUDAL, avisos, VIGILADOS, ALIAS)
+        self.assertFalse(any("47E08445" in o.ces for o in por))
+        self.assertTrue(any(n.startswith("SENAMHI 47E08445 ('OTRO - SAN PEDRO')") for n in notas))
+
+    def test_ana_de_90_dias_y_el_nombre_mas_nuevo(self):
+        # caudal_actual solo guarda ayer y hoy (vacía desde que ANA no le responde al worker): las estaciones de
+        # ANA salen de la última lectura de cada una en 90 días de lectura_caudal
+        sql = " ".join(cc.SQL_CAUDAL.split())
+        self.assertEqual(cc.DIAS_ANA, 90)
+        self.assertTrue(sql.startswith("select rio, departamento, estacion, lat, lon, fecha from ("), sql)
+        self.assertIn("distinct on (estacion, rio)", sql)
+        self.assertIn("from lectura_caudal where rio is not null and fecha >= (now() at time zone 'America/Lima')::date - 90",
+                      sql)
+        self.assertIn("order by estacion, rio, fecha desc, hora desc", sql)
+        # ANA escribió 'Santa Ana' el río de su estación Santa Ana hasta el 01-12-2026 y 'Corpacancha' desde el
+        # 18-12: con el alias es una fila y una estación. Si un mismo río llega escrito de dos formas, manda la
+        # lectura más nueva (rio_cauce_senal y guardar.py cruzan caudal_actual por el río exacto)
+        santa_ana = {"departamento": "Junín", "estacion": "Santa Ana", "lat": -11.357646, "lon": -76.186558}
+        socsi = {"departamento": "Lima", "estacion": "Socsi", "lat": -13.0283, "lon": -76.19453}
+        caudal = [{**santa_ana, "rio": "Santa Ana", "fecha": "2026-12-01"}, {**santa_ana, "rio": "Corpacancha", "fecha": "2026-12-18"},
+                  {**socsi, "rio": "Canete", "fecha": "2026-10-02"}, {**socsi, "rio": "Cañete", "fecha": "2026-12-01"}]
+        alias = {**ALIAS, "ana": {"santa_ana": "corpacancha"}}
+        for filas in (caudal, caudal[::-1]):
+            por = {o.rio_ana: o for o in cc.armar_objetivos(filas, [], [], alias)[0]}
+            self.assertEqual(sorted(por), ["canete", "corpacancha"])
+            self.assertEqual((por["corpacancha"].rio, por["corpacancha"].estaciones), ("Corpacancha", ["Santa Ana"]))
+            self.assertEqual((por["canete"].rio, por["canete"].estaciones), ("Cañete", ["Socsi"]))
+        self.assertEqual(sorted(o.rio_ana for o in cc.armar_objetivos(caudal, [], [], ALIAS)[0]),
+                         ["canete", "corpacancha", "santa_ana"])
+
+    def test_red_hidrometrica(self):
+        objetivos, notas = cc.armar_objetivos(CAUDAL, AVISOS, VIGILADOS, ALIAS, RED)
+        por = {o.rio_ana: o for o in objetivos}
+        # 210503 no está en la tabla estacion: con la coordenada de la red ya no queda fuera
+        p = por["piura"]
+        self.assertEqual((p.rio, p.estaciones, p.ces, p.solo_senamhi), ("Piura", [], ["210503"], True))
+        self.assertEqual((p.anclas[0].nombre, p.anclas[0].lat, p.anclas[0].lon), ("PUENTE EGUIGUREN", -5.18792, -80.625))
+        self.assertIn("SENAMHI: 1 estaciones de los avisos sin fila en la tabla estacion toman la coordenada de "
+                      "hidro_senamhi_estacion: 210503", notas)
+        self.assertFalse(any("210503" in n and "no se busca" in n for n in notas))
+        # una estación de la red sin aviso entra por el río de su catálogo; la que ya entró por su aviso no se repite
+        self.assertEqual((por["rimac"].estaciones, por["rimac"].ces), (["Chosica", "San Mateo"], ["47278214", "212607"]))
+        # río solo de la red: el nombre de su catálogo y su departamento
+        lim = por["limbani"]
+        self.assertEqual((lim.rio, lim.estaciones, lim.ces, lim.departamentos, lim.solo_senamhi),
+                         ("Limbani", [], ["260501"], {"Puno"}, True))
+        self.assertEqual((por["colca"].rio, por["colca"].ces), ("Colca", ["47265686"]))
+        # el alias de SENAMHI vale también para el río del catálogo ('Biavo' -> biabo)
+        self.assertEqual(por["biabo"].ces, ["221804", "999001"])
+        # sin coordenada no hay dónde buscar (se dice); sin río no se busca
+        self.assertIn("hidro_senamhi_estacion: 1 estaciones con río y sin coordenada no se buscan: 999002", notas)
+        self.assertNotIn("sama", por)
+        self.assertFalse(any("999003" in o.ces for o in objetivos))
+
+    def test_aviso_sin_ana_toma_la_coordenada_de_la_red(self):
+        # sin ninguna estación de ANA (ANA caída) el aviso de Shanao igual tiene dónde buscar el Mayo
+        avisos = [{"ce": "210006", "titulo": "INCREMENTO DEL NIVEL DEL RÍO MAYO - ESTACIÓN SHANAO", "n": 3,
+                   "nombre": None, "departamento": None, "lat": None, "lon": None}]
+        red = [{"codigo": "210006", "nombre": "SHANAO", "rio": "Mayo", "departamento": "San Martín",
+                "lat": -6.41291, "lon": -76.60001}]
+        objetivos, notas = cc.armar_objetivos([], avisos, [], ALIAS, red)
+        [o] = objetivos
+        self.assertEqual((o.rio_ana, o.rio, o.ces, o.departamentos), ("mayo", "Mayo", ["210006"], {"San Martín"}))
+        self.assertEqual((o.anclas[0].nombre, o.anclas[0].lat), ("SHANAO", -6.41291))
+        # sin la red: la nota de siempre, ahora nombrando las dos fuentes de coordenada
+        objetivos, notas = cc.armar_objetivos([], avisos, [], ALIAS)
+        self.assertEqual(objetivos, [])
+        self.assertIn("SENAMHI 210006 ('MAYO - SHANAO'): río sin estación de ANA y sin coordenada en la tabla estacion "
+                      "ni en hidro_senamhi_estacion: no se busca", notas)
+
+    def test_estaciones_senamhi_fija_el_rio(self):
+        # ANA llama Sibayo a su estación del Llapa; SENAMHI pone la suya (47265686) en el Colca. Canal Uchusuma
+        # (215000) es la estación de ANA del 'Ushusuma'; el 'Uchusuma' del catálogo es el de Cerro Blanco, a 33,6 km
+        caudal = CAUDAL + [
+            {"rio": "Llapa", "departamento": "Arequipa", "estacion": "Sibayo", "lat": -15.494169, "lon": -71.46369},
+            {"rio": "Ushusuma", "departamento": "Tacna", "estacion": "Canal Uchusuma", "lat": -17.5807, "lon": -69.6264},
+            {"rio": "Uchusuma", "departamento": "Tacna", "estacion": "Cerro Blanco", "lat": -17.9684, "lon": -70.1522}]
+        red = RED + [{"codigo": "215000", "nombre": "CANAL UCHUSUMA", "rio": "Uchusuma", "departamento": "Tacna",
+                      "lat": -17.5807, "lon": -69.6264}]
+        por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, AVISOS, VIGILADOS, ALIAS, red)[0]}
+        self.assertEqual(por["llapa"].ces, ["47265686"])            # por el nombre de la estación de ANA
+        self.assertEqual(por["uchusuma"].ces, ["215000"])           # por el río del catálogo
+        self.assertNotIn("colca", por)
+        alias = {**ALIAS, "estaciones_senamhi": {"47265686": {"rio": "colca", "nota": "Sibayo"}, "215000": "ushusuma"}}
+        por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, AVISOS, VIGILADOS, alias, red)[0]}
+        self.assertEqual((por["llapa"].estaciones, por["llapa"].ces), (["Sibayo"], []))
+        self.assertEqual((por["colca"].rio, por["colca"].ces, por["colca"].solo_senamhi), ("Colca", ["47265686"], True))
+        self.assertEqual((por["ushusuma"].estaciones, por["ushusuma"].ces), (["Canal Uchusuma"], ["215000"]))
+        self.assertEqual(por["uchusuma"].ces, [])
+        # también manda sobre el título de un aviso: si Puente Lutis (210803) avisara por el 'RÍO SANGANA', iría
+        # al La Leche de la capa y no a un río 'sangana' solo de SENAMHI
+        avisos = AVISOS + [{"ce": "210803", "titulo": "INCREMENTO DEL CAUDAL DEL RÍO SANGANA - ESTACIÓN PUENTE LUTIS", "n": 1,
+                            "nombre": "PUENTE LUTIS", "departamento": "Cajamarca", "lat": -6.34723, "lon": -79.3416}]
+        caudal = CAUDAL + [{"rio": "La Leche", "departamento": "Lambayeque", "estacion": "Puchaca",
+                            "lat": -6.373167, "lon": -79.466972}]
+        por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, avisos, VIGILADOS, ALIAS)[0]}
+        self.assertEqual((por["sangana"].ces, por["la_leche"].ces), (["210803"], []))
+        alias = {**ALIAS, "estaciones_senamhi": {"210803": {"rio": "la_leche"}}}
+        por = {o.rio_ana: o for o in cc.armar_objetivos(caudal, avisos, VIGILADOS, alias)[0]}
+        self.assertNotIn("sangana", por)
+        self.assertEqual((por["la_leche"].ces, por["la_leche"].departamentos), (["210803"], {"Cajamarca", "Lambayeque"}))
+        # rios_fijos: {"rio": ...} o el río solo; lo demás no fija nada
+        self.assertEqual(cc.rios_fijos({"estaciones_senamhi": {"1": {"rio": "Río Colca"}, "2": "la_leche", "3": {"nota": "x"},
+                                                               "4": ""}}), {"1": "colca", "2": "la_leche"})
+        self.assertEqual(cc.rios_fijos({}), {})
 
 
 MOCHE = {"nombre": "Río Moche", "punto": [-8.13, -79.0], "ciudad": "Trujillo", "departamento": "La Libertad"}
@@ -522,6 +749,175 @@ class TestCopiasYResumen(unittest.TestCase):
         self.assertIn("--podar): viejo", texto)
 
 
+class TestSiguePor(unittest.TestCase):
+    """Opción sigue_por: el río sigue aguas abajo con otro nombre en la misma capa (San Juan -> Chico y Matagente)."""
+
+    # el San Juan de IGN termina donde se abre en el Chico y el Matagente; Conta queda sobre el Chico, a 574 m
+    SAN_JUAN = _tramo(20634, "20645", "Río San Juan", [_linea(-75.80, -13.30, -75.97, -13.44, n=10)], capa="ana_ign")
+    CHICO = _tramo(20625, "20636", "Río Chico", [_linea(-75.97, -13.44, -76.18, -13.47, n=12)], capa="ana_ign")
+    MATAGENTE = _tramo(20631, "20642", "Río Matagente", [_linea(-75.9705, -13.4405, -76.185, -13.50, n=12)], capa="ana_ign")
+    OTRO_CHICO = _tramo(9, "9999", "Río Chico", [_linea(-78.0, -7.0, -78.1, -7.1)], capa="ana_ign")   # de otra cuenca
+    CONTA = (-13.44075, -75.97525)
+    ALIAS = {"capa": "ana_ign", "sigue_por": ["Río Chico", "Río Matagente"]}
+
+    def setUp(self):
+        self.sleep = mock.patch.object(cc.time, "sleep")
+        self.sleep.start()
+        self.o = cc.Objetivo(rio_ana="san_juan", rio="San Juan", departamentos={"Ica"},
+                             anclas=[cc.Ancla("CONTA", *self.CONTA, "senamhi", "203501")], ces=["203501"])
+
+    def tearDown(self):
+        self.sleep.stop()
+
+    def _descargas(self, chico=None, matagente=None):
+        chico = [self.CHICO, self.OTRO_CHICO] if chico is None else chico
+        matagente = [self.MATAGENTE] if matagente is None else matagente
+        return Descargas({("ign", "S__%20J___"): _fc(self.SAN_JUAN), ("ign", "CH_C_"): _fc(*chico),
+                          ("ign", "M_T_G__T_"): _fc(*matagente)})
+
+    def test_suma_el_valle_aguas_abajo(self):
+        # sin sigue_por el trazo acaba antes de Conta: no pasa la validación
+        r = cc.emparejar(self.o, {"san_juan": {"capa": "ana_ign"}}, descargar=self._descargas(), pausa=0)
+        self.assertFalse(r.ok)
+        self.assertIn("ninguna estación a menos de 300 m del trazo (la más cercana a 574 m)", r.motivo)
+        d = self._descargas()
+        r = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=d, pausa=0)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual([t.nombre for t in r.tramos], ["Río San Juan", "Río Chico", "Río Matagente"])   # sin el homónimo
+        self.assertEqual(r.nombre_capa, "Río San Juan")
+        self.assertEqual(len(d.urls), 4)          # cerca de Conta, el San Juan completo, el Chico y el Matagente
+        self.assertLess(r.dist_min_m, 1)
+        km = cc.longitud_km(self.CHICO.lineas + self.MATAGENTE.lineas)
+        # un solo aviso: los registros de sigue_por no cuentan como otra orilla de IGN
+        self.assertEqual(r.avisos, [f"sigue aguas abajo por Río Chico y Río Matagente (otros nombres del mismo cauce en "
+                                    f"la capa): {km:.2f} km de los {r.km} km"])
+        f = cc.fila(r)
+        self.assertEqual((f["codigos"], f["tramos"], f["nombre_capa"], f["estaciones_senamhi"]),
+                         (["20645", "20636", "20642"], 3, "Río San Juan", ["203501"]))
+
+    def test_la_copia_conserva_lo_seguido(self):
+        r = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=self._descargas(), pausa=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            fc = json.loads(cc.guardar_copia(r, Path(tmp)).read_text(encoding="utf-8"))
+            self.assertEqual([f["properties"]["NOMBRE_COMPLETO"] for f in fc["features"]],
+                             ["Río San Juan", "Río Chico", "Río Matagente"])
+            self.assertEqual(fc["nombre_capa"], "Río San Juan")
+            r2 = cc.completar(cc.leer_copia(self.o, {"san_juan": self.ALIAS}, Path(tmp)), "San Juan", cc.RADIO_M)
+        self.assertEqual((r2.ok, r2.km, r2.lineas, r2.avisos), (True, r.km, r.lineas, r.avisos))
+
+    def test_nada_unido_lo_dice(self):
+        r = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=self._descargas(chico=[self.OTRO_CHICO], matagente=[]),
+                         pausa=0)
+        self.assertEqual([t.nombre for t in r.tramos], ["Río San Juan"])
+        self.assertIn("sigue_por: ningún tramo de Río Chico, Río Matagente se une al trazo", r.avisos)
+        self.assertFalse(r.ok)
+        self.assertEqual(cc.tramos_seguidos(r), [])
+
+    def test_lo_seguido_con_las_dos_orillas(self):
+        # el Chico de la Carta Nacional viene con las dos orillas (la otra, 100 m al sur): el trazo y la copia
+        # guardan las dos, los km cuentan una y la nota lo dice (sus registros no cuentan como otra orilla)
+        una = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=self._descargas(), pausa=0)
+        otra = [[x, round(y - 0.0009, 6)] for x, y in self.CHICO.lineas[0]]
+        chico = _tramo(20625, "20636", "Río Chico", self.CHICO.lineas + [otra], capa="ana_ign")
+        r = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=self._descargas(chico=[chico]), pausa=0)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual(r.lineas, una.lineas[:2] + [otra] + una.lineas[2:])
+        self.assertAlmostEqual(r.km, una.km, delta=0.05)
+        km = cc.longitud_km(self.CHICO.lineas + self.MATAGENTE.lineas)
+        self.assertEqual(r.avisos, [f"sigue aguas abajo por Río Chico y Río Matagente (otros nombres del mismo cauce en "
+                                    f"la capa): {km:.2f} km de los {r.km} km",
+                                    "Río Chico: la capa trae las dos orillas (100% de sus líneas junto a otra): los km "
+                                    "cuentan una"])
+        with tempfile.TemporaryDirectory() as tmp:
+            fc = json.loads(cc.guardar_copia(r, Path(tmp)).read_text(encoding="utf-8"))
+        self.assertEqual(fc["features"][1]["geometry"]["coordinates"], self.CHICO.lineas + [otra])
+
+    def test_la_nota_de_las_dos_orillas_pide_mas_de_la_mitad(self):
+        # la nota dice que la capa trae las dos orillas si más de la mitad de las líneas del registro corre junto a
+        # otra: con la otra orilla del Chico en sus primeros 4 puntos (6,3 km), el 43 %, no; con 5 puntos, el 54 %, sí
+        una = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=self._descargas(), pausa=0)
+        sigue = "sigue aguas abajo por Río Chico y Río Matagente (otros nombres del mismo cauce en la capa): "
+        for puntos, notas in ((4, []), (5, ["Río Chico: la capa trae las dos orillas (54% de sus líneas junto a otra): "
+                                            "los km cuentan una"])):
+            otra = [[x, round(y - 0.0009, 6)] for x, y in self.CHICO.lineas[0][:puntos]]
+            chico = _tramo(20625, "20636", "Río Chico", self.CHICO.lineas + [otra], capa="ana_ign")
+            r = cc.emparejar(self.o, {"san_juan": self.ALIAS}, descargar=self._descargas(chico=[chico]), pausa=0)
+            self.assertTrue(r.ok, r.motivo)
+            self.assertAlmostEqual(r.km, una.km, delta=0.15)
+            self.assertEqual(len(r.avisos), 1 + len(notas))
+            self.assertTrue(r.avisos[0].startswith(sigue), r.avisos[0])
+            self.assertEqual(r.avisos[1:], notas)
+
+
+class TestDosOrillas(unittest.TestCase):
+    """La Carta Nacional dibuja los ríos anchos con las dos orillas: los km cuentan una, el trazo guarda las dos."""
+
+    IZQ = _linea(-78.0, -7.0, -78.0, -7.1, n=11)                      # 11,12 km
+    DER = _linea(-78.0009, -7.0, -78.0009, -7.1, n=11)                # la otra orilla, 99 m al oeste
+
+    def _resultado(self, capa, km=None):
+        o = cc.Objetivo(rio_ana="ancho", rio="Ancho", anclas=[cc.Ancla("Puente", -7.05, -78.0, "ana")])
+        t = _tramo(1, "77", "Río Ancho", [self.IZQ, self.DER], km=km, capa=capa.clave)
+        return cc.Resultado(objetivo=o, capa=capa, tramos=[t], url_consulta="https://geosnirh.ana.gob.pe/consulta")
+
+    def test_ign_cuenta_una_orilla(self):
+        largo = cc.longitud_km([self.IZQ])
+        r = cc.completar(self._resultado(ar.IGN), "Ancho", cc.RADIO_M)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertAlmostEqual(r.km, largo, delta=0.01)
+        self.assertEqual(r.lineas, [self.IZQ, self.DER])
+        f = cc.fila(r)
+        self.assertEqual((f["km"], json.loads(f["geom"])["coordinates"]), (r.km, [self.IZQ, self.DER]))
+        self.assertEqual(r.avisos, [])        # un registro propio: ni sigue_por ni 'IGN con N registros'
+        # RJ056 es la línea central de cada tramo: se mide entera
+        r = cc.completar(self._resultado(ar.RJ056), "Ancho", cc.RADIO_M)
+        self.assertEqual(r.km, round(2 * largo, 2))
+
+    def test_lo_declarado_se_compara_con_todas_las_lineas(self):
+        # IGN declara el largo de todas sus líneas (las dos orillas): frente a los km de una orilla, el río ancho
+        # bien bajado quedaría en la mitad de lo declarado y uno con el doble de líneas pasaría
+        largo = cc.longitud_km([self.IZQ])
+        r = cc.completar(self._resultado(ar.IGN, km=round(2 * largo * 1.02, 2)), "Ancho", cc.RADIO_M)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertAlmostEqual(r.km, largo, delta=0.01)
+        self.assertEqual(r.avisos, [])
+        r = cc.completar(self._resultado(ar.IGN, km=round(largo, 2)), "Ancho", cc.RADIO_M)
+        self.assertFalse(r.ok)
+        self.assertIn(f"{round(2 * largo, 2)} km frente a {round(largo, 2)} km declarados (200%): parece doble línea",
+                      r.motivo)
+
+    def _con_lineas(self, *lineas):
+        o = cc.Objetivo(rio_ana="ancho", rio="Ancho", anclas=[cc.Ancla("Puente", -7.03, -78.0, "ana")])
+        t = _tramo(1, "77", "Río Ancho", list(lineas), capa="ana_ign")
+        return cc.Resultado(objetivo=o, capa=ar.IGN, tramos=[t], url_consulta="https://geosnirh.ana.gob.pe/consulta")
+
+    def test_fuera_del_peru_no_llega_a_medir(self):
+        # una punta perdida en [0, 0] o lat y lon invertidas se rechazan antes de medir las orillas (se medían antes de
+        # mirarlas y la grilla de km_dos_orillas tomaba la caja de cada segmento: cientos de millones de celdas)
+        for lineas in ([self.IZQ + [[0.0, 0.0]], self.DER], [self.IZQ, [[lat, lon] for lon, lat in self.DER]]):
+            with mock.patch.object(cc, "km_dos_orillas", side_effect=AssertionError("midió las orillas")):
+                r = cc.completar(self._con_lineas(*lineas), "Ancho", cc.RADIO_M)
+            self.assertEqual(r.motivo, "coordenadas fuera del Perú (¿lat y lon invertidas?)")
+            self.assertFalse(r.ok)
+
+    def test_aviso_de_una_linea_abierta_junto_a_si_misma(self):
+        # las dos orillas en una sola línea con la boca a 1000 m no son un contorno: los km las cuentan enteras (10,18
+        # en vez de ~5,6) y el seco lo avisa; cerrada a 74 m es un contorno, cuenta una y no hay aviso
+        ida = _linea(-78.0, -7.0, -78.0, -7.05, n=6)                   # 5,56 km hacia el sur
+        r = cc.completar(self._con_lineas(ida + _linea(-78.0006, -7.05, -78.0006, -7.009, n=6)), "Ancho", cc.RADIO_M)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual(r.km, 10.18)
+        self.assertEqual(r.avisos, ["una línea abierta de 10.18 km corre 8.95 km junto a sí misma (88%; puntas a "
+                                    "1003 m): si son las dos orillas con la boca a más de 150 m, los km las cuentan enteras"])
+        r = cc.completar(self._con_lineas(ida + _linea(-78.0006, -7.05, -78.0006, -7.0003, n=6)), "Ancho", cc.RADIO_M)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual((r.km, r.avisos), (5.88, []))
+        # en RJ056 (la línea central) no se mira
+        r = self._con_lineas(ida + _linea(-78.0006, -7.05, -78.0006, -7.009, n=6))
+        r.capa, r.tramos[0].capa = ar.RJ056, "ana_rj056"
+        self.assertEqual(cc.completar(r, "Ancho", cc.RADIO_M).avisos, [])
+
+
 def _copia_de(carpeta, rio_ana, rio, *lineas):
     """Copia mínima de backend/data/cauces (la que lee excluir_cerca_de) con las líneas dadas."""
     fc = {"type": "FeatureCollection", "rio_ana": rio_ana, "rio": rio, "capa": "ana_ign",
@@ -595,6 +991,94 @@ class TestExcluirCercaDe(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn("ninguna estación a menos de 300 m", r.motivo)
 
+    def test_rio_vigilado_sin_copia_usa_su_trazo(self):
+        # un río de rio_vigilado (el Mashcón) no tiene copia en backend/data/cauces: se corta con su trazo revisado
+        # a mano, tronco y afluentes (lo que dibuja la web); el rótulo no cuenta
+        def parte(nombre_parte, nombre, linea):
+            return {"type": "Feature", "properties": {"parte": nombre_parte, "nombre": nombre},
+                    "geometry": {"type": "LineString", "coordinates": linea}}
+
+        rotulo = _linea(-78.0005, -7.70, -78.0005, -7.80, n=11)        # junto al tramo de la estación
+        with tempfile.TemporaryDirectory() as vigilados, tempfile.TemporaryDirectory() as copias:
+            (Path(vigilados) / "otro").mkdir()
+            (Path(vigilados) / "otro" / "cauce.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": [
+                parte("tronco", "Río Otro", self.OTRO), parte("afluente", "Río Grande", _linea(-77.5, -7.3, -77.6, -7.3)),
+                parte("rotulo", "Río Otro", rotulo)]}), encoding="utf-8")
+            with mock.patch.object(cc, "RIOS_VIGILADOS", Path(vigilados)):
+                lineas, nombre, donde = cc.trazo_de_otro("otro", Path(copias))
+                self.assertEqual((len(lineas), nombre, donde), (2, "Otro", "su trazo de rio_vigilado"))
+                r = cc.completar(self._resultado(), "Crisnejas", cc.RADIO_M, copias=Path(copias))
+                self.assertTrue(r.ok, r.motivo)
+                self.assertAlmostEqual(r.km, 37.8, delta=0.3)          # lo mismo que con la copia: el rótulo no corta
+                self.assertIn("trazo sin lo que repite el río Otro (a menos de 300 m de su trazo de rio_vigilado)",
+                              r.avisos[0])
+                # si hay copia, manda la copia; sin ninguna de las dos, None (y el río no se carga)
+                _copia_de(copias, "otro", "Otro", self.OTRO)
+                self.assertEqual(cc.trazo_de_otro("otro", Path(copias))[1:], ("Otro", "su copia"))
+                self.assertIsNone(cc.trazo_de_otro("nadie", Path(copias)))
+
+    def test_varios_rios_a_excluir(self):
+        # una lista de ríos (el Chonta: el Cajamarca y el Mashcón); sin 'm', 300 m
+        with tempfile.TemporaryDirectory() as tmp:
+            _copia_de(tmp, "otro", "Otro", self.OTRO)
+            _copia_de(tmp, "tercero", "Tercero", _linea(-78.0005, -7.80, -78.0005, -7.85, n=6))
+            alias = {"excluir_cerca_de": [{"rio": "otro", "m": 300}, {"rio": "tercero"}]}
+            r = cc.completar(self._resultado(alias=alias), "Crisnejas", cc.RADIO_M, copias=Path(tmp))
+        self.assertTrue(r.ok, r.motivo)
+        self.assertIn("trazo sin lo que repite el río Otro (a menos de 300 m de su copia) ni el río Tercero (a menos de "
+                      "300 m de su copia) ni los pedazos que quedan sueltos de sus estaciones", r.avisos[0])
+        self.assertAlmostEqual(r.km, 15.6, delta=0.3)           # de -7,86 a -8,0: lo de arriba quedó suelto
+
+
+class TestQuitarSueltos(unittest.TestCase):
+    """Opción quitar_sueltos: salen los grupos de líneas unidas que no pasan cerca de las estaciones (el San Juan)."""
+
+    CAUCE = _linea(-78.0, -7.0, -78.0, -7.2, n=21)                  # 22,2 km por la estación
+    AFLUENTE = _linea(-78.0, -7.1, -77.95, -7.1, n=6)               # llega al cauce: queda
+    SUELTO = _linea(-77.8, -6.8, -77.75, -6.75, n=6)                # a 31 km, 7,8 km de largo
+    OTRO_SUELTO = _linea(-77.7, -6.7, -77.65, -6.65, n=6)           # todo su registro está suelto: el registro sale
+    ALIAS = {"capa": "ana_ign", "quitar_sueltos": True}
+
+    def _resultado(self, alias, estacion=(-7.15, -78.0)):
+        o = cc.Objetivo(rio_ana="suelto", rio="Suelto", anclas=[cc.Ancla("Puente", *estacion, "ana")])
+        t = ar.Tramo(capa="ana_ign", id=1, codigo="20645", nombre="Río Suelto", km_declarado=None,
+                     lineas=[list(self.CAUCE), list(self.AFLUENTE), list(self.SUELTO)],
+                     props={"NOMBRE_COMPLETO": "Río Suelto", "IDE_CUERPO_AGUA": "20645"})
+        t2 = ar.Tramo(capa="ana_ign", id=2, codigo="20646", nombre="Río Suelto", km_declarado=None,
+                      lineas=[list(self.OTRO_SUELTO)], props={"NOMBRE_COMPLETO": "Río Suelto", "IDE_CUERPO_AGUA": "20646"})
+        return cc.Resultado(objetivo=o, capa=ar.IGN, tramos=[t, t2], alias=alias,
+                            url_consulta="https://geosnirh.ana.gob.pe/consulta")
+
+    def test_quita_lo_suelto(self):
+        sin_opcion = cc.completar(self._resultado({"capa": "ana_ign"}), "Suelto", cc.RADIO_M)
+        self.assertEqual(len(sin_opcion.lineas), 4)
+        self.assertIn("IGN con 2 registros unidos (en ríos anchos puede ser la otra orilla)", sin_opcion.avisos)
+        with self.assertLogs("cargar_cauces", level="INFO") as logs:
+            r = cc.completar(self._resultado(self.ALIAS), "Suelto", cc.RADIO_M)
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual([t.id for t in r.tramos], [1])
+        self.assertEqual(r.lineas, [self.CAUCE, self.AFLUENTE])
+        self.assertEqual(r.km, round(cc.longitud_km([self.CAUCE, self.AFLUENTE]), 2))
+        self.assertEqual(r.avisos, [])
+        quitados = cc.longitud_km([self.SUELTO, self.OTRO_SUELTO])
+        self.assertIn(f"suelto: quitar_sueltos quitó {quitados:.2f} km", "\n".join(logs.output))
+
+    def test_la_copia_va_sin_lo_suelto(self):
+        with self.assertLogs("cargar_cauces", level="INFO"):
+            r = cc.completar(self._resultado(self.ALIAS), "Suelto", cc.RADIO_M)
+        with tempfile.TemporaryDirectory() as tmp:
+            fc = json.loads(cc.guardar_copia(r, Path(tmp)).read_text(encoding="utf-8"))
+            self.assertEqual([f["geometry"]["coordinates"] for f in fc["features"]], [[self.CAUCE, self.AFLUENTE]])
+            r2 = cc.completar(cc.leer_copia(r.objetivo, {"suelto": self.ALIAS}, Path(tmp)), "Suelto", cc.RADIO_M)
+        self.assertEqual((r2.ok, r2.km, r2.lineas, r2.avisos), (True, r.km, r.lineas, r.avisos))
+
+    def test_ningun_pedazo_cerca_se_dejan_todos(self):
+        r = cc.completar(self._resultado(self.ALIAS, estacion=(-7.5, -78.3)), "Suelto", cc.RADIO_M)
+        self.assertEqual(len(r.lineas), 4)
+        self.assertIn("quitar_sueltos: ningún pedazo pasa a 2000 m de sus estaciones: se dejan todos", r.avisos)
+        self.assertFalse(r.ok)
+        self.assertIn("ninguna estación a menos de 300 m", r.motivo)
+
 
 class CursorFalso:
     def __init__(self, bd):
@@ -603,10 +1087,15 @@ class CursorFalso:
     def execute(self, sql, params=None):
         self.bd["sql"].append((sql.strip().split("\n")[0], params))
         if "to_regclass" in sql:
-            self._filas = [(self.bd["hay_tabla"],)]
-        elif "from caudal_actual" in sql:
-            self.description = [("rio",), ("departamento",), ("estacion",), ("lat",), ("lon",)]
-            self._filas = [(f["rio"], f["departamento"], f["estacion"], f["lat"], f["lon"]) for f in CAUDAL]
+            hay = self.bd.get("hay_red", True) if "hidro_senamhi_estacion" in sql else self.bd["hay_tabla"]
+            self._filas = [(hay,)]
+        elif "from lectura_caudal" in sql:
+            self.description = [("rio",), ("departamento",), ("estacion",), ("lat",), ("lon",), ("fecha",)]
+            self._filas = [(f["rio"], f["departamento"], f["estacion"], f["lat"], f["lon"], f.get("fecha")) for f in CAUDAL]
+        elif "from hidro_senamhi_estacion" in sql:
+            cols = ("codigo", "nombre", "rio", "departamento", "lat", "lon")
+            self.description = [(c,) for c in cols]
+            self._filas = [tuple(h[c] for c in cols) for h in self.bd.get("red", [])]
         elif "from aviso_hidrologico" in sql:
             self.description = [("ce",), ("titulo",), ("n",), ("nombre",), ("departamento",), ("lat",), ("lon",)]
             self._filas = [(a["ce"], a["titulo"], a["n"], a["nombre"], a["departamento"], a["lat"], a["lon"]) for a in AVISOS]
@@ -701,6 +1190,44 @@ class TestMain(unittest.TestCase):
                 self.assertLogs("cargar_cauces", level="ERROR") as logs:
             self.assertEqual(cc.main([]), 2)
         self.assertIn("SUPABASE_DB_URL", "\n".join(logs.output))
+
+    def test_leer_bd_con_y_sin_red(self):
+        bd = {"sql": [], "upserts": [], "hay_tabla": True, "red": RED}
+        caudal, avisos, vigilados, existentes, red = cc.leer_bd(ConnFalsa(bd))
+        self.assertEqual((len(caudal), len(avisos), existentes),
+                         (len(CAUDAL), len(AVISOS), [{"rio_ana": "viejo", "capa": "ana_ign", "km": 1}]))
+        self.assertEqual(red, RED)
+        self.assertTrue(any(s.startswith("select h.codigo") for s, _ in bd["sql"]))
+        # sin la tabla de la red (migración hidrometria_senamhi sin aplicar) no se consulta
+        bd = {"sql": [], "upserts": [], "hay_tabla": True, "red": RED, "hay_red": False}
+        self.assertEqual(cc.leer_bd(ConnFalsa(bd))[4], [])
+        self.assertFalse(any(s.startswith("select h.codigo") for s, _ in bd["sql"]))
+        self.assertIn("coalesce(h.lat, e.lat) as lat", cc.SQL_RED)
+
+    def test_rio_solo_de_la_red(self):
+        # LIMBANI (260501) no tiene avisos ni estación de ANA: entra por la red hidrométrica
+        lat, lon = -14.1522, -69.6907
+        o = cc.Objetivo(rio_ana="limbani", rio="Limbani", anclas=[cc.Ancla("LIMBANI", lat, lon, "senamhi", "260501")])
+        t = ar.Tramo(capa="ana_ign", id=1, codigo="777", nombre="Río Limbani", km_declarado=15.6,
+                     lineas=[_linea(lon - 0.05, lat + 0.05, lon + 0.05, lat - 0.05)],
+                     props={"NOMBRE_COMPLETO": "Río Limbani", "IDE_CUERPO_AGUA": "777", "NUM_LONGITUD": 15.6})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cc, "leer_alias", lambda: ALIAS), \
+                mock.patch.object(cc.ana_rios, "_bajar", lambda url: VACIO), mock.patch.object(cc.time, "sleep"):
+            cc.guardar_copia(cc.Resultado(objetivo=o, capa=ar.IGN, tramos=[t],
+                                          url_consulta="https://geosnirh.ana.gob.pe/consulta"), Path(tmp))
+            bd = {"sql": [], "upserts": [], "hay_tabla": True, "red": RED}
+            codigo, salida, logs = self._correr(["--desde-copia", "--copias", tmp, "--aplicar", "--rio", "limbani"], bd)
+            self.assertEqual(codigo, 0)
+            self.assertIn("1 ríos por buscar (0 estaciones de ANA, 1 de SENAMHI, 0 sin estación por solo_trazo)", logs)
+            self.assertIn("SENAMHI: 1 estaciones de los avisos sin fila en la tabla estacion", logs)     # 210503
+            self.assertIn("OK         limbani", salida)
+            [f] = bd["upserts"]
+            self.assertEqual((f["rio_ana"], f["rio"], f["departamento"], f["estaciones"], f["estaciones_senamhi"], f["capa"]),
+                             ("limbani", "Limbani", "Puno", [], ["260501"], "ana_ign"))
+            # sin la tabla de la red el río no existe para el cargador
+            codigo, _, logs = self._correr(["--rio", "limbani"], {**bd, "upserts": [], "hay_red": False})
+            self.assertEqual(codigo, 1)
+            self.assertIn("No hay ningún río 'limbani' con estación de ANA o de SENAMHI ni en solo_trazo", logs)
 
     def test_aplicar_podar(self):
         bd = {"sql": [], "upserts": [], "hay_tabla": True}
@@ -802,9 +1329,12 @@ class TestAliasReal(unittest.TestCase):
                                             "maure": "mauri", "quilviri": "quilvire"})
         for destino in alias["senamhi"].values():       # todos llevan a un cauce guardado
             self.assertTrue((cc.COPIAS / f"{destino}.geojson").exists(), destino)
-        self.assertEqual(alias["ana"], {"biavo": "biabo"})
+        # ANA 'Biavo' es el Biabo del trazo; ANA cambió el río de su estación Santa Ana a 'Corpacancha' el 18-12-2026
+        self.assertEqual(alias["ana"], {"biavo": "biabo", "santa_ana": "corpacancha"})
         for origen, destino in alias["ana"].items():
             self.assertEqual((origen, destino), (cc.slug(origen), cc.slug(destino)))
+            self.assertTrue((cc.COPIAS / f"{destino}.geojson").exists(), destino)
+            self.assertNotIn(origen, alias["rios"])
         for clave, a in alias["rios"].items():
             self.assertEqual(clave, cc.slug(clave), clave)
             self.assertTrue(a.get("nombre") or a.get("sin_trazo") or a.get("radio_m") or a.get("nota"), clave)
@@ -821,14 +1351,19 @@ class TestAliasReal(unittest.TestCase):
         self.assertNotIn("sin_trazo", piura)
 
     def test_solo_trazo_del_repo_y_sus_copias(self):
-        # Trujillo, Chiclayo y Cusco no tenían ningún río trazado: cada uno tiene su río sin estación, con la
-        # copia de backend/data/cauces y el punto sobre el trazo (a menos de 50 m)
+        # Trujillo, Chiclayo y Cusco no tenían ningún río trazado, Baños del Inca y Llacanora leían el Mashcón
+        # o el Cajamarca y Huancavelica el Mantaro, a 28 km: cada uno tiene su río sin estación, con la copia de
+        # backend/data/cauces y el punto sobre el trazo (a menos de 50 m)
         alias = cc.leer_alias()
-        self.assertEqual(set(alias), {"rios", "senamhi", "ana", "solo_trazo"})
-        self.assertIn("solo_trazo", json.loads(cc.ALIAS_ARCHIVO.read_text(encoding="utf-8"))["_nota"])
+        self.assertEqual(set(alias), {"rios", "senamhi", "ana", "solo_trazo", "estaciones_senamhi"})
+        nota = json.loads(cc.ALIAS_ARCHIVO.read_text(encoding="utf-8"))["_nota"]
+        for opcion in ("solo_trazo", "excluir_cerca_de", "sigue_por", "quitar_sueltos", "estaciones_senamhi"):
+            self.assertIn(opcion, nota)
         esperado = {"moche": ("Moche", "Trujillo", "La Libertad", "ana_rj056"),
                     "reque": ("Reque", "Chiclayo", "Lambayeque", "ana_rj056"),
-                    "huatanay": ("Huatanay", "Cusco", "Cusco", "ana_ign")}
+                    "huatanay": ("Huatanay", "Cusco", "Cusco", "ana_ign"),
+                    "chonta": ("Chonta", "Baños del Inca", "Cajamarca", "ana_ign"),
+                    "ichu": ("Ichu", "Huancavelica", "Huancavelica", "ana_rj056")}
         self.assertEqual(sorted(alias["solo_trazo"]), sorted(esperado))
         for clave, a in alias["solo_trazo"].items():
             rio, ciudad, depto, capa = esperado[clave]
@@ -859,6 +1394,202 @@ class TestAliasReal(unittest.TestCase):
         for lugar, (lat, lon) in {"Baños del Inca": (-7.1626, -78.4609), "Llacanora": (-7.1922, -78.4257),
                                   "Jesús": (-7.2470, -78.3791)}.items():
             self.assertGreater(cc.distancia_m(lat, lon, cris), 30_000, lugar)
+
+    def test_chonta_sin_el_cajamarca_ni_el_mashcon(self):
+        # Baños del Inca y Llacanora están sobre el Chonta (IGN 5564, 27,3 km) y leían el Mashcón (1,9 km) o el
+        # Cajamarca (3,5 km). Su copia no repite la del Cajamarca ni el trazo vigilado del Mashcón
+        alias = cc.leer_alias()
+        ch = alias["solo_trazo"]["chonta"]
+        self.assertEqual(ch["excluir_cerca_de"], [{"rio": "cajamarca", "m": 300}, {"rio": "mashcon", "m": 300}])
+        leer = lambda rio: cc.lineas_de_copia(json.loads((cc.COPIAS / f"{rio}.geojson").read_text(encoding="utf-8")))
+        chonta, caj = leer("chonta"), leer("cajamarca")
+        self.assertFalse((cc.COPIAS / "mashcon.geojson").exists())        # el Mashcón sale de rio_vigilado
+        mashcon, nombre, donde = cc.trazo_de_otro("mashcon")
+        self.assertEqual((nombre, donde), ("Mashcón", "su trazo de rio_vigilado"))
+        self.assertEqual(cc.quitar_cerca(chonta, caj, 300), chonta)
+        self.assertEqual(cc.quitar_cerca(chonta, mashcon, 300), chonta)
+        self.assertEqual(len(cc.grupos_unidos(chonta)), 2)                 # el corte en la unión con el Mashcón
+        self.assertAlmostEqual(cc.longitud_km(chonta), 26.1, delta=0.1)
+        self.assertLess(cc.distancia_m(-7.1626, -78.4609, chonta), 600)    # Baños del Inca
+        self.assertLess(cc.distancia_m(-7.1922, -78.4257, chonta), 400)    # Llacanora
+        self.assertGreater(cc.distancia_m(-7.1626, -78.4609, mashcon), 1800)
+        self.assertGreater(cc.distancia_m(-7.1922, -78.4257, caj), 3400)
+        # recargar la copia con el alias del repo la deja igual y pasa la validación (radio_m 3000: el
+        # pedazo de Llacanora queda a 2,5 km del punto)
+        o = cc.objetivo_solo_trazo("chonta", ch)
+        r = cc.completar(cc.leer_copia(o, {"chonta": ch}), ch["nombre"], cc.radio_de(o, ch))
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual((r.km, r.lineas), (26.11, chonta))
+        self.assertIn("ni el río Mashcón (a menos de 300 m de su trazo de rio_vigilado)", r.avisos[1])
+
+    def test_san_juan_llega_al_mar(self):
+        # el San Juan de la Carta Nacional acaba en Conta (bocatoma), 18 km aguas arriba de Chincha: sigue por el
+        # Río Chico y el Río Matagente hasta el mar
+        alias = cc.leer_alias()
+        sj = alias["rios"]["san_juan"]
+        self.assertEqual((sj["capa"], sj["sigue_por"], sj["quitar_sueltos"]), ("ana_ign", ["Río Chico", "Río Matagente"], True))
+        self.assertNotIn("radio_m", sj)
+        fc = json.loads((cc.COPIAS / "san_juan.geojson").read_text(encoding="utf-8"))
+        self.assertEqual([f["properties"]["NOMBRE_COMPLETO"] for f in fc["features"]],
+                         ["Río San Juan", "Río Chico", "Río Matagente"])
+        self.assertEqual(fc["nombre_capa"], "Río San Juan")
+        lineas = cc.lineas_de_copia(fc)
+        self.assertLess(cc.distancia_m(-13.4394, -75.9751, lineas), 100)        # Conta (SENAMHI 203501): antes 1067 m
+        self.assertLess(cc.distancia_m(-13.45935, -76.15243, lineas), 1000)     # Chincha (localidades_senamhi.json)
+        # la Plaza de Armas de Chincha Alta (OpenStreetMap) queda a 5,2 km del Chico, como dice la nota (decía 6,1 km
+        # del centro: se había medido desde una cancha 0,9 km al norte)
+        self.assertAlmostEqual(cc.distancia_m(-13.4176, -76.1326, lineas), 5250, delta=50)
+        self.assertIn("el Chico a 5,2 km de la Plaza de Armas de Chincha Alta", sj["nota"])
+        # sin el pedazo suelto del registro del San Juan (16,55 km cerca de -13,0, -75,53, a 19,8 km del resto): un
+        # solo grupo de líneas, con las dos orillas
+        self.assertEqual(len(cc.grupos_unidos(lineas)), 1)
+        self.assertAlmostEqual(cc.longitud_km(lineas), 231.61, delta=0.01)
+        self.assertGreater(cc.distancia_m(-13.0, -75.53, lineas), 19_000)
+        o = cc.Objetivo(rio_ana="san_juan", rio="San Juan", anclas=[cc.Ancla("CONTA", -13.4394, -75.9751, "senamhi", "203501")],
+                        ces=["203501"])
+        r = cc.completar(cc.leer_copia(o, {"san_juan": sj}), "San Juan", cc.radio_de(o, sj))
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual(r.lineas, lineas)
+        # la Carta Nacional dibuja los tres con las dos orillas (lo declarado también): los km cuentan una y quedan
+        # bajo los 200 km con los que rio_cauce_mapa ensancha la franja de 120 a 250 m (con las dos, 248,16 km)
+        self.assertLess(r.km, 200)
+        self.assertEqual((r.km, r.km_declarado), (141.18, 248.22))
+        # las orillas que salen del mismo nudo cuentan (antes no: 155,09 km, con el Chico en el 74 % y el Matagente
+        # en el 78 %)
+        self.assertEqual(r.avisos, ["sigue aguas abajo por Río Chico y Río Matagente (otros nombres del mismo cauce en la "
+                                    "capa): 64.06 km de los 141.18 km",
+                                    "Río Chico: la capa trae las dos orillas (89% de sus líneas junto a otra): los km "
+                                    "cuentan una",
+                                    "Río Matagente: la capa trae las dos orillas (83% de sus líneas junto a otra): los km "
+                                    "cuentan una"])
+        # la nota del alias dice lo mismo
+        self.assertIn("(el Chico en el 89 % de sus líneas, el Matagente en el 83 %)", sj["nota"])
+        self.assertIn(f"el trazo mide {r.km:.1f} km, contando una orilla".replace(".", ","), sj["nota"])
+        # en Chincha Alta y en el valle la línea más cercana es el Chico o el Matagente: la web nombra el río con sus
+        # dos brazos (decía 'A 5,1 km del río San Juan')
+        self.assertEqual(sj["mostrar"], "Río San Juan (Chico y Matagente)")
+        self.assertEqual((r.nombre, cc.fila(r)["nombre"], r.nombre_capa),
+                         ("Río San Juan (Chico y Matagente)", "Río San Juan (Chico y Matagente)", "Río San Juan"))
+
+    def test_km_de_las_copias_ign(self):
+        # los km de una orilla de cada copia de la Carta Nacional del repo, como los mide completar (las copias ya
+        # vienen cortadas: excluir_cerca_de y quitar_sueltos no les quitan nada); si un cambio en km_dos_orillas o una
+        # copia nueva los mueve, se ve aquí. Ninguna tiene una línea abierta que corra junto a sí misma (el aviso de
+        # completar): el San Alejandro es un contorno que cierra a 47 m y con la boca a más de 150 m contaría sus dos
+        # orillas enteras (~300 km y la franja de 250 m)
+        esperado = {"cajamarca": 65.07, "charanal": 16.53, "chinchao": 50.19, "chonta": 26.11, "chotano": 114.54,
+                    "chunchuca": 65.06, "corpacancha": 19.39, "cumbaza": 53.39, "cunas": 78.47, "desaguadero": 20.02,
+                    "higueras": 12.85, "huancabamba": 226.66, "huatanay": 38.89, "limbani": 41.37, "llaucano": 52.79,
+                    "mapacho": 30.21, "maygasbamba": 12.05, "namora": 17.71, "otora": 16.64, "palpa": 12.02,
+                    "quilvire": 16.2, "rumichaca": 7.01, "san_alejandro": 163.7, "san_juan": 141.18, "shullcas": 5.51,
+                    "sisa": 175.3, "socabaya": 9.2, "tulumayo": 37.12, "ushusuma": 31.32, "vichaycocha": 10.14,
+                    "zapatilla": 39.94}
+        medidos = {}
+        for ruta in sorted(cc.COPIAS.glob("*.geojson")):
+            fc = json.loads(ruta.read_text(encoding="utf-8"))
+            if fc["capa"] != "ana_ign":
+                continue
+            registros = [f["geometry"]["coordinates"] for f in fc["features"]]
+            lineas = [l for ls in registros for l in ls]
+            medidos[ruta.stem] = round(cc.longitud_km(lineas) - sum(cc.km_dos_orillas(ls) for ls in registros) / 2, 2)
+            for l in lineas:
+                largo = cc.longitud_km([l])
+                if largo >= cc.KM_JUNTO_A_SI:
+                    propio = cc.km_dos_orillas([l], abiertas=True)
+                    self.assertFalse(propio >= cc.KM_JUNTO_A_SI and propio >= largo / 4, (ruta.stem, largo, propio))
+        self.assertEqual(medidos, esperado)
+        # el contorno del San Alejandro: una línea de 272 km con las puntas a 47 m
+        lineas = cc.lineas_de_copia(json.loads((cc.COPIAS / "san_alejandro.geojson").read_text(encoding="utf-8")))
+        largas = [l for l in lineas if cc.longitud_km([l]) > 200]
+        self.assertEqual(len(largas), 1)
+        self.assertAlmostEqual(cc.longitud_km(largas), 272.45, delta=0.01)
+        self.assertAlmostEqual(cc.haversine_km(largas[0][0], largas[0][-1]) * 1000, 47, delta=1)
+
+    def test_ichu_cruza_huancavelica(self):
+        # Huancavelica no tenía río trazado (el Mantaro, el más cercano, a 28 km) y el Ichu la cruza: en RJ056 son
+        # dos registros con el código 49964, de sus nacientes a su junta con el Mantaro (la Carta Nacional no trae
+        # el de arriba)
+        ichu = cc.leer_alias()["solo_trazo"]["ichu"]
+        self.assertEqual((ichu["nombre"], ichu["punto"]), ("Río Ichu", [-12.7851, -74.9737]))
+        self.assertNotIn("capa", ichu)
+        fc = json.loads((cc.COPIAS / "ichu.geojson").read_text(encoding="utf-8"))
+        self.assertEqual([(f["properties"]["CODIGO_CA"], f["properties"]["NOMBRE_UH"]) for f in fc["features"]],
+                         [("49964", "Cuenca Mantaro")] * 2)
+        lineas = cc.lineas_de_copia(fc)
+        self.assertEqual(len(cc.grupos_unidos(lineas)), 1)
+        self.assertLess(cc.distancia_m(-12.7861, -74.9736, lineas), 150)     # Huancavelica (frontend/src/data/cities.js)
+        self.assertLess(cc.distancia_m(-12.78526, -74.97692, lineas), 100)   # Ascensión (censo 2017)
+        self.assertLess(cc.distancia_m(-12.6426, -74.8617, lineas), 100)     # Acoria (censo 2017)
+        mantaro = cc.lineas_de_copia(json.loads((cc.COPIAS / "mantaro.geojson").read_text(encoding="utf-8")))
+        self.assertGreater(cc.distancia_m(-12.7861, -74.9736, mantaro), 28_000)
+        self.assertLess(cc.distancia_m(-12.53405, -74.92926, mantaro), 100)  # su punta de abajo, en el Mantaro
+        o = cc.objetivo_solo_trazo("ichu", ichu)
+        r = cc.completar(cc.leer_copia(o, {"ichu": ichu}), ichu["nombre"], cc.radio_de(o, ichu))
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual((r.km, r.km_declarado, r.lineas), (102.88, 102.59, lineas))
+
+    def test_quitar_sueltos_solo_donde_se_pide(self):
+        # no es general: el registro del Huayllabamba (chunchuca) son dos grupos que se tocan a 8 m a mitad de línea,
+        # sin unirse por un extremo; con la opción perdería el de 21,65 km, a 24 km de la estación Cacao
+        alias = cc.leer_alias()
+        con = sorted(k for bloque in ("rios", "solo_trazo") for k, a in alias[bloque].items() if a.get("quitar_sueltos"))
+        self.assertEqual(con, ["san_juan"])
+        ch = alias["rios"]["chunchuca"]
+        lineas = cc.lineas_de_copia(json.loads((cc.COPIAS / "chunchuca.geojson").read_text(encoding="utf-8")))
+        self.assertEqual(sorted(round(cc.longitud_km([lineas[k] for k in g]), 2) for g in cc.grupos_unidos(lineas)),
+                         [21.65, 62.89])
+        o = cc.Objetivo(rio_ana="chunchuca", rio="Chunchuca", anclas=[cc.Ancla("Cacao", -5.8837, -78.9625, "ana")])
+        r = cc.completar(cc.leer_copia(o, {"chunchuca": ch}), ch["nombre"], cc.radio_de(o, ch))
+        self.assertTrue(r.ok, r.motivo)
+        self.assertEqual(r.lineas, lineas)
+        forzado = {**ch, "quitar_sueltos": True}
+        with self.assertLogs("cargar_cauces", level="INFO") as logs:
+            r = cc.completar(cc.leer_copia(o, {"chunchuca": forzado}), ch["nombre"], cc.radio_de(o, forzado))
+        self.assertAlmostEqual(cc.longitud_km(r.lineas), 62.89, delta=0.01)
+        self.assertIn("chunchuca: quitar_sueltos quitó 21.65 km", "\n".join(logs.output))
+
+    def test_estaciones_senamhi_del_repo(self):
+        alias = cc.leer_alias()
+        self.assertEqual(cc.rios_fijos(alias), {"210803": "la_leche", "215000": "ushusuma", "47265686": "colca"})
+        for ce, v in alias["estaciones_senamhi"].items():
+            self.assertTrue(v.get("nota"), ce)
+            self.assertTrue((cc.COPIAS / f"{v['rio']}.geojson").exists(), ce)
+        leer = lambda rio: cc.lineas_de_copia(json.loads((cc.COPIAS / f"{rio}.geojson").read_text(encoding="utf-8")))
+        # Sibayo (47265686) queda a 24 m del Colca y a 459 m del Llapa, donde ANA pone su estación homónima
+        self.assertLess(cc.distancia_m(-15.494169, -71.463688, leer("colca")), 50)
+        self.assertGreater(cc.distancia_m(-15.494169, -71.463688, leer("llapa")), 400)
+        # Puente Lutis (210803, en el Sangana para SENAMHI) queda a 36 m del La Leche de RJ056
+        self.assertLess(cc.distancia_m(-6.34723, -79.3416, leer("la_leche")), 50)
+        # Canal Uchusuma (215000) es la estación del ushusuma (400 m, su radio_m); el uchusuma es Cerro Blanco
+        self.assertLess(cc.distancia_m(-17.5807, -69.6264, leer("ushusuma")), alias["rios"]["ushusuma"]["radio_m"])
+        self.assertGreater(cc.distancia_m(-17.5807, -69.6264, leer("uchusuma")), cc.DIST_SENAMHI_M)
+
+    def test_rios_nuevos_del_repo(self):
+        # los ríos con estación y sin trazo del 21-12-2026: la copia con el nombre de la capa (el del alias si
+        # ANA lo llama distinto) y la estación a menos de 300 m
+        nuevos = {
+            "colca": ("ana_rj056", "Río Colca", 303.8, (-15.494169, -71.463688)),         # SIBAYO 47265686
+            "limbani": ("ana_ign", "Río Limbani", 45.68, (-14.1522, -69.6907)),            # LIMBANI 260501
+            "maygasbamba": ("ana_ign", "Río La Quebrada", 12.05, (-6.67411, -78.52437)),   # MAYGASBAMBA 221110
+            "pallanga": ("ana_rj056", "Río Conocancha", 59.18, (-11.1865, -76.32569)),     # Pallanga (ANA) y 230801
+            "rumichaca": ("ana_ign", "Quebrada Rumichaca", 7.01, (-11.6989, -76.1064)),    # RUMICHACA 230803
+            "sumbay": ("ana_rj056", "Río Chili - Sumbay", 39.26, (-15.84122, -71.11446)),  # Sumbay (ANA) y 472ED434
+            "chunchuca": ("ana_ign", "Río Huayllabamba", 84.55, (-5.8837, -78.9625)),      # Cacao (ANA) y 220405
+            "yauli": ("ana_rj056", "Río Yauli", 58.0, (-11.631925, -76.051003)),           # Yauli (ANA)
+            "sisa": ("ana_ign", "Río Sisa", 180.01, (-6.811333, -76.576736)),              # Bocatoma San Pablo (ANA)
+        }
+        alias = cc.leer_alias()
+        for rio, (capa, nombre, km, (lat, lon)) in nuevos.items():
+            fc = json.loads((cc.COPIAS / f"{rio}.geojson").read_text(encoding="utf-8"))
+            self.assertEqual((fc["rio_ana"], fc["capa"], fc["nombre_capa"]), (rio, capa, nombre))
+            a = alias["rios"].get(rio, {})
+            self.assertNotIn("sin_trazo", a, rio)
+            if cc.nombre_normalizado(nombre) != rio:
+                self.assertEqual((a.get("nombre"), a.get("capa")), (nombre, capa), rio)
+            lineas = cc.lineas_de_copia(fc)
+            self.assertAlmostEqual(cc.longitud_km(lineas), km, delta=0.05, msg=rio)
+            self.assertLess(cc.distancia_m(lat, lon, lineas), cc.DIST_OK_M, rio)
+            self.assertTrue(cc.en_peru(lineas), rio)
 
 
 if __name__ == "__main__":

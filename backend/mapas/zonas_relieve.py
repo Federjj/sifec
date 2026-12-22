@@ -13,35 +13,44 @@ Por eso las zonas se rotulan por lo que significan ("Zona que podría inundarse 
 
 Método (por río):
   1. Tramo útil: el trazo de ANA se une (linemerge; las piezas que no se tocan se encadenan por extremos
-     a menos de 200 m, por el brazo más largo y sin volver por el otro brazo de una isla) y se recorta a
-     TRAMO_KM (60 km) centrados en la estación de ANA o en la ciudad principal que cruza (TRAMOS); el
-     corredor es una franja de CORREDOR_M (2,5 km) a cada lado. Así el cálculo cabe en memoria con celdas
-     de 30 m. El centro debe quedar a menos de DIST_CENTRO_MAX_M (10 km) del trazo: si no, el tramo no
-     pasaría por ese lugar y no se calcula. Un río puede tener varios tramos (varios centros: el Huallaga
-     en Huánuco y en Tingo María): cada uno se calcula y se controla aparte, con su corredor y su malla,
-     y las zonas del río son la unión de las de los tramos que pasan el control (siempre una zona bajo_2m
-     y una bajo_3m por río, como espera cargar_cauces_zonas.py; el área de la unión se mide sobre el
-     elipsoide).
+     a menos de 200 m, por el brazo más largo y sin volver por el otro brazo de una isla ni por la otra
+     orilla de un río de doble línea) y se recorta a TRAMO_KM (60 km) centrados en la estación de ANA o en
+     la ciudad principal que cruza (TRAMOS; cerca de una punta la ventana se corre, y si la pieza es más
+     corta que la ventana se toma entera); el corredor es una franja de CORREDOR_M (2,5 km) a cada lado.
+     Así el cálculo cabe en memoria con celdas de 30 m. El centro debe quedar a menos de DIST_CENTRO_MAX_M
+     (10 km) del trazo: si no, el tramo no pasaría por ese lugar y no se calcula. Un río puede tener varios
+     tramos (varios centros: el Huallaga en Huánuco y en Tingo María): cada uno se calcula y se controla
+     aparte, con su corredor y su malla, y las zonas del río son la unión de las de los tramos que pasan el
+     control (siempre una zona bajo_2m y una bajo_3m por río, como espera cargar_cauces_zonas.py; el área
+     de la unión se mide sobre el elipsoide).
   2. Relieve: teselas Copernicus GLO-30 (1 arcosegundo, EPSG:4326, PixelIsPoint) leídas con tifffile y
      georreferenciadas con ModelTiepoint/ModelPixelScale (sin GDAL ni rasterio); se remuestrean con
-     interpolación bilineal a una malla UTM de CELDA_M (30 m).
+     interpolación bilineal a una malla UTM de CELDA_M (30 m). Con cada tesela se baja su máscara de agua
+     (Water Body Mask, carpeta AUXFILES del mismo bucket, la misma malla), que se toma del píxel más cercano.
   3. Cauce grabado: las celdas que cruza el trazo toman la cota del río (mínimo 3x3, mediana móvil a
      lo largo del tramo y mínimo acumulado aguas abajo, para quitar puentes y árboles del modelo de
      superficie) menos QUEMA_M, para que el agua del modelo llegue al río.
   4. Relleno de depresiones por inundación con prioridad (Barnes 2014) con epsilon, sembrado en el
      cauce y en el borde del corredor; dirección de flujo D8 sobre el relleno; cada celda se sigue hasta
      el río (salto de punteros). HAND = cota original de la celda - cota del río donde drena.
-  5. Zonas: HAND <= ~2 m (subtipo bajo_2m, la web la dibuja rayada) y HAND <= ~3 m (bajo_3m, lisa y
-     tenue), solo celdas que drenan al río, a menos de DIST_MAX_M (1,5 km) y conectadas en el mapa con
+  5. Zonas: HAND <= ~2 m (subtipo bajo_2m, la web la dibuja más marcada que bajo_3m) y HAND <= ~3 m
+     (bajo_3m, más tenue), solo celdas que drenan al río, a menos de DIST_MAX_M (1,5 km) y conectadas en el mapa con
      el cauce; filtro de mayoría 3x3, sin manchas ni huecos menores de MIN_CELDAS; polígonos suavizados
      (cierre y apertura de SUAVIZAR_M) y simplificados a SIMPLIFICAR_M (8 m; la vista los deja a ~6 m), 5 decimales.
      El mar no es zona: el GLO-30 pone el mar (y los canales del estuario) en 0 m exactos (COTA_MAR_M) y,
      como el trazo de ANA suele seguir mar adentro, el mar que drenaba a su punta quedaba "a menos de 2 m
      del río". Se quita solo de la zona, no de la hidrología: en el recálculo del 19-12-2026 la zona de
      2 m bajó 5,9 km2 en el Chira, 2,2 en el Rímac y 4,5 en el Tumbes, y los otros 17 ríos quedaron idénticos.
+     Tampoco son zona los lagos, embalses, lagunas y estanques: el GLO-30 los deja planos a la cota de su
+     espejo y la máscara de agua los marca como lago (LAGO_WBM); se quitan igual que el mar (y la tierra
+     que solo se une al cauce a través de ellos). Desde el 21-12-2026: el embalse Gallito Ciego era 13,6 de
+     los 19,2 km2 de la zona de 2 m del Jequetepeque; en el delta del Tumbes salen las langostineras (la de
+     2 m bajó 1,3 km2); el Titicaca no llegaba a la del Coata (su trazo de ANA acaba a ~0,7 km del lago),
+     pero sí las lagunas junto al río en Juliaca. Los ríos (código 3 de la máscara) no se quitan.
   6. Control de calidad: área por umbral, que la zona toque el cauce y que la de 2 m no supere
      MAX_FRACCION_2M (25 %) del corredor (si pasa, el relieve no distingue nada: el río se marca con nota
-     y no se carga). Los ríos de selva baja muy plana (DESCARTADOS) no se calculan. Con varios tramos el
+     y no se carga). Los ríos de DESCARTADOS (selva baja muy plana, y dos donde el modelo deja fuera a los
+     pueblos junto al río: el delta del San Juan y el Zarumilla) no se calculan. Con varios tramos el
      control va por tramo: el que no pasa queda fuera de la unión con su motivo en _indice.json, y el
      río queda descartado solo si no pasa ninguno.
 
@@ -57,7 +66,7 @@ Opciones:
                       con espacio, el Python 3.11 del venv toma "-7.1,..." por otra opción y se detiene
     --etiqueta TEXTO  cómo se llama el centro en el método ("estación Chosica"); una por --centro, en orden
     --tramo-km KM     largo del tramo (60 por defecto)
-    --dem-dir DIR     carpeta donde se guardan las teselas (~43 MB cada una; fuera del repo)
+    --dem-dir DIR     carpeta donde se guardan las teselas (~43 MB cada una) y sus máscaras de agua (~0,1 MB); fuera del repo
     --salida DIR      carpeta de salida (backend/data/cauces_zonas por defecto)
     --descartes DIR   dónde dejar el GeoJSON de los ríos que no pasan el control (para mirarlos)
     --visor           escribe además <salida>/_visor_<rio>.html con la zona y el cauce para revisarlos
@@ -104,9 +113,11 @@ SIMPLIFICAR_M = 8.0           # con 6 m los 20 ríos pasaban de 3 MB; sobre celd
 DECIMALES = 5
 MAX_FRACCION_2M = 0.25        # si la zona de 2 m cubre más que esto del corredor, el relieve no distingue nada
 COTA_MAR_M = 0.0              # el GLO-30 pone el mar en 0 m exactos: una celda a esa cota o menos no es zona
+LAGO_WBM = 2                  # código de lago en la máscara de agua del GLO-30 (0 tierra, 1 mar, 2 lago, 3 río): no es zona
 MAX_DESCARGA = 80_000_000     # bytes por tesela (pesan ~43 MB)
 
 URL_TESELA = "https://copernicus-dem-30m.s3.amazonaws.com/{n}/{n}.tif"
+URL_AGUA = "https://copernicus-dem-30m.s3.amazonaws.com/{n}/AUXFILES/{m}.tif"   # máscara de agua (WBM) de la tesela n
 FUENTE = ("Estimación SIFEC: altura sobre el cauce (HAND) con el modelo de elevación Copernicus DEM GLO-30 "
           "(https://registry.opendata.aws/copernicus-dem/) y el trazo del río de ANA - GeoSNIRH")
 LICENCIA = "Aviso Copernicus (uso libre citando la atribución); trazo del río: información pública de la ANA"
@@ -129,14 +140,15 @@ TRAMOS: dict[str, dict | list[dict]] = {
     "chira": [{"centro": (-4.8801, -81.0216), "etiqueta": "la estación Pte. Simón Rodríguez (valle bajo)"},
               {"centro": (-4.90, -80.69), "etiqueta": "la ciudad de Sullana"}],
     "tumbes": {"centro": (-3.65, -80.45), "etiqueta": "la ciudad de Tumbes y la estación El Tigre"},
-    "cajamarca": {"centro": (-7.2294, -78.4131), "etiqueta": "la estación Jesús Túnel (Baños del Inca y Jesús)"},
+    "cajamarca": {"centro": (-7.2294, -78.4131), "etiqueta": "la estación Jesús Túnel (de Jesús a la junta con el Condebamba)"},
     "jequetepeque": {"centro": (-7.25592, -79.09909), "etiqueta": "la estación Yónan Gore"},
     "santa": [{"centro": (-8.80, -78.45), "etiqueta": "el valle bajo del Santa (de Condorcerro al mar)"},
               {"centro": (-9.53, -77.53), "etiqueta": "la ciudad de Huaraz (de Recuay hacia Carhuaz)"}],
     "ica": {"centro": (-14.00, -75.71), "etiqueta": "la ciudad de Ica y la estación Los Molinos"},
     "chili": {"centro": (-16.42679, -71.67503), "etiqueta": "la estación Puente del Diablo (Arequipa)"},
     "mayo": {"centro": (-6.04, -76.96), "etiqueta": "la ciudad de Moyobamba"},
-    "utcubamba": {"centro": (-5.7557, -78.4316), "etiqueta": "la estación Los Naranjos (Bagua Grande)"},
+    "utcubamba": [{"centro": (-5.7557, -78.4316), "etiqueta": "la estación Los Naranjos (Bagua Grande)"},
+                  {"centro": (-6.2088, -77.9032), "etiqueta": "la ciudad de Chachapoyas (el valle del Utcubamba, 4,5 km al noroeste)"}],
     "huallaga": [{"centro": (-9.29601, -76.00207), "etiqueta": "la estación Tingo María"},
                  {"centro": (-9.93, -76.24), "etiqueta": "la ciudad de Huánuco"}],
     "cumbaza": {"centro": (-6.4667, -76.3833), "etiqueta": "la estación Cumbaza (Tarapoto)"},
@@ -146,13 +158,21 @@ TRAMOS: dict[str, dict | list[dict]] = {
     "chicama": {"centro": (-7.66069, -78.96109), "etiqueta": "la estación Salinar"},
     "tambo": {"centro": (-16.990456, -71.63873), "etiqueta": "la estación La Pascana"},
     "vilcanota": {"centro": (-13.42264, -71.85388), "etiqueta": "la estación Pisac"},
-    # 19-12-2026: ciudades que tenían el río trazado pero sin zona (o con la zona de otro tramo)
-    "mantaro": {"centro": (-12.07, -75.21), "etiqueta": "el valle del Mantaro en Huancayo"},
+    # 19-12-2026: ciudades que tenían el río trazado pero sin zona (o con la zona de otro tramo). El Mantaro suma el
+    # 22-12-2026 un tramo en La Oroya, sobre el trazo a 0,9 km de su junta con el Yauli y a 0,8 km del punto de La
+    # Oroya de la capa CCPP_2017 (ver el Yauli, abajo)
+    "mantaro": [{"centro": (-12.07, -75.21), "etiqueta": "el valle del Mantaro en Huancayo"},
+                {"centro": (-11.5217, -75.9009), "etiqueta": "la ciudad de La Oroya (el Mantaro en su junta con el Yauli)"}],
     "caplina": {"centro": (-18.01, -70.25), "etiqueta": "la ciudad de Tacna"},
     "coata": {"centro": (-15.50, -70.13), "etiqueta": "la ciudad de Juliaca"},
     "lurin": {"centro": (-12.27, -76.87), "etiqueta": "el valle bajo del Lurín (Cieneguilla, Pachacámac y Lurín)"},
     "canete": {"centro": (-13.08, -76.39), "etiqueta": "San Vicente de Cañete (de Zúñiga al mar)"},
-    "san_juan": {"centro": (-13.41, -76.13), "etiqueta": "la ciudad de Chincha"},
+    # 21-12-2026: el trazo llega al mar por el Chico y el Matagente (sigue_por de cauces_alias.json), que se abren
+    # en Conta; antes acababa a 17,8 km de Chincha y no se calculaba. Un tramo por brazo, cada uno en el punto del
+    # trazo más cercano a su pueblo: el Chico pasa a 5,2 km de la Plaza de Armas de Chincha Alta y el Matagente a
+    # 2,1 km de El Carmen. Desde el 22-12-2026 está en DESCARTADOS (el delta): --todos no lo calcula
+    "san_juan": [{"centro": (-13.4647, -76.131), "etiqueta": "la ciudad de Chincha (el río Chico, 5,2 km al sur, y el San Juan aguas arriba de Conta)"},
+                 {"centro": (-13.4812, -76.0623), "etiqueta": "El Carmen (el río Matagente, de Conta al mar)"}],
     "pisco": {"centro": (-13.71, -76.20), "etiqueta": "la ciudad de Pisco y el valle bajo"},
     "huaura": {"centro": (-11.11, -77.61), "etiqueta": "Huacho y Huaura (de Sayán al mar)"},
     "chancay_huaral": {"centro": (-11.495, -77.207), "etiqueta": "la ciudad de Huaral y el valle bajo del Chancay"},
@@ -162,9 +182,42 @@ TRAMOS: dict[str, dict | list[dict]] = {
     "moche": {"centro": (-8.11, -79.03), "etiqueta": "la ciudad de Trujillo y el valle bajo del Moche"},
     "reque": {"centro": (-6.77, -79.84), "etiqueta": "la parte baja del Reque, al sur de Chiclayo (hasta el mar)"},
     "huatanay": {"centro": (-13.53, -71.97), "etiqueta": "la ciudad del Cusco y el valle del Huatanay"},
+    # 21-12-2026: ciudades del selector con un río trazado al lado y sin zona, centradas en el punto del
+    # trazo más cercano a la ciudad (el Tumilaca pasa a 0,8 km del punto de Moquegua de cities.js, el
+    # Utcubamba a 4,5 km del de Chachapoyas y el Pachachaca a 6,5 km del de Abancay)
+    "tumilaca": {"centro": (-17.186, -70.9363), "etiqueta": "la ciudad de Moquegua y el valle del Tumilaca"},
+    "pachachaca": {"centro": (-13.6723, -72.927), "etiqueta": "la ciudad de Abancay (el valle del Pachachaca, 6,5 km al suroeste)"},
+    # 21-12-2026: ríos recién trazados que pasan por un pueblo (población 2017 de su centro poblado, capa CCPP_2017
+    # del INEI). El Chonta es un río de solo_trazo (cauces_alias.json): se trazó para Baños del Inca (13 455, pegado a
+    # Cajamarca) y Llacanora, que no tenían río, y su tramo va en el punto de su solo_trazo, a 0,6 km de Baños del
+    # Inca. El Yauli, en su junta con el Mantaro, cruza La Oroya (11 805) y Santa Rosa de Sacco (9 038): unos 20 800
+    # entre los dos. Los dos son más cortos que la ventana: cada tramo es una pieza entera. El trazo del Chonta se
+    # corta en su junta con el Mashcón (excluir_cerca_de) y sigue 8,2 km por Llacanora (radio_m 3000): desde el
+    # 22-12-2026 esa pieza es otro tramo (la zona de la de arriba acababa a 1,7 km de la plaza de Llacanora, a 0,2 km
+    # del río). El tramo del Yauli lleva el nombre de Santa Rosa de Sacco: el punto de La Oroya de la capa CCPP_2017
+    # queda a 0,06 km del Mantaro y a 0,13 km del Yauli, y la web toma el río más cercano (el Mantaro, con su tramo
+    # en La Oroya)
+    "chonta": [{"centro": (-7.1639, -78.4659), "etiqueta": "Baños del Inca (el valle del Chonta hasta su junta con el Mashcón)"},
+               {"centro": (-7.1953, -78.4265), "etiqueta": "Llacanora (el Chonta aguas abajo de su junta con el Mashcón)"}],
+    "yauli": {"centro": (-11.5214, -75.9088), "etiqueta": "Santa Rosa de Sacco y La Oroya del lado del Yauli (todo el Yauli, hasta su junta con el Mantaro)"},
+    # 22-12-2026: ríos trazados que pasan por una ciudad de 20 000 habitantes o más (población 2017 de su centro
+    # poblado, capa CCPP_2017 del INEI), centrados en el punto del trazo más cercano a la ciudad. El Ichu
+    # (solo_trazo de cauces_alias.json) cruza Huancavelica (35 323) y la separa de Ascensión (15 376); su ventana acaba
+    # 3,6 km río arriba de Acoria (1351, a 76 m del río), que con un solo tramo veía la zona a 0,6 km y la web le decía
+    # "Fuera de la zona": un segundo tramo, centrado en Acoria, baja hasta el Mantaro. El Zarumilla pasa a 3,7 km de
+    # la Plaza de Armas de Zarumilla (22 963), junto a La Curva (14 391) y Aguas Verdes, y es la frontera con Ecuador
+    # en su parte baja; es más corto que la ventana y se toma entero (desde el 22-12-2026 está en DESCARTADOS: los
+    # techos del modelo de superficie dejaban fuera a sus pueblos). El Cunas no entra: pasa a 0,2 km de Chupaca
+    # (14 450), pero no llega a 20 000 ni es un río de solo_trazo, como el Chonta, ni junta dos pueblos, como el Yauli
+    "ichu": [{"centro": (-12.7851, -74.9737), "etiqueta": "la ciudad de Huancavelica, Ascensión y Yauli"},
+             {"centro": (-12.6419, -74.8616), "etiqueta": "Acoria (el Ichu hasta su junta con el Mantaro)"}],
+    "zarumilla": {"centro": (-3.4872, -80.2446), "etiqueta": "Zarumilla y Aguas Verdes (todo el Zarumilla, de Matapalo al mar)"},
 }
 # Ríos de selva baja muy plana: la altura sobre el drenaje no distingue nada (la llanura entera queda a
-# menos de 3 m del río en el modelo) y la orilla cambia cada año. No se calculan y quedan con nota.
+# menos de 3 m del río en el modelo) y la orilla cambia cada año. No se calculan y quedan con nota. Desde el
+# 22-12-2026 también dos de TRAMOS (sus centros quedan ahí para cuando haya cómo calcularlos) donde la zona
+# dejaba fuera a los pueblos que están al nivel del río y la web les decía "Fuera de la zona ..., a X m": eso
+# es peor que no tener zona. Volver a calcularlos con --centro.
 DESCARTADOS: dict[str, str] = {
     "amazonas": "selva baja muy plana: el HAND no distingue la llanura de inundación del resto",
     "ucayali": "selva baja muy plana: el HAND no distingue la llanura de inundación del resto",
@@ -173,6 +226,22 @@ DESCARTADOS: dict[str, str] = {
     "itaya": "selva baja muy plana: el HAND no distingue la llanura de inundación del resto",
     "maranon": "la fila es un solo río de 1723 km y sus estaciones de Loreto (Nauta, San Regis, Borja) están en selva baja "
                "muy plana; el tramo alto (Balsas, Corral Quemado) queda pendiente como río aparte",
+    # 21-12-2026: pasa el control del 25 % (12 %), pero la zona es el propio río: el GLO-30 deja plana su lámina
+    # y, como es un modelo de superficie, la copa del bosque tapa la llanura
+    "madre_de_dios": "selva baja: el HAND no distingue la llanura de inundación (el modelo de superficie toma la copa del "
+                     "bosque); en Puerto Maldonado la zona de 2 m sería casi solo la lámina del río (35,7 de 36,1 km2)",
+    # 22-12-2026: el Chico y el Matagente corren elevados sobre su delta (en el modelo, la llanura de al lado queda
+    # a la cota del cauce o más abajo y drena al mar, no al río): Puquio Santo Alto, 0,3 m sobre el cauce, tenía
+    # HAND 23 m; Punta La Isla, 0,9 m bajo el cauce, no drenaba al río, y a Tambo de Mora (5656 hab.), a 240 m del
+    # río, la web le decía "Fuera de la zona que podría inundarse, a 160 m"
+    "san_juan": "delta: el Chico y el Matagente corren elevados sobre la llanura y el HAND no la ve; dejaba fuera a "
+                "pueblos al nivel del río (Tambo de Mora, Puquio Santo Alto, Punta La Isla) y la web les decía "
+                "\"Fuera de la zona\"",
+    # 22-12-2026: el GLO-30 es un modelo de superficie: los techos y los árboles suben los pueblos 4 a 5 m sobre el
+    # río, aunque el suelo esté a menos de 1 m; ninguno de los 21 centros poblados quedaba dentro
+    "zarumilla": "modelo de superficie: los techos y los árboles dejan fuera a los pueblos junto al cauce (Aguas "
+                 "Verdes, HAND 4,2 m con el suelo a 0-0,9 m sobre el río; ninguno de sus 21 centros poblados "
+                 "quedaba dentro) y la web les decía \"Fuera de la zona\"",
 }
 
 
@@ -193,13 +262,22 @@ def teselas_para(lat_min: float, lat_max: float, lon_min: float, lon_max: float)
     return nombres
 
 
-def descargar_tesela(nombre: str, carpeta: Path, descargar=None) -> Path:
-    """Baja la tesela a carpeta si no está (archivo parcial: se escribe con .parte y se renombra al final)."""
+def nombre_agua(nombre: str) -> str:
+    """Nombre de la máscara de agua (Water Body Mask) de la tesela: '..._W070_00_DEM' -> '..._W070_00_WBM'."""
+    return nombre.removesuffix("_DEM") + "_WBM"
+
+
+def url_agua(nombre: str) -> str:
+    return URL_AGUA.format(n=nombre, m=nombre_agua(nombre))
+
+
+def descargar_tesela(nombre: str, carpeta: Path, descargar=None, url: str | None = None) -> Path:
+    """Baja la tesela (o el archivo nombre.tif de url) a carpeta si no está (archivo parcial: se escribe con .parte y se renombra al final)."""
     carpeta.mkdir(parents=True, exist_ok=True)
     ruta = carpeta / f"{nombre}.tif"
     if ruta.is_file() and ruta.stat().st_size > 0:
         return ruta
-    url = URL_TESELA.format(n=nombre)
+    url = url or URL_TESELA.format(n=nombre)
     log.info("Bajando %s", url)
     if descargar is None:
         with urllib.request.urlopen(url, timeout=120) as resp:
@@ -212,6 +290,11 @@ def descargar_tesela(nombre: str, carpeta: Path, descargar=None) -> Path:
     parcial.write_bytes(datos)
     parcial.replace(ruta)
     return ruta
+
+
+def descargar_agua(nombre: str, carpeta: Path, descargar=None) -> Path:
+    """La máscara de agua de la tesela nombre (0,1 a 0,3 MB; la misma malla que la tesela), junto a ella en carpeta."""
+    return descargar_tesela(nombre_agua(nombre), carpeta, descargar, url_agua(nombre))
 
 
 @dataclass
@@ -231,14 +314,17 @@ class Tesela:
         return self.datos.shape[1]
 
 
-def leer_tesela(ruta: Path) -> Tesela:
-    """GeoTIFF con tifffile: la georreferencia sale de ModelTiepoint, ModelPixelScale y GTRasterType (punto o área)."""
+def leer_tesela(ruta: Path, tipo=np.float32) -> Tesela:
+    """
+    GeoTIFF con tifffile: la georreferencia sale de ModelTiepoint, ModelPixelScale y GTRasterType (punto o
+    área). Las cotas van en float32; la máscara de agua, con tipo=np.uint8 (sus códigos, sin pasar a float).
+    """
     import tifffile
 
     with tifffile.TiffFile(ruta) as tif:
         pagina = tif.pages[0]
         etiquetas = pagina.tags
-        datos = pagina.asarray().astype(np.float32, copy=False)
+        datos = pagina.asarray().astype(tipo, copy=False)
         tie = etiquetas["ModelTiepointTag"].value
         escala = etiquetas["ModelPixelScaleTag"].value
         claves = etiquetas["GeoKeyDirectoryTag"].value if "GeoKeyDirectoryTag" in etiquetas else ()
@@ -275,8 +361,11 @@ def _geokey(claves, clave: int):
     return None
 
 
-def muestrear(teselas: list[Tesela], lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
-    """Cota en cada (lat, lon) por interpolación bilineal dentro de la tesela que lo contiene; NaN fuera de todas."""
+def muestrear(teselas: list[Tesela], lats: np.ndarray, lons: np.ndarray, orden: int = 1) -> np.ndarray:
+    """
+    Valor en cada (lat, lon) dentro de la tesela que lo contiene; NaN fuera de todas. Cotas (orden=1):
+    interpolación bilineal; códigos de una máscara (orden=0): el del píxel más cercano.
+    """
     from scipy.ndimage import map_coordinates
 
     salida = np.full(lats.shape, np.nan, dtype=np.float32)
@@ -287,7 +376,7 @@ def muestrear(teselas: list[Tesela], lats: np.ndarray, lons: np.ndarray) -> np.n
         dentro = pendiente & (filas >= -0.5) & (filas <= t.filas - 0.5) & (cols >= -0.5) & (cols <= t.columnas - 0.5)
         if not dentro.any():
             continue
-        valores = map_coordinates(t.datos, [filas[dentro], cols[dentro]], order=1, mode="nearest")
+        valores = map_coordinates(t.datos, [filas[dentro], cols[dentro]], order=orden, mode="nearest")
         salida[dentro] = valores
         pendiente &= ~dentro
     return salida
@@ -357,7 +446,8 @@ def tramo_util(lineas_m, centro_m: tuple[float, float], largo_m: float):
     """
     (tramo, todo): el tramo del río de largo_m centrado en el punto del cauce más cercano a centro_m y la
     unión de todas las líneas. Se unen los tramos de ANA (linemerge) y se toma la pieza más cercana al
-    centro; si el río es más corto, el tramo es toda la pieza.
+    centro; si la pieza es más corta que largo_m, el tramo es toda la pieza, y si el centro queda a menos
+    de largo_m / 2 de una punta, la ventana se corre para no acortarse.
     """
     import shapely
     from shapely.ops import linemerge, substring
@@ -367,13 +457,18 @@ def tramo_util(lineas_m, centro_m: tuple[float, float], largo_m: float):
     piezas = list(unido.geoms) if unido.geom_type == "MultiLineString" else [unido]
     p = shapely.Point(centro_m)
     pieza = encadenar(piezas, min(piezas, key=lambda g: g.distance(p)))
-    d = pieza.project(p)
-    ini, fin = max(0.0, d - largo_m / 2), min(pieza.length, d + largo_m / 2)
-    if fin - ini < largo_m and pieza.length > largo_m:      # el centro está cerca de un extremo: corre la ventana
-        if ini == 0.0:
-            fin = largo_m
-        else:
-            ini = pieza.length - largo_m
+    d, largo = pieza.project(p), pieza.length
+    # Sin comparar fin - ini con largo_m: (d + 30 km) - (d - 30 km) puede dar 59 999,99999 y hasta el
+    # 21-12-2026 eso corría el inicio de una ventana entera (el Chicama quedaba con 36,3 km de 60); y una
+    # pieza más corta que la ventana se recortaba a [d - 30, d + 30] (Cajamarca, Coata, Huatanay)
+    if largo <= largo_m:                    # río más corto que el tramo: la pieza entera
+        ini, fin = 0.0, largo
+    elif d <= largo_m / 2:                  # centro cerca del comienzo: la ventana se corre hacia adelante
+        ini, fin = 0.0, largo_m
+    elif d >= largo - largo_m / 2:          # cerca del final: hacia atrás
+        ini, fin = largo - largo_m, largo
+    else:
+        ini, fin = d - largo_m / 2, d + largo_m / 2
     return substring(pieza, ini, fin), todo
 
 
@@ -388,7 +483,11 @@ def encadenar(piezas: list, inicial, tol_m: float = TOL_UNION_M):
     de tol_m de un nudo que ya está en la cadena (fuera de la punta de la que sale) es el otro brazo de una
     isla: no lleva a ningún lugar nuevo y se deja de lado. La Carta Nacional dibuja así el Huatanay en el
     Cusco, con ocho islas; antes se seguía el brazo más largo, la cadena volvía por él y se cortaba a los
-    11 km de 37. Devuelve una LineString.
+    11 km de 37. Lo mismo con una pieza que corre junto a la cadena y vuelve a ella, aunque no a un nudo
+    (_vuelve): la otra orilla de un río de doble línea o el otro brazo de una isla angosta. Así dibuja la
+    Carta Nacional el Chico y el Matagente en Chincha; hasta el 21-12-2026 la cadena del San Juan bajaba al
+    mar por una orilla del Chico y volvía por la otra (36,4 km de cadena en unos 20 km de río). Devuelve
+    una LineString.
     """
     import shapely
 
@@ -401,6 +500,7 @@ def encadenar(piezas: list, inicial, tol_m: float = TOL_UNION_M):
         for extremo in (0, -1):
             punta = shapely.Point(coords[extremo])
             visitados = [shapely.Point(n) for n in nudos if n != coords[extremo]]
+            cadena = shapely.LineString(coords)
             candidatas = []
             for g in list(sueltas):
                 c = list(g.coords)
@@ -408,8 +508,9 @@ def encadenar(piezas: list, inicial, tol_m: float = TOL_UNION_M):
                 if min(d0, d1) > tol_m:
                     continue
                 c = c if d0 <= d1 else c[::-1]
-                if any(shapely.Point(c[-1]).distance(n) <= tol_m for n in visitados):
-                    sueltas.remove(g)        # el otro brazo de una isla: vuelve a la cadena
+                fin = shapely.Point(c[-1])
+                if any(fin.distance(n) <= tol_m for n in visitados) or _vuelve(cadena, extremo, c, tol_m):
+                    sueltas.remove(g)        # el otro brazo de una isla (o la otra orilla): vuelve a la cadena
                     cambio = True
                     continue
                 candidatas.append((g.length, g, c))
@@ -421,6 +522,27 @@ def encadenar(piezas: list, inicial, tol_m: float = TOL_UNION_M):
             nudos.append(c[-1])
             cambio = True
     return shapely.LineString(coords)
+
+
+def _vuelve(cadena, extremo: int, c: list, tol_m: float) -> bool:
+    """
+    Si la pieza c, que sale de la punta 'extremo' (0 o -1) de la cadena, vuelve a ella por su lado: su otro
+    extremo queda a más de 2 tol_m de la punta (la pieza va a alguna parte) y a menos de tol_m de la cadena,
+    en un punto a más de 2 tol_m de la punta medido a lo largo de ella, y la pieza entera corre a menos de
+    2 tol_m de la cadena (en el San Juan, a 221 m como mucho; un meandro que vuelve cerca del río se aleja
+    más). Una pieza corta junto a la punta no cuenta: es el empalme de siempre.
+    """
+    import shapely
+
+    fin = shapely.Point(c[-1])
+    punta = 0.0 if extremo == 0 else cadena.length
+    if fin.distance(cadena.interpolate(punta)) <= 2 * tol_m or fin.distance(cadena) > tol_m:
+        return False
+    if abs(cadena.project(fin) - punta) <= 2 * tol_m:
+        return False
+    pieza = shapely.LineString(c)
+    muestras = shapely.line_interpolate_point(pieza, np.linspace(0.0, pieza.length, int(pieza.length // tol_m) + 2))
+    return bool(shapely.distance(muestras, cadena).max() <= 2 * tol_m)
 
 
 def rasterizar_lineas(geom, malla: Malla, paso_m: float | None = None) -> tuple[np.ndarray, list[tuple[int, int]]]:
@@ -756,13 +878,16 @@ def calcular(rio_ana: str, fc: dict, centro: tuple[float, float], etiqueta: str,
     r.celdas = (malla.ny, malla.nx)
     log.info("%s: tramo de %.1f km, corredor %.0f km2, malla %d x %d", rio_ana, r.tramo_km, r.corredor_km2, malla.ny, malla.nx)
 
-    # relieve
+    # relieve y lagos (la máscara de agua de cada tesela, en su misma malla)
     xs, ys = malla.centros()
     lons, lats = a_geo.transform(xs, ys)
     r.teselas = teselas_para(float(lats.min()), float(lats.max()), float(lons.min()), float(lons.max()))
     teselas = [leer_tesela(descargar_tesela(n, dem_dir, descargar)) for n in r.teselas]
     dem = muestrear(teselas, lats, lons).astype(np.float64)
     del teselas
+    agua = [leer_tesela(descargar_agua(n, dem_dir, descargar), np.uint8) for n in r.teselas]
+    lago = muestrear(agua, lats, lons, orden=0) == LAGO_WBM
+    del agua, xs, ys, lons, lats
     sin_dato = ~np.isfinite(dem)
     if sin_dato.any():
         r.notas.append(f"{int(sin_dato.sum())} celdas sin cota en el modelo")
@@ -791,8 +916,12 @@ def calcular(rio_ana: str, fc: dict, centro: tuple[float, float], etiqueta: str,
     h = hand(dem, cota_rio, drena)
     dist = distance_transform_edt(~rio) * malla.celda
 
-    # zonas (en tierra: el mar no es zona aunque quede a menos de 2 m del río en la boca)
-    tierra = valido & (dem > COTA_MAR_M)
+    # zonas (en tierra: el mar no es zona aunque quede a menos de 2 m del río en la boca, ni los lagos y
+    # embalses, que el modelo deja planos a la cota de su espejo)
+    tierra = valido & (dem > COTA_MAR_M) & ~lago
+    if (lago & valido).any():
+        log.info("%s: %.2f km2 de lago o embalse en el corredor, fuera de la zona", rio_ana,
+                 float((lago & valido).sum()) * malla.celda ** 2 / 1e6)
     r.zonas = []
     for subtipo, umbral, n in UMBRALES:
         m = zona(h, dist, rio, umbral, tierra)
@@ -900,14 +1029,23 @@ def longitud_geodesica_km(geom) -> float:
 
 
 # ----------------------------------------------------------------------------- salida
+def _alrededor(p: Resultado) -> str:
+    """'de 17,8 km alrededor de la ciudad de...': coma decimal y 'del' por 'de el' (El Carmen, nombre propio, no)."""
+    km = f"{p.tramo_km:g}".replace(".", ",")
+    return f"de {km} km alrededor " + (f"del {p.etiqueta[3:]}" if p.etiqueta.startswith("el ") else f"de {p.etiqueta}")
+
+
 def metodo(r: Resultado) -> str:
-    """El texto del método; con varios tramos nombra los que entraron en la unión ("tramos de 60 km alrededor de A y de B")."""
+    """
+    El texto del método; con varios tramos nombra los que entraron en la unión ("tramos de 60 km alrededor de A y de
+    60 km alrededor de B"). Sin punto final: la web lo muestra como "Método: <texto>.".
+    """
     tramos = [p for p in r.partes if p.ok] if r.partes else [r]
-    partes = [f"de {p.tramo_km:g} km alrededor de {p.etiqueta}" for p in tramos]
+    partes = [_alrededor(p) for p in tramos]
     texto = partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + " y " + partes[-1]
     return (f"HAND sobre Copernicus GLO-30, umbral ~2 m / ~3 m, {'tramo' if len(partes) == 1 else 'tramos'} {texto}. "
             f"Trazo de ANA grabado en el relieve (30 m), relleno de depresiones y D8; solo celdas que drenan al río, "
-            f"a menos de 1,5 km y unidas al cauce; suavizado.")
+            f"a menos de 1,5 km y unidas al cauce; suavizado")
 
 
 def feature(r: Resultado, z: ZonaCalculada) -> dict:
@@ -1066,7 +1204,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="centro del tramo, escrito --centro=LAT,LON (solo con un --rio); se repite para varios tramos")
     ap.add_argument("--etiqueta", action="append", default=[], help="cómo se llama el centro en el método; una por --centro")
     ap.add_argument("--tramo-km", type=float, default=TRAMO_KM, metavar="KM")
-    ap.add_argument("--dem-dir", type=Path, required=True, metavar="DIR", help="carpeta de las teselas (fuera del repo)")
+    ap.add_argument("--dem-dir", type=Path, required=True, metavar="DIR", help="carpeta de las teselas y sus máscaras de agua (fuera del repo)")
     ap.add_argument("--cauces", type=Path, default=CAUCES, metavar="DIR")
     ap.add_argument("--salida", type=Path, default=SALIDA, metavar="DIR")
     ap.add_argument("--descartes", type=Path, default=None, metavar="DIR", help="dónde dejar los GeoJSON descartados")
@@ -1090,6 +1228,9 @@ def main(argv: list[str] | None = None) -> int:
             r = Resultado(rio_ana=rio_ana, centro=(0.0, 0.0), etiqueta="", descartado=DESCARTADOS[rio_ana])
             anotar_indice(args.salida, r)
             print(linea_resumen(r), flush=True)
+            viejo = args.salida / f"{rio_ana}.geojson"
+            if viejo.is_file():     # cargar_cauces_zonas lo cargaría
+                log.warning("%s: queda el archivo anterior %s; bórralo a mano si ya no vale", rio_ana, viejo)
             continue
         try:
             fc = leer_cauce(rio_ana, args.cauces)

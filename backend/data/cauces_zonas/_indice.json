@@ -22,21 +22,21 @@
   "centro": {
    "lat": -7.2294,
    "lon": -78.4131,
-   "etiqueta": "la estación Jesús Túnel (Baños del Inca y Jesús)"
+   "etiqueta": "la estación Jesús Túnel (de Jesús a la junta con el Condebamba)"
   },
-  "tramo_km": 30.2,
-  "corredor_km2": 158.2,
+  "tramo_km": 50.9,
+  "corredor_km2": 246.6,
   "km2": {
-   "bajo_2m": 3.469,
-   "bajo_3m": 4.189
+   "bajo_2m": 7.131,
+   "bajo_3m": 8.63
   },
-  "fraccion_2m": 0.022,
-  "segundos": 11.0,
+  "fraccion_2m": 0.029,
+  "segundos": 9.9,
   "teselas": [
    "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "canete": {
   "estado": "hecho",
@@ -49,11 +49,11 @@
   "tramo_km": 60.0,
   "corredor_km2": 309.9,
   "km2": {
-   "bajo_2m": 6.217,
-   "bajo_3m": 7.622
+   "bajo_2m": 6.168,
+   "bajo_3m": 7.569
   },
   "fraccion_2m": 0.02,
-  "segundos": 16.0,
+  "segundos": 16.7,
   "teselas": [
    "Copernicus_DSM_COG_10_S14_00_W077_00_DEM",
    "Copernicus_DSM_COG_10_S14_00_W076_00_DEM",
@@ -61,7 +61,7 @@
    "Copernicus_DSM_COG_10_S13_00_W076_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-21"
  },
  "caplina": {
   "estado": "hecho",
@@ -120,17 +120,17 @@
   "tramo_km": 60.0,
   "corredor_km2": 304.2,
   "km2": {
-   "bajo_2m": 5.315,
-   "bajo_3m": 6.516
+   "bajo_2m": 5.162,
+   "bajo_3m": 6.36
   },
   "fraccion_2m": 0.017,
-  "segundos": 8.4,
+  "segundos": 9.2,
   "teselas": [
    "Copernicus_DSM_COG_10_S07_00_W080_00_DEM",
    "Copernicus_DSM_COG_10_S07_00_W079_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "chicama": {
   "estado": "hecho",
@@ -140,20 +140,20 @@
    "lon": -78.96109,
    "etiqueta": "la estación Salinar"
   },
-  "tramo_km": 36.3,
-  "corredor_km2": 197.5,
+  "tramo_km": 60.0,
+  "corredor_km2": 311.1,
   "km2": {
-   "bajo_2m": 7.673,
-   "bajo_3m": 9.897
+   "bajo_2m": 11.159,
+   "bajo_3m": 14.226
   },
-  "fraccion_2m": 0.039,
-  "segundos": 6.2,
+  "fraccion_2m": 0.036,
+  "segundos": 16.6,
   "teselas": [
    "Copernicus_DSM_COG_10_S08_00_W080_00_DEM",
    "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "chili": {
   "estado": "hecho",
@@ -166,16 +166,16 @@
   "tramo_km": 60.0,
   "corredor_km2": 294.1,
   "km2": {
-   "bajo_2m": 5.151,
-   "bajo_3m": 5.991
+   "bajo_2m": 5.135,
+   "bajo_3m": 5.969
   },
-  "fraccion_2m": 0.018,
-  "segundos": 13.0,
+  "fraccion_2m": 0.017,
+  "segundos": 10.1,
   "teselas": [
    "Copernicus_DSM_COG_10_S17_00_W072_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "chillon": {
   "estado": "hecho",
@@ -188,17 +188,17 @@
   "tramo_km": 60.0,
   "corredor_km2": 314.0,
   "km2": {
-   "bajo_2m": 6.605,
-   "bajo_3m": 8.429
+   "bajo_2m": 6.597,
+   "bajo_3m": 8.421
   },
   "fraccion_2m": 0.021,
-  "segundos": 40.4,
+  "segundos": 16.6,
   "teselas": [
    "Copernicus_DSM_COG_10_S12_00_W078_00_DEM",
    "Copernicus_DSM_COG_10_S12_00_W077_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "chira": {
   "estado": "hecho",
@@ -211,17 +211,17 @@
   "tramo_km": 109.0,
   "corredor_km2": 486.0,
   "km2": {
-   "bajo_2m": 25.451,
-   "bajo_3m": 40.771
+   "bajo_2m": 25.201,
+   "bajo_3m": 40.537
   },
   "fraccion_2m": 0.052,
-  "segundos": 21.0,
+  "segundos": 22.0,
   "teselas": [
    "Copernicus_DSM_COG_10_S05_00_W082_00_DEM",
    "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19",
+  "fecha": "2026-12-21",
   "tramos": [
    {
     "centro": {
@@ -234,11 +234,11 @@
     "tramo_km": 60.0,
     "corredor_km2": 266.9,
     "km2": {
-     "bajo_2m": 16.527,
-     "bajo_3m": 26.888
+     "bajo_2m": 16.278,
+     "bajo_3m": 26.655
     },
-    "fraccion_2m": 0.062,
-    "segundos": 9.6,
+    "fraccion_2m": 0.061,
+    "segundos": 9.1,
     "teselas": [
      "Copernicus_DSM_COG_10_S05_00_W082_00_DEM",
      "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
@@ -260,9 +260,75 @@
      "bajo_3m": 18.802
     },
     "fraccion_2m": 0.043,
-    "segundos": 11.4,
+    "segundos": 12.9,
     "teselas": [
      "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
+ },
+ "chonta": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -7.1639,
+   "lon": -78.4659,
+   "etiqueta": "Baños del Inca (el valle del Chonta hasta su junta con el Mashcón)"
+  },
+  "tramo_km": 26.1,
+  "corredor_km2": 140.6,
+  "km2": {
+   "bajo_2m": 2.297,
+   "bajo_3m": 2.941
+  },
+  "fraccion_2m": 0.016,
+  "segundos": 3.7,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-22",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -7.1639,
+     "lon": -78.4659,
+     "etiqueta": "Baños del Inca (el valle del Chonta hasta su junta con el Mashcón)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 17.8,
+    "corredor_km2": 102.1,
+    "km2": {
+     "bajo_2m": 1.805,
+     "bajo_3m": 2.361
+    },
+    "fraccion_2m": 0.018,
+    "segundos": 2.6,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -7.1953,
+     "lon": -78.4265,
+     "etiqueta": "Llacanora (el Chonta aguas abajo de su junta con el Mashcón)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 8.2,
+    "corredor_km2": 55.9,
+    "km2": {
+     "bajo_2m": 1.037,
+     "bajo_3m": 1.326
+    },
+    "fraccion_2m": 0.019,
+    "segundos": 1.1,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
     ],
     "notas": []
    }
@@ -276,20 +342,20 @@
    "lon": -70.13,
    "etiqueta": "la ciudad de Juliaca"
   },
-  "tramo_km": 45.2,
-  "corredor_km2": 186.5,
+  "tramo_km": 56.3,
+  "corredor_km2": 228.4,
   "km2": {
-   "bajo_2m": 5.78,
-   "bajo_3m": 13.515
+   "bajo_2m": 6.323,
+   "bajo_3m": 14.427
   },
-  "fraccion_2m": 0.031,
-  "segundos": 6.0,
+  "fraccion_2m": 0.028,
+  "segundos": 7.8,
   "teselas": [
    "Copernicus_DSM_COG_10_S16_00_W071_00_DEM",
    "Copernicus_DSM_COG_10_S16_00_W070_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-21"
  },
  "cumbaza": {
   "estado": "hecho",
@@ -391,20 +457,20 @@
    "lon": -71.97,
    "etiqueta": "la ciudad del Cusco y el valle del Huatanay"
   },
-  "tramo_km": 31.9,
-  "corredor_km2": 169.7,
+  "tramo_km": 36.6,
+  "corredor_km2": 192.1,
   "km2": {
-   "bajo_2m": 5.985,
-   "bajo_3m": 7.302
+   "bajo_2m": 8.657,
+   "bajo_3m": 10.154
   },
-  "fraccion_2m": 0.035,
-  "segundos": 10.4,
+  "fraccion_2m": 0.045,
+  "segundos": 8.0,
   "teselas": [
    "Copernicus_DSM_COG_10_S14_00_W073_00_DEM",
    "Copernicus_DSM_COG_10_S14_00_W072_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-21"
  },
  "huaura": {
   "estado": "hecho",
@@ -451,6 +517,75 @@
   "notas": [],
   "fecha": "2026-10-24"
  },
+ "ichu": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -12.7851,
+   "lon": -74.9737,
+   "etiqueta": "la ciudad de Huancavelica, Ascensión y Yauli"
+  },
+  "tramo_km": 81.7,
+  "corredor_km2": 394.1,
+  "km2": {
+   "bajo_2m": 5.398,
+   "bajo_3m": 6.247
+  },
+  "fraccion_2m": 0.014,
+  "segundos": 33.3,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S13_00_W076_00_DEM",
+   "Copernicus_DSM_COG_10_S13_00_W075_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-22",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -12.7851,
+     "lon": -74.9737,
+     "etiqueta": "la ciudad de Huancavelica, Ascensión y Yauli"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 295.8,
+    "km2": {
+     "bajo_2m": 4.335,
+     "bajo_3m": 5.087
+    },
+    "fraccion_2m": 0.015,
+    "segundos": 18.1,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S13_00_W076_00_DEM",
+     "Copernicus_DSM_COG_10_S13_00_W075_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -12.6419,
+     "lon": -74.8616,
+     "etiqueta": "Acoria (el Ichu hasta su junta con el Mantaro)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 290.6,
+    "km2": {
+     "bajo_2m": 3.827,
+     "bajo_3m": 4.439
+    },
+    "fraccion_2m": 0.013,
+    "segundos": 15.2,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S13_00_W076_00_DEM",
+     "Copernicus_DSM_COG_10_S13_00_W075_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
+ },
  "itaya": {
   "estado": "descartado",
   "motivo": "selva baja muy plana: el HAND no distingue la llanura de inundación del resto",
@@ -479,17 +614,17 @@
   "tramo_km": 60.0,
   "corredor_km2": 298.2,
   "km2": {
-   "bajo_2m": 19.187,
-   "bajo_3m": 20.643
+   "bajo_2m": 5.21,
+   "bajo_3m": 6.513
   },
-  "fraccion_2m": 0.064,
-  "segundos": 17.4,
+  "fraccion_2m": 0.017,
+  "segundos": 9.6,
   "teselas": [
    "Copernicus_DSM_COG_10_S08_00_W080_00_DEM",
    "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "la_leche": {
   "estado": "hecho",
@@ -536,6 +671,23 @@
   "notas": [],
   "fecha": "2026-12-19"
  },
+ "madre_de_dios": {
+  "estado": "descartado",
+  "motivo": "selva baja: el HAND no distingue la llanura de inundación (el modelo de superficie toma la copa del bosque); en Puerto Maldonado la zona de 2 m sería casi solo la lámina del río (35,7 de 36,1 km2)",
+  "centro": {
+   "lat": 0.0,
+   "lon": 0.0,
+   "etiqueta": ""
+  },
+  "tramo_km": 0.0,
+  "corredor_km2": 0.0,
+  "km2": {},
+  "fraccion_2m": 0.0,
+  "segundos": 0.0,
+  "teselas": [],
+  "notas": [],
+  "fecha": "2026-12-21"
+ },
  "mantaro": {
   "estado": "hecho",
   "motivo": null,
@@ -544,20 +696,67 @@
    "lon": -75.21,
    "etiqueta": "el valle del Mantaro en Huancayo"
   },
-  "tramo_km": 60.0,
-  "corredor_km2": 306.5,
+  "tramo_km": 120.0,
+  "corredor_km2": 598.0,
   "km2": {
-   "bajo_2m": 9.7,
-   "bajo_3m": 13.042
+   "bajo_2m": 13.519,
+   "bajo_3m": 17.391
   },
-  "fraccion_2m": 0.032,
-  "segundos": 15.4,
+  "fraccion_2m": 0.023,
+  "segundos": 35.6,
   "teselas": [
    "Copernicus_DSM_COG_10_S13_00_W076_00_DEM",
-   "Copernicus_DSM_COG_10_S12_00_W076_00_DEM"
+   "Copernicus_DSM_COG_10_S12_00_W076_00_DEM",
+   "Copernicus_DSM_COG_10_S12_00_W077_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-22",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -12.07,
+     "lon": -75.21,
+     "etiqueta": "el valle del Mantaro en Huancayo"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 306.5,
+    "km2": {
+     "bajo_2m": 9.684,
+     "bajo_3m": 13.019
+    },
+    "fraccion_2m": 0.032,
+    "segundos": 18.2,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S13_00_W076_00_DEM",
+     "Copernicus_DSM_COG_10_S12_00_W076_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -11.5217,
+     "lon": -75.9009,
+     "etiqueta": "la ciudad de La Oroya (el Mantaro en su junta con el Yauli)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 291.1,
+    "km2": {
+     "bajo_2m": 3.826,
+     "bajo_3m": 4.361
+    },
+    "fraccion_2m": 0.013,
+    "segundos": 17.4,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S12_00_W077_00_DEM",
+     "Copernicus_DSM_COG_10_S12_00_W076_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
  },
  "maranon": {
   "estado": "descartado",
@@ -612,11 +811,11 @@
   "tramo_km": 60.0,
   "corredor_km2": 308.0,
   "km2": {
-   "bajo_2m": 6.781,
-   "bajo_3m": 9.704
+   "bajo_2m": 6.765,
+   "bajo_3m": 9.691
   },
   "fraccion_2m": 0.022,
-  "segundos": 23.6,
+  "segundos": 14.1,
   "teselas": [
    "Copernicus_DSM_COG_10_S09_00_W080_00_DEM",
    "Copernicus_DSM_COG_10_S09_00_W079_00_DEM",
@@ -624,7 +823,7 @@
    "Copernicus_DSM_COG_10_S08_00_W079_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-21"
  },
  "nanay": {
   "estado": "descartado",
@@ -660,6 +859,29 @@
   "notas": [],
   "fecha": "2026-10-20"
  },
+ "pachachaca": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -13.6723,
+   "lon": -72.927,
+   "etiqueta": "la ciudad de Abancay (el valle del Pachachaca, 6,5 km al suroeste)"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 306.1,
+  "km2": {
+   "bajo_2m": 4.012,
+   "bajo_3m": 4.485
+  },
+  "fraccion_2m": 0.013,
+  "segundos": 12.4,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S14_00_W074_00_DEM",
+   "Copernicus_DSM_COG_10_S14_00_W073_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-21"
+ },
  "pisco": {
   "estado": "hecho",
   "motivo": null,
@@ -694,17 +916,17 @@
   "tramo_km": 60.0,
   "corredor_km2": 294.9,
   "km2": {
-   "bajo_2m": 16.263,
-   "bajo_3m": 25.965
+   "bajo_2m": 16.25,
+   "bajo_3m": 25.948
   },
   "fraccion_2m": 0.055,
-  "segundos": 30.2,
+  "segundos": 13.1,
   "teselas": [
    "Copernicus_DSM_COG_10_S06_00_W081_00_DEM",
    "Copernicus_DSM_COG_10_S05_00_W081_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "reque": {
   "estado": "hecho",
@@ -755,11 +977,11 @@
  },
  "san_juan": {
   "estado": "descartado",
-  "motivo": "el centro queda a 17.8 km del trazo de ANA (más de 10 km): el tramo no pasaría por la ciudad de Chincha",
+  "motivo": "delta: el Chico y el Matagente corren elevados sobre la llanura y el HAND no la ve; dejaba fuera a pueblos al nivel del río (Tambo de Mora, Puquio Santo Alto, Punta La Isla) y la web les decía \"Fuera de la zona\"",
   "centro": {
-   "lat": -13.41,
-   "lon": -76.13,
-   "etiqueta": "la ciudad de Chincha"
+   "lat": 0.0,
+   "lon": 0.0,
+   "etiqueta": ""
   },
   "tramo_km": 0.0,
   "corredor_km2": 0.0,
@@ -768,7 +990,7 @@
   "segundos": 0.0,
   "teselas": [],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-22"
  },
  "santa": {
   "estado": "hecho",
@@ -782,16 +1004,16 @@
   "corredor_km2": 617.7,
   "km2": {
    "bajo_2m": 13.127,
-   "bajo_3m": 16.403
+   "bajo_3m": 16.394
   },
   "fraccion_2m": 0.021,
-  "segundos": 30.0,
+  "segundos": 28.3,
   "teselas": [
    "Copernicus_DSM_COG_10_S09_00_W079_00_DEM",
    "Copernicus_DSM_COG_10_S10_00_W078_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19",
+  "fecha": "2026-12-21",
   "tramos": [
    {
     "centro": {
@@ -808,7 +1030,7 @@
      "bajo_3m": 10.267
     },
     "fraccion_2m": 0.026,
-    "segundos": 16.0,
+    "segundos": 15.2,
     "teselas": [
      "Copernicus_DSM_COG_10_S09_00_W079_00_DEM"
     ],
@@ -826,10 +1048,10 @@
     "corredor_km2": 307.6,
     "km2": {
      "bajo_2m": 5.117,
-     "bajo_3m": 6.153
+     "bajo_3m": 6.144
     },
     "fraccion_2m": 0.017,
-    "segundos": 14.0,
+    "segundos": 13.1,
     "teselas": [
      "Copernicus_DSM_COG_10_S10_00_W078_00_DEM"
     ],
@@ -848,17 +1070,17 @@
   "tramo_km": 60.0,
   "corredor_km2": 311.8,
   "km2": {
-   "bajo_2m": 10.971,
-   "bajo_3m": 13.813
+   "bajo_2m": 10.953,
+   "bajo_3m": 13.783
   },
   "fraccion_2m": 0.035,
-  "segundos": 11.0,
+  "segundos": 15.1,
   "teselas": [
    "Copernicus_DSM_COG_10_S18_00_W072_00_DEM",
    "Copernicus_DSM_COG_10_S17_00_W072_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21"
  },
  "tumbes": {
   "estado": "hecho",
@@ -871,16 +1093,38 @@
   "tramo_km": 60.0,
   "corredor_km2": 257.2,
   "km2": {
-   "bajo_2m": 12.193,
-   "bajo_3m": 17.944
+   "bajo_2m": 10.893,
+   "bajo_3m": 16.008
   },
-  "fraccion_2m": 0.047,
-  "segundos": 11.7,
+  "fraccion_2m": 0.042,
+  "segundos": 8.7,
   "teselas": [
    "Copernicus_DSM_COG_10_S04_00_W081_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-12-19"
+  "fecha": "2026-12-21"
+ },
+ "tumilaca": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -17.186,
+   "lon": -70.9363,
+   "etiqueta": "la ciudad de Moquegua y el valle del Tumilaca"
+  },
+  "tramo_km": 60.0,
+  "corredor_km2": 307.3,
+  "km2": {
+   "bajo_2m": 3.033,
+   "bajo_3m": 3.778
+  },
+  "fraccion_2m": 0.01,
+  "segundos": 12.5,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S18_00_W071_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-21"
  },
  "ucayali": {
   "estado": "descartado",
@@ -907,19 +1151,66 @@
    "lon": -78.4316,
    "etiqueta": "la estación Los Naranjos (Bagua Grande)"
   },
-  "tramo_km": 60.0,
-  "corredor_km2": 281.0,
+  "tramo_km": 119.9,
+  "corredor_km2": 576.7,
   "km2": {
-   "bajo_2m": 14.535,
-   "bajo_3m": 20.795
+   "bajo_2m": 19.2,
+   "bajo_3m": 26.233
   },
-  "fraccion_2m": 0.052,
-  "segundos": 12.3,
+  "fraccion_2m": 0.033,
+  "segundos": 23.8,
   "teselas": [
-   "Copernicus_DSM_COG_10_S06_00_W079_00_DEM"
+   "Copernicus_DSM_COG_10_S06_00_W079_00_DEM",
+   "Copernicus_DSM_COG_10_S07_00_W078_00_DEM",
+   "Copernicus_DSM_COG_10_S06_00_W078_00_DEM"
   ],
   "notas": [],
-  "fecha": "2026-10-24"
+  "fecha": "2026-12-21",
+  "tramos": [
+   {
+    "centro": {
+     "lat": -5.7557,
+     "lon": -78.4316,
+     "etiqueta": "la estación Los Naranjos (Bagua Grande)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 281.0,
+    "km2": {
+     "bajo_2m": 14.473,
+     "bajo_3m": 20.729
+    },
+    "fraccion_2m": 0.052,
+    "segundos": 13.4,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S06_00_W079_00_DEM"
+    ],
+    "notas": []
+   },
+   {
+    "centro": {
+     "lat": -6.2088,
+     "lon": -77.9032,
+     "etiqueta": "la ciudad de Chachapoyas (el valle del Utcubamba, 4,5 km al noroeste)"
+    },
+    "estado": "hecho",
+    "motivo": null,
+    "tramo_km": 60.0,
+    "corredor_km2": 296.6,
+    "km2": {
+     "bajo_2m": 4.752,
+     "bajo_3m": 5.537
+    },
+    "fraccion_2m": 0.016,
+    "segundos": 10.4,
+    "teselas": [
+     "Copernicus_DSM_COG_10_S07_00_W078_00_DEM",
+     "Copernicus_DSM_COG_10_S06_00_W078_00_DEM"
+    ],
+    "notas": []
+   }
+  ]
  },
  "vilcanota": {
   "estado": "hecho",
@@ -944,6 +1235,29 @@
   "notas": [],
   "fecha": "2026-10-24"
  },
+ "yauli": {
+  "estado": "hecho",
+  "motivo": null,
+  "centro": {
+   "lat": -11.5214,
+   "lon": -75.9088,
+   "etiqueta": "Santa Rosa de Sacco y La Oroya del lado del Yauli (todo el Yauli, hasta su junta con el Mantaro)"
+  },
+  "tramo_km": 57.8,
+  "corredor_km2": 288.9,
+  "km2": {
+   "bajo_2m": 4.464,
+   "bajo_3m": 5.468
+  },
+  "fraccion_2m": 0.015,
+  "segundos": 15.0,
+  "teselas": [
+   "Copernicus_DSM_COG_10_S12_00_W077_00_DEM",
+   "Copernicus_DSM_COG_10_S12_00_W076_00_DEM"
+  ],
+  "notas": [],
+  "fecha": "2026-12-22"
+ },
  "zana": {
   "estado": "hecho",
   "motivo": null,
@@ -965,5 +1279,22 @@
   ],
   "notas": [],
   "fecha": "2026-10-24"
+ },
+ "zarumilla": {
+  "estado": "descartado",
+  "motivo": "modelo de superficie: los techos y los árboles dejan fuera a los pueblos junto al cauce (Aguas Verdes, HAND 4,2 m con el suelo a 0-0,9 m sobre el río; ninguno de sus 21 centros poblados quedaba dentro) y la web les decía \"Fuera de la zona\"",
+  "centro": {
+   "lat": 0.0,
+   "lon": 0.0,
+   "etiqueta": ""
+  },
+  "tramo_km": 0.0,
+  "corredor_km2": 0.0,
+  "km2": {},
+  "fraccion_2m": 0.0,
+  "segundos": 0.0,
+  "teselas": [],
+  "notas": [],
+  "fecha": "2026-12-22"
  }
 }

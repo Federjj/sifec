@@ -1,5 +1,5 @@
 {
-  "_nota": "Alias para backend/mapas/cargar_cauces.py: los ríos de caudal_actual (ANA) o de los avisos de SENAMHI cuyo nombre no coincide con el de las capas de GeoSNIRH, o cuya estación tiene la coordenada desplazada. Clave: rio_ana (slug de caudal_actual.rio). nombre = nombre a buscar en la capa; capa = forzar 'ana_rj056' o 'ana_ign'; radio_m = radio de búsqueda y distancia aceptada a la estación (solo cuando la coordenada de ANA no está sobre el cauce: nunca se mueve el trazo); mostrar = nombre para la web; sin_trazo = no hay un cauce que dibujar (la fila no se crea). Revisado en vivo el 14-10-2026. Bloques 'senamhi' y 'ana': nombre del río normalizado como lo escribe SENAMHI o ANA -> rio_ana del trazo, para juntar en una fila el mismo río escrito distinto (ANA 'Biavo', estación Biavo, y el trazo 'biabo'; 19-12-2026). excluir_cerca_de = {rio, m} (o una lista): se quita del trazo lo que pasa a menos de m metros de la copia de ese otro río (backend/data/cauces/<rio>.geojson) y los pedazos que quedan sueltos de las estaciones; sin esa copia el río no se carga. Bloque 'solo_trazo': ríos sin estación de ANA ni de SENAMHI que se cargan solo por su trazo, junto a una ciudad que no tenía ningún río (clave = rio_ana; nombre = nombre en la capa; punto = [lat, lon] sobre el río, el punto del trazo más cercano a la ciudad; ciudad; departamento; acepta también capa, radio_m, mostrar y excluir_cerca_de). La fila queda con estaciones y estaciones_senamhi vacías; si el río gana una estación, manda la estación.",
+  "_nota": "Alias para backend/mapas/cargar_cauces.py: los ríos de las estaciones de ANA (lectura_caudal) o de SENAMHI (avisos y red hidrométrica) cuyo nombre no coincide con el de las capas de GeoSNIRH, o cuya estación tiene la coordenada desplazada. Clave: rio_ana (slug del río de ANA). nombre = nombre a buscar en la capa; capa = forzar 'ana_rj056' o 'ana_ign'; radio_m = radio de búsqueda y distancia aceptada a la estación (solo cuando la coordenada de ANA no está sobre el cauce: nunca se mueve el trazo); mostrar = nombre para la web; sin_trazo = no hay un cauce que dibujar (la fila no se crea). Revisado en vivo el 14-10-2026. Bloques 'senamhi' y 'ana': nombre del río normalizado como lo escribe SENAMHI o ANA -> rio_ana del trazo, para juntar en una fila el mismo río escrito distinto (ANA 'Biavo', estación Biavo, y el trazo 'biabo'; 19-12-2026; ANA escribió 'Santa Ana' el río de su estación Santa Ana hasta el 01-12-2026 y desde el 18-12 'Corpacancha': santa_ana -> corpacancha, 21-12-2026). excluir_cerca_de = {rio, m} (o una lista): se quita del trazo lo que pasa a menos de m metros de la copia de ese otro río (backend/data/cauces/<rio>.geojson) o, si es un río de rio_vigilado, de su trazo (backend/data/rios/<rio>/cauce.geojson, tronco y afluentes), y los pedazos que quedan sueltos a más de 2000 m (o radio_m) de las estaciones; sin esa copia el río no se carga. sigue_por = lista de nombres en la misma capa por los que el río sigue aguas abajo (el San Juan por el Río Chico y el Río Matagente hasta el mar; 21-12-2026): se suman los tramos unidos al trazo. quitar_sueltos = true: se quitan del trazo los grupos de líneas unidas que no pasan a 2000 m (o radio_m) de ninguna estación del río (o de su punto), como hace excluir_cerca_de tras el corte; la copia se guarda sin ellos. No es general: va solo en el río que lo necesita (el registro del San Juan trae un pedazo de 16,55 km a 19,8 km del resto; el del Huayllabamba, en chunchuca, son dos grupos que se tocan a mitad de línea y perdería uno de 21,65 km; 22-12-2026). Bloque 'estaciones_senamhi': código de SENAMHI -> {rio: rio_ana, nota}, para la estación cuyo nombre la llevaría a otro río (Sibayo: SENAMHI la pone en el Colca y ANA en el Llapa); manda sobre el nombre de la estación y el del río. Bloque 'solo_trazo': ríos sin estación de ANA ni de SENAMHI que se cargan solo por su trazo, junto a una ciudad que no tenía ningún río (clave = rio_ana; nombre = nombre en la capa; punto = [lat, lon] sobre el río, el punto del trazo más cercano a la ciudad; ciudad; departamento; acepta también capa, radio_m, mostrar y excluir_cerca_de). La fila queda con estaciones y estaciones_senamhi vacías; si el río gana una estación, manda la estación.",
   "rios": {
     "amazonas": {
       "radio_m": 1000,
@@ -37,7 +37,12 @@
       "nota": "Estación San Pedro (Piura), homónima de la del río Santa. El 'Río Charanal' de la Carta Nacional (cuenca Piura) pasa a 3,7 km de la coordenada de ANA; RJ056 no lo tiene. La coordenada parece desplazada: se acepta con aviso."
     },
     "chunchuca": {
-      "sin_trazo": "La única 'Quebrada Chunchuca' (Carta Nacional, cuenca Chamaya) pasa a 6,8 km de la estación Cacao de SENAMHI: no se da por buena. RJ056 no la tiene."
+      "nombre": "Río Huayllabamba",
+      "capa": "ana_ign",
+      "nota": "La estación Cacao (ANA y SENAMHI 220405, río 'Chunchuca') está sobre el 'Río Huayllabamba' de la Carta Nacional (a 0,3 m; registro 3092, 84,4 km, cuenca Chamaya). La 'Quebrada Chunchuca' (10,1 km) se le une 11 km aguas arriba, en línea recta; RJ056 no tiene ninguno de los dos. Antes quedaba sin trazo porque se buscaba solo el nombre Chunchuca. Revisado el 21-12-2026."
+    },
+    "colca": {
+      "nota": "Estación Sibayo: SENAMHI (47265686) la pone en el Colca y ANA en el Llapa. El 'Río Colca' de RJ056 pasa a 24 m de la coordenada de SENAMHI; el Llapa, que se le une a unos 500 m, a 459 m de la de ANA. El código de SENAMHI va al Colca (bloque estaciones_senamhi) y la estación de ANA sigue en el Llapa. Revisado el 21-12-2026."
     },
     "crisnejas": {
       "excluir_cerca_de": {"rio": "cajamarca", "m": 300},
@@ -73,10 +78,20 @@
       "radio_m": 1000,
       "nota": "ANA publica Antapucro con 4 decimales (-12.0333, -76.6333): queda a 408 m del cauce."
     },
+    "maygasbamba": {
+      "nombre": "Río La Quebrada",
+      "capa": "ana_ign",
+      "nota": "Estación Maygasbamba (SENAMHI 221110, en Bambamarca): ninguna capa tiene un río con ese nombre. Está a 13 m del 'Río La Quebrada' de la Carta Nacional (registro 31518, 12 km), que llega al Llaucano 1,5 km aguas abajo. Revisado el 21-12-2026."
+    },
     "motupe": {
       "nombre": "Río Chiniama",
       "capa": "ana_rj056",
       "nota": "En RJ056 el tramo donde está la estación Marripón se llama Río Chiniama (nace el Motupe aguas abajo)."
+    },
+    "pallanga": {
+      "nombre": "Río Conocancha",
+      "capa": "ana_rj056",
+      "nota": "Estación Pallanga (ANA y SENAMHI 230801): ninguna capa tiene un río con ese nombre. Está a 55 m del 'Río Conocancha' de RJ056 (código 499696, 59 km, cuenca Mantaro); la Carta Nacional parte ese cauce en Huascachaca, San Pedro y Carhuacayan. Revisado el 21-12-2026."
     },
     "palpa": {
       "nombre": "Río Llauta",
@@ -91,8 +106,11 @@
       "nota": "Solo está en la Carta Nacional (cuenca Mauri), a 1,4 km de la coordenada de ANA de la estación Vilacota."
     },
     "san_juan": {
-      "radio_m": 1500,
-      "nota": "Solo tiene estación de SENAMHI (Conta, 203501). El Río San Juan de la Carta Nacional pasa a 1,1 km; el de RJ056 a más de 4,6 km (otro tramo con nombre propio)."
+      "capa": "ana_ign",
+      "mostrar": "Río San Juan (Chico y Matagente)",
+      "sigue_por": ["Río Chico", "Río Matagente"],
+      "quitar_sueltos": true,
+      "nota": "Solo tiene estación de SENAMHI (Conta, 203501). El 'Río San Juan' de la Carta Nacional termina a 1,1 km de Conta, donde el río se abre en el 'Río Chico' y el 'Río Matagente' de la misma capa, que llegan al mar por el valle de Chincha (el Chico a 5,2 km de la Plaza de Armas de Chincha Alta): sigue_por los suma y Conta queda a 43 m del Chico. El San Juan de RJ056 pasa a más de 4,6 km (otro tramo con nombre propio). Revisado el 21-12-2026. La capa dibuja los tres con las dos orillas (el Chico en el 89 % de sus líneas, el Matagente en el 83 %): la copia guarda 231,6 km de líneas y el trazo mide 141,2 km, contando una orilla. quitar_sueltos le quita al registro del San Juan (IDE 20645) un pedazo de 16,55 km (3 líneas, lat -13,03 a -12,97, lon -75,59 a -75,47) que queda a 19,8 km del resto y a 62 km de Conta. 22-12-2026. Se muestra como 'Río San Juan (Chico y Matagente)': en Chincha Alta y en el valle la línea más cercana es el Chico o el Matagente y la web decía 'A 5,1 km del río San Juan' (22-12-2026)."
     },
     "socabaya": {
       "nombre": "Río Socabaya",
@@ -101,7 +119,9 @@
       "nota": "La coordenada de ANA de la estación Tingo Grande no cae sobre el cauce de la Carta Nacional."
     },
     "sumbay": {
-      "nota": "Ninguna de las dos capas tiene un curso llamado Sumbay a 10 km de la estación (revisado el 14-10-2026): queda sin trazo."
+      "nombre": "Río Chili - Sumbay",
+      "capa": "ana_rj056",
+      "nota": "Estación Sumbay (ANA y SENAMHI 472ED434): RJ056 llama 'Río Chili - Sumbay' a ese cauce (códigos 13281 y 13283, 39,3 km) y pasa a 42 m. El 'Río Sumbay' de la Carta Nacional (11,7 km) queda a 13 km; el 14-10-2026 se buscó solo ese nombre y quedó sin trazo. Revisado el 21-12-2026."
     },
     "titicaca": {
       "sin_trazo": "Es el lago Titicaca (estación Muelle Enafer): no hay un cauce que dibujar."
@@ -127,15 +147,47 @@
     "quilviri": "quilvire"
   },
   "ana": {
-    "biavo": "biabo"
+    "biavo": "biabo",
+    "santa_ana": "corpacancha"
+  },
+  "estaciones_senamhi": {
+    "210803": {
+      "rio": "la_leche",
+      "nota": "Puente Lutis: SENAMHI la pone en el Sangana, el río alto que forma el La Leche (en la Carta Nacional, 'Río Sangama', a 29 m). El 'Río La Leche' de RJ056 sube por ese cauce y pasa a 36 m: la estación va con el trazo la_leche en vez de abrir otro que lo repita."
+    },
+    "215000": {
+      "rio": "ushusuma",
+      "nota": "Canal Uchusuma: SENAMHI la pone en el Uchusuma y ANA (la misma estación) en el 'Ushusuma' de la fila ushusuma, a 400 m. El río uchusuma de ANA es el de Cerro Blanco, a 33,6 km: ahí se soltaba por la regla de los 5 km."
+    },
+    "47265686": {
+      "rio": "colca",
+      "nota": "Sibayo: SENAMHI la pone en el Colca (a 24 m del 'Río Colca' de RJ056) y la estación homónima de ANA en el Llapa (a 459 m): sin esto se unía al Llapa por el nombre de la estación."
+    }
   },
   "solo_trazo": {
+    "chonta": {
+      "nombre": "Río Chonta",
+      "capa": "ana_ign",
+      "punto": [-7.1639, -78.4659],
+      "ciudad": "Baños del Inca",
+      "departamento": "Cajamarca",
+      "radio_m": 3000,
+      "excluir_cerca_de": [{"rio": "cajamarca", "m": 300}, {"rio": "mashcon", "m": 300}],
+      "nota": "Pasa a 567 m del punto de referencia de Baños del Inca y a 350 m del de Llacanora; hasta ahora sus ríos trazados más cercanos eran el Mashcón (vigilado, a 1,9 km de Baños del Inca) y el Cajamarca (a 3,5 km de Llacanora). Solo está en la Carta Nacional (IGN, registro 5564, 27,3 km); RJ056 lo mete en la línea 'Río Crisnejas'. Se quita lo que pasa a menos de 300 m de la copia del Cajamarca (su extremo de abajo, donde empieza ese río) y del trazo vigilado del Mashcón (su confluencia, 2,4 km aguas abajo del punto): quedan 26,1 km en dos pedazos, y radio_m 3000 conserva el de Llacanora, aguas abajo de la confluencia. Revisado el 21-12-2026."
+    },
     "huatanay": {
       "nombre": "Río Huatanay",
       "punto": [-13.5334, -71.9676],
       "ciudad": "Cusco",
       "departamento": "Cusco",
       "nota": "Pasa por Cusco (156 m del punto de referencia de la ciudad) y llega al Vilcanota, el río trazado más cercano hasta ahora (15,9 km). Solo está en la Carta Nacional (IGN, registro 23376, 30 partes, 39,8 km); RJ056 no tiene ningún 'Río Huatanay' y el otro de la Carta Nacional (Alto Apurímac, 146 km) no está unido. Revisado el 18-12-2026."
+    },
+    "ichu": {
+      "nombre": "Río Ichu",
+      "punto": [-12.7851, -74.9737],
+      "ciudad": "Huancavelica",
+      "departamento": "Huancavelica",
+      "nota": "Cruza la ciudad de Huancavelica y la separa de Ascensión (pasa a 106 m del punto de referencia de la ciudad) y llega al Mantaro, el río trazado más cercano hasta ahora (28 km). En RJ056 son 2 tramos 'Río Ichu' unidos (código 49964, cuenca Mantaro, 102,9 km, de sus nacientes a su junta con el Mantaro); la Carta Nacional (IGN, registro 11283, 78,3 km) no trae el de arriba. Ni ANA ni SENAMHI miden el río: la estación Huancavelica de SENAMHI es meteorológica. Revisado el 22-12-2026."
     },
     "moche": {
       "nombre": "Río Moche",
