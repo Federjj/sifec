@@ -11,6 +11,8 @@ import copy
 import io
 import json
 import logging
+import re
+import sqlite3
 import unittest
 import urllib.error
 from contextlib import contextmanager
@@ -22,6 +24,7 @@ from unittest import mock
 
 from backend.connectors import _http
 from backend.connectors import senamhi_avisos_hidro as sh
+from backend.connectors import senamhi_hidrometria as red_hidro
 from backend.connectors.senamhi import HORA_PERU
 from backend.connectors.senamhi_avisos import ATRIBUCION
 from backend.ingesta import rios as tarea
@@ -43,6 +46,15 @@ D_ENAPU = _cargar("senamhi_api_hidro_detalle_70615_enapu_20261218.json")
 D_REQUENA = _cargar("senamhi_api_hidro_detalle_71148_requena_20261218.json")
 D_PACHITEA = _cargar("senamhi_api_hidro_detalle_71162_pachitea_20261218.json")
 NO_EXISTE = (MUESTRAS / "senamhi_api_hidro_detalle_404_20261218.json").read_bytes()
+# Respaldo (21-12-2026 a las 14:02 de Lima): la capa de avisos vigentes del GeoServer (71176 de Puerto Inca, naranja,
+# y 71148 de Requena, amarillo) y la de estaciones (para ver que la base de SENAMHI está al día).
+CAPA_AVISOS = (MUESTRAS / "senamhi_geoserver_aviso_hidro_20261221.json").read_bytes()
+CAPA_ESTACIONES = (MUESTRAS / "senamhi_geoserver_estaciones_20261221.json").read_bytes()
+URL_RED = red_hidro.url_capa(red_hidro.CAPA_ESTACIONES)
+# Sin otra indicación, el GeoServer tampoco responde (como cuando las dos fuentes caen).
+CAIDAS = {sh.CAPA_URL: urllib.error.URLError(TimeoutError("timed out")),
+          URL_RED: urllib.error.URLError(TimeoutError("timed out"))}
+CAPAS = {sh.CAPA_URL: CAPA_AVISOS, URL_RED: CAPA_ESTACIONES}
 
 AHORA = datetime(2026, 12, 18, 23, 30, tzinfo=timezone.utc)     # 18:30 del 18-12 en Lima
 HOY = date(2026, 12, 18)
@@ -137,7 +149,7 @@ class _Web:
     """
 
     def __init__(self, paginas, segundos=0):
-        self.paginas, self.pedidos, self.segundos, self.reloj = paginas, [], segundos, 0.0
+        self.paginas, self.pedidos, self.segundos, self.reloj = {**CAIDAS, **paginas}, [], segundos, 0.0
 
     def get_bytes(self, url, max_bytes=None):
         self.pedidos.append(url)
@@ -200,10 +212,27 @@ class _Cursor:
                 self._trigger(a)
         elif sql in (tarea.SQL_ALERTA_HIDRO, tarea.SQL_ALERTA_HIDRO_SIN_CAUCES):
             self.conn.alertas += filas
+        elif sql == tarea.SQL_AVISO_CAPA:   # el respaldo (ver el SQL; test_sql_del_respaldo_en_sqlite lo corre)
+            ahora = self.conn.ahora
+            for p in filas:
+                a = self.conn.avisos.get(p["ca"])
+                if a is None:
+                    a = self.conn.avisos[p["ca"]] = {**p, "fin": None, "emision": None}
+                else:
+                    sigue = a.get("fin") is not None and a["fin"] > ahora
+                    if not (sigue and a.get("nivel") == p["nivel"]):
+                        a["emision"] = None
+                    if not sigue:
+                        a.update(fin=None, duracion_h=None, fin_dia=max(a["fin_dia"], p["fin_dia"]))
+                    a.update(nivel=p["nivel"], vigente=True, inicio=a.get("inicio") or p["inicio"],
+                             significado_rojo=a.get("significado_rojo") or p["significado_rojo"])
+                self._trigger(a)
 
     def fetchone(self):
         if self.ultima == tarea.SQL_HAY_CAUCES:
             return (self.conn.hay_cauces,)
+        if self.ultima == tarea.SQL_HAY_RED:
+            return (self.conn.red is not None,)
         assert self.ultima == tarea.SQL_HAY_TABLA, self.ultima
         return (self.conn.migrada,)
 
@@ -221,9 +250,15 @@ class _Cursor:
             return [(cod, d) for cod, d in c.estaciones.items() if cod in self.params[0]]
         if self.ultima == tarea.SQL_DEPTO_CAUCE:
             return [(cod, d) for cod, d in c.cauces_depto.items() if cod in self.params[0]]
-        assert self.ultima == tarea.SQL_CON_DETALLE, self.ultima
-        return [(ca, a["fin"].astimezone(HORA_PERU).date() if a.get("fin") else None, a.get("nivel"), a.get("sentido"))
-                for ca, a in c.avisos.items() if a.get("inicio") is not None]
+        if self.ultima == tarea.SQL_RED:
+            return [(cod, *datos) for cod, datos in c.red.items()]
+        if self.ultima == tarea.SQL_CON_DETALLE:
+            return [(ca, a["fin"].astimezone(HORA_PERU).date() if a.get("fin") else None, a.get("nivel"), a.get("sentido"))
+                    for ca, a in c.avisos.items() if a.get("inicio") is not None and a.get("emision") is not None]
+        assert self.ultima == tarea.SQL_SIGUEN, self.ultima   # con now() = la hora de la corrida
+        return sorted(((ca, a["numero"], a["fin"]) for ca, a in c.avisos.items()
+                       if a["vigente"] and a.get("fin") is not None and a["fin"] > c.ahora and ca not in self.params[0]),
+                      key=lambda x: (x[2], x[0]))
 
 
 class _Conexion:
@@ -236,8 +271,8 @@ class _Conexion:
     """
 
     def __init__(self, vigiladas=(MASHCON,), avisos=None, migrada=True, cauces=(), hay_cauces=True, estaciones=None,
-                 cauces_depto=None, alertas=()):
-        self.vigiladas, self.migrada = list(vigiladas), migrada
+                 cauces_depto=None, alertas=(), red=None):
+        self.vigiladas, self.migrada, self.red, self.ahora = list(vigiladas), migrada, red, None   # red: hidro_senamhi_estacion
         self.cauces, self.hay_cauces = list(cauces), hay_cauces
         self.avisos = {ca: dict(a) for ca, a in (avisos or {}).items()}
         self.estaciones, self.cauces_depto = dict(estaciones or {}), dict(cauces_depto or {})
@@ -254,7 +289,9 @@ class _Conexion:
         return [s for s, _ in self.registro]
 
 
-class TestTarea(unittest.TestCase):
+class _ConTarea(unittest.TestCase):
+    """La tarea con la API y la BD simuladas (sin pruebas propias: las usan TestTarea y TestRespaldo)."""
+
     def setUp(self):
         logging.disable(logging.ERROR)   # la tarea avisa de las fallas simuladas
         self.addCleanup(logging.disable, logging.NOTSET)
@@ -262,6 +299,7 @@ class TestTarea(unittest.TestCase):
     def correr(self, conn=None, web=None, detalles=None, ahora=AHORA, segundos=0):
         conn = conn or _Conexion()
         conn.registro.clear()                    # una segunda corrida sobre la misma BD
+        conn.ahora = ahora
         paginas = {**(_web_muestra(ahora=ahora) if web is None else web), **(detalles or {})}
         self.web = _Web(paginas, segundos)
         self.pausas = 0
@@ -290,6 +328,8 @@ class TestTarea(unittest.TestCase):
             self.assertEqual(resumen, devuelto)
         return conn, resumen
 
+
+class TestTarea(_ConTarea):
     def test_corrida_con_la_muestra(self):
         conn, resumen = self.correr(detalles=DETALLES_MUESTRA)
         self.assertIsNone(self.excepcion)
@@ -328,7 +368,7 @@ class TestTarea(unittest.TestCase):
         self.assertTrue(d["significado_rojo"].startswith("Probable desborde del río"))
         self.assertEqual(conn.params(tarea.SQL_PURGA), [(HOY - timedelta(days=400),)])
         self.assertEqual(resumen, {
-            "filas": FILAS_MUESTRA + RELLENO, "vigentes": 2,
+            "via": "api", "filas": FILAS_MUESTRA + RELLENO, "vigentes": 2,
             "vigilados": [{"ce": MASHCON, "numero": 1844, "nivel": 2, "vigente": False, "fin_dia": "2026-12-07"}],
             "detalles": [71162, 71148], "indeterminados": [], "purgados": 0, "alertas": 2, "fallas": [], "avisos": [],
             "atribucion": ATRIBUCION,
@@ -370,6 +410,7 @@ class TestTarea(unittest.TestCase):
         vigentes.append(_vigente(3000, ce=NAPO, ini="18/12/2026 06:00"))
         historial = [_item(2000, ini="01/08/2026 06:00", fin="02/08/2026 06:00")]
         ya = {1012: {"vigente": True, "inicio": datetime(2026, 12, 13, 11, tzinfo=timezone.utc),
+                     "emision": datetime(2026, 12, 13, 12, tzinfo=timezone.utc),
                      "fin_dia": date(2026, 12, 18)}}   # ya tiene detalle
         conn = _Conexion(avisos=ya)
         detalles = {_url(1000 + i, MASHCON): _detalle(1000 + i) for i in range(13)}
@@ -502,7 +543,8 @@ class TestTarea(unittest.TestCase):
         conn, resumen = self.correr(web=_web([_vigente(1)], relleno=tarea.MIN_FILAS - 10))
         self.assertIsInstance(self.excepcion, ValueError)
         self.assertEqual(conn.sentencias(), PREVIAS + [SQL_LATIDO])
-        self.assertEqual(self.web.pedidos, _lista_urls())   # ni siquiera pide el detalle del vigente
+        # ni siquiera pide el detalle del vigente; el respaldo (caído) sí se intenta
+        self.assertEqual(self.web.pedidos, _lista_urls() + [sh.CAPA_URL] * sh.INTENTOS_CAPA)
         self.assertEqual(resumen["fallas"], ["lista_rara"])
         self.assertEqual(resumen["filas"], tarea.MIN_FILAS - 9)
         self.assertIn(f"la lista de 12 meses trae {tarea.MIN_FILAS - 9} avisos legibles", resumen["avisos"][0])
@@ -525,11 +567,13 @@ class TestTarea(unittest.TestCase):
         web[sh.VIGENTES_URL] = OSError("timed out")
         conn, resumen = self.correr(web=web)
         self.assertIsInstance(self.excepcion, OSError)        # se relanza la del pedido
-        self.assertEqual(self.web.pedidos, [sh.VIGENTES_URL] * _http.INTENTOS)
+        self.assertEqual(self.web.pedidos, [sh.VIGENTES_URL] * _http.INTENTOS + [sh.CAPA_URL] * sh.INTENTOS_CAPA)
         self.assertNotIn(tarea.SQL_CANDADO, conn.sentencias())
-        self.assertEqual(resumen, {"filas": None, "vigentes": None, "vigilados": [], "detalles": [], "indeterminados": [],
-                                   "purgados": None, "alertas": None, "fallas": ["lista"],
-                                   "avisos": ["lista: OSError: timed out"], "atribucion": ATRIBUCION})
+        self.assertEqual(resumen, {"via": None, "filas": None, "vigentes": None, "vigilados": [], "detalles": [],
+                                   "indeterminados": [], "purgados": None, "alertas": None, "fallas": ["lista"],
+                                   "avisos": ["lista: OSError: timed out",
+                                              "respaldo: capa g_dbphisis:aviso_hidro_pub: URLError: <urlopen error "
+                                              "timed out>"], "atribucion": ATRIBUCION})
 
     def test_respuesta_que_no_es_la_de_la_api(self):
         h2025, h2026 = sh.HISTORIAL_URL.format(anio=2025), sh.HISTORIAL_URL.format(anio=2026)
@@ -548,7 +592,8 @@ class TestTarea(unittest.TestCase):
             self.assertEqual(resumen["fallas"], ["lista"])
             self.assertIn(mensaje, resumen["avisos"][0])
             self.assertNotIn(tarea.SQL_CANDADO, conn.sentencias())
-            self.assertEqual(self.web.pedidos[-1], url)       # un error de datos no se reintenta
+            api = [u for u in self.web.pedidos if u.startswith(sh.API)]
+            self.assertEqual(api[-1], url)                    # un error de datos no se reintenta
 
     def test_sin_migracion(self):
         conn, resumen = self.correr(_Conexion(migrada=False))
@@ -775,7 +820,8 @@ class TestTarea(unittest.TestCase):
         # naranja; 6002 no cambió
         fin_18 = datetime(2026, 12, 18, 16, tzinfo=HORA_PERU)
         ya = {ca: {"vigente": True, "inicio": datetime(2026, 12, 17, 6, tzinfo=HORA_PERU), "fin": fin_18, "nivel": 2,
-                   "fin_dia": date(2026, 12, 18)} for ca in (6000, 6001, 6002)}
+                   "emision": datetime(2026, 12, 17, 7, tzinfo=HORA_PERU), "fin_dia": date(2026, 12, 18)}
+              for ca in (6000, 6001, 6002)}
         conn = _Conexion(avisos=ya)
         web = _web([_vigente(6000, fin="20/12/2026 18:00"), _vigente(6001, nivel=3), _vigente(6002)])
         extendido = _detalle(6000, fin="domingo, 20 de diciembre de 2026 a las 18:00 horas")
@@ -1102,7 +1148,7 @@ class TestTarea(unittest.TestCase):
                          ["San Martín", "Madre de Dios", "Lima", None, None])
 
     def test_latido_tiene_sus_claves(self):
-        claves = ["filas", "vigentes", "vigilados", "detalles", "indeterminados", "purgados", "alertas", "fallas",
+        claves = ["via", "filas", "vigentes", "vigilados", "detalles", "indeterminados", "purgados", "alertas", "fallas",
                   "avisos", "atribucion"]
         _, resumen = self.correr(detalles=DETALLES_MUESTRA)
         self.assertEqual(list(resumen), claves)
@@ -1110,7 +1156,243 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(list(resumen), claves)
 
 
+AHORA_CAPA = datetime(2026, 12, 21, 19, 10, tzinfo=timezone.utc)   # 14:10 de Lima, 8 min después de las capas
+ROJO_EXTENDIDO = sh.LEYENDAS[2][2][4]
+FIN_71148 = datetime(2026, 12, 20, 17, tzinfo=HORA_PERU)   # el fin guardado en la BD; SENAMHI lo extendió al 23-12
+# Lo que había en la BD el 21-12-2026 (leído por PostgREST): 71148 con el fin vencido (extendido) y 71162, que ya terminó.
+GUARDADOS = {
+    71148: {"ce": REQUENA, "numero": 1924, "titulo": "INCREMENTO DEL NIVEL DEL RÍO UCAYALI - ESTACIÓN REQUENA",
+            "nivel": 2, "sentido": "crecida", "vigente": True, "inicio_dia": date(2026, 12, 14),
+            "fin_dia": date(2026, 12, 20), "duracion_h": 155, "inicio": datetime(2026, 12, 14, 6, tzinfo=HORA_PERU),
+            "fin": FIN_71148, "emision": datetime(2026, 12, 14, 7, 10, tzinfo=HORA_PERU), "valor": 128.16,
+            "unidad": "m.s.n.m", "umbral_rojo": 129.22, "areas": None, "significado_rojo": ROJO_EXTENDIDO},
+    71162: {"ce": PACHITEA, "numero": 1935, "titulo": "SITUACIÓN ACTUAL DEL NIVEL DEL RÍO PACHITEA - ESTACIÓN PUERTO INCA",
+            "nivel": 2, "sentido": "crecida", "vigente": True, "inicio_dia": date(2026, 12, 18),
+            "fin_dia": date(2026, 12, 19), "duracion_h": 32, "inicio": datetime(2026, 12, 18, 6, tzinfo=HORA_PERU),
+            "fin": datetime(2026, 12, 19, 14, tzinfo=HORA_PERU), "emision": datetime(2026, 12, 18, 7, 58, tzinfo=HORA_PERU),
+            "valor": 7.44, "unidad": "m", "umbral_rojo": 9.6, "areas": None, "significado_rojo": sh.LEYENDAS[0][2][4]},
+}
+# Un aviso rojo armado para las pruebas: guardado con la API (fin del 23-12 a las 18:00) y que la capa del 21-12
+# no trae, con su alerta.
+FIN_1950 = datetime(2026, 12, 23, 18, tzinfo=HORA_PERU)
+ROJO_1950 = {"ce": NAPO, "numero": 1950, "titulo": "INCREMENTO DEL NIVEL DEL RÍO NAPO - ESTACIÓN BELLAVISTA",
+             "nivel": 4, "sentido": "crecida", "vigente": True, "inicio_dia": date(2026, 12, 20),
+             "fin_dia": date(2026, 12, 23), "duracion_h": 84, "inicio": datetime(2026, 12, 20, 6, tzinfo=HORA_PERU),
+             "fin": FIN_1950, "emision": datetime(2026, 12, 20, 7, tzinfo=HORA_PERU), "valor": 90.1,
+             "unidad": "m.s.n.m", "umbral_rojo": 89.0, "areas": None, "significado_rojo": sh.LEYENDAS[0][2][4]}
+ALERTA_1950 = {"referencia": "SENAMHI hidro N.º 1950", "zona": "Loreto", "nivel": "emergencia", "hasta": FIN_1950}
+# La red hidrométrica guardada (hidro_senamhi_estacion: las 144 de la API con su coordenada)
+RED = {e.codigo: (None, e.lat, e.lon) for e in red_hidro.parse_estaciones(
+    (MUESTRAS / "senamhi_api_hidrometria_estaciones.json").read_bytes())[0]}
+
+
+class TestRespaldo(_ConTarea):
+    """La lista de la API caída (como desde Railway) y la capa de avisos del GeoServer respondiendo."""
+
+    def respaldo(self, conn=None, capas=None, ahora=AHORA_CAPA, lista=OSError("timed out"), **kw):
+        web = {**_web(ahora=ahora), **CAPAS, **(capas or {})}
+        if lista is not None:
+            web[sh.VIGENTES_URL] = lista
+        return self.correr(conn or _Conexion(avisos=GUARDADOS, red=RED), web=web, ahora=ahora, **kw)
+
+    def test_los_vigentes_de_la_capa_sin_falla(self):
+        conn, resumen = self.respaldo(_Conexion(vigiladas=[MASHCON, REQUENA], avisos=GUARDADOS, red=RED))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual(self.web.pedidos, [sh.VIGENTES_URL] * _http.INTENTOS + [sh.CAPA_URL, URL_RED])
+        self.assertEqual(self.pausas, 0)                  # ni historial ni detalles
+        self.assertEqual(conn.sentencias(), PREVIAS + [tarea.SQL_HAY_RED, tarea.SQL_RED, tarea.SQL_CANDADO,
+                                                       tarea.SQL_AVISO_CAPA, tarea.SQL_SIGUEN, tarea.SQL_NO_VIGENTES,
+                                                       tarea.SQL_EN_CURSO,
+                                                       tarea.SQL_BORRAR_ALERTAS, tarea.SQL_ALERTA_HIDRO, SQL_LATIDO])
+        self.assertEqual({k: v for k, v in resumen.items() if k != "avisos"}, {
+            "via": "geoserver", "filas": 2, "vigentes": 2,
+            "vigilados": [{"ce": REQUENA, "numero": 1924, "nivel": 2, "vigente": True, "fin_dia": None}],
+            "detalles": [], "indeterminados": [], "purgados": None, "alertas": 2, "fallas": [], "atribucion": ATRIBUCION})
+        self.assertEqual(resumen["avisos"], [
+            "lista: OSError: timed out; se usó la capa g_dbphisis:aviso_hidro_pub del GeoServer: solo los avisos "
+            "vigentes, sin fecha de fin, valor medido ni áreas (rigen mientras la capa los liste)",
+            "respaldo: la red hidrométrica del GeoServer está al día (145 estaciones, 75 con una lectura de 3 h o menos)"])
+        nuevo, extendido, terminado = conn.avisos[71176], conn.avisos[71148], conn.avisos[71162]
+        # el nuevo: con su inicio, sin fin ni emisión, y crecida por la leyenda de su juego (el título no lo dice)
+        self.assertEqual((nuevo["inicio"], nuevo["fin"], nuevo["emision"], nuevo["duracion_h"], nuevo["nivel"],
+                          nuevo["sentido"], nuevo["fin_dia"]),
+                         (datetime(2026, 12, 21, 6, tzinfo=HORA_PERU), None, None, None, 3, "crecida", date(2026, 12, 21)))
+        self.assertEqual(nuevo["url"], "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/avisos-hidrologicos/"
+                                       "71176?stationCode=231101")
+        # el extendido: su fin guardado ya pasó y la capa lo sigue listando: queda sin fin y sin emisión (la API
+        # releerá el detalle), sin perder el valor ni el inicio; su fin_dia no retrocede
+        self.assertEqual((extendido["fin"], extendido["emision"], extendido["duracion_h"], extendido["fin_dia"],
+                          extendido["valor"], extendido["inicio"], extendido["vigente"]),
+                         (None, None, None, date(2026, 12, 21), 128.16, GUARDADOS[71148]["inicio"], True))
+        self.assertFalse(terminado["vigente"])            # salió de la capa: se apaga
+        alertas = {a["referencia"]: a for a in conn.alertas}
+        self.assertEqual(sorted(alertas), ["SENAMHI hidro N.º 1924", "SENAMHI hidro N.º 1947"])
+        a = alertas["SENAMHI hidro N.º 1947"]
+        self.assertEqual((a["zona"], a["nivel"], a["hasta"], a["desde"], a["valor"], a["lat"], a["lon"]),
+                         ("Huánuco", "alerta", None, None, None, -9.384, -74.968))
+        self.assertEqual(a["detalle"], "SENAMHI emitió un aviso hidrológico naranja por crecida del río Pachitea "
+                                       "(estación Puerto Inca).")
+        b = alertas["SENAMHI hidro N.º 1924"]
+        self.assertEqual((b["zona"], b["nivel"], b["hasta"], b["valor"], b["umbral"]),
+                         ("Loreto", "aviso", None, 128.16, 129.22))
+
+    def test_vigente_con_fin_por_venir_que_la_capa_no_trae_no_se_apaga(self):
+        # Un rojo del Napo guardado con la API (ROJO_1950) rige hasta el 23-12 a las 18:00 y la capa de las 14:10
+        # del 21 no lo trae (puede venir incompleta): no se apaga ningún aviso y su alerta sigue hasta su fin. Si
+        # se apagara, el río pasaría a calma sin que nada lo diga. No es falla: lo que hay salió de la capa.
+        guardados = {**GUARDADOS, 71170: ROJO_1950}
+        conn = _Conexion(vigiladas=[MASHCON, REQUENA], avisos=guardados, red=RED, alertas=[ALERTA_1950])
+        conn, resumen = self.respaldo(conn)
+        self.assertIsNone(self.excepcion)
+        self.assertEqual((resumen["via"], resumen["fallas"], resumen["alertas"]), ("geoserver", [], 2))
+        self.assertTrue(conn.avisos[71170]["vigente"])
+        self.assertNotIn(tarea.SQL_NO_VIGENTES, conn.sentencias())
+        self.assertEqual(sorted(a["referencia"] for a in conn.alertas),
+                         ["SENAMHI hidro N.º 1924", "SENAMHI hidro N.º 1947", "SENAMHI hidro N.º 1950"])
+        self.assertIn("respaldo: la capa no trae 1 avisos que según la API siguen vigentes (N.º 1950 hasta el 23-12 "
+                      "18:00): no se apagó ningún aviso y sus alertas siguen hasta su fin", resumen["avisos"])
+        # con su fin ya pasado, la capa vuelve a mandar: se apaga
+        conn.avisos[71170]["fin"] = AHORA_CAPA - timedelta(minutes=5)
+        conn, resumen = self.respaldo(conn)
+        self.assertFalse(conn.avisos[71170]["vigente"])
+        self.assertNotIn("SENAMHI hidro N.º 1950", [a["referencia"] for a in conn.alertas])
+
+    def test_la_api_vuelve_y_completa(self):
+        conn, _ = self.respaldo()
+        self.assertIsNone(conn.avisos[71176]["emision"])
+        # la corrida siguiente con la API: el 71176 no tiene detalle (emision null), así que se pide y completa la fila
+        vigente = _vigente(71176, ce=PACHITEA, numero=1947, ini="21/12/2026 06:00", fin="22/12/2026 02:00", nivel=3,
+                           titulo="SITUACIÓN ACTUAL DEL NIVEL DEL RÍO PACHITEA - ESTACIÓN PUERTO INCA")
+        detalle = _detalle(71176, numero=1947, nivel=3, base=D_PACHITEA,
+                           startDate="lunes, 21 de diciembre de 2026 a las 06:00 horas",
+                           fin="martes, 22 de diciembre de 2026 a las 02:00 horas")
+        conn, resumen = self.correr(conn, web=_web([vigente], ahora=AHORA_CAPA), ahora=AHORA_CAPA,
+                                    detalles={_url(71176, PACHITEA): detalle})
+        self.assertIsNone(self.excepcion)
+        self.assertEqual((resumen["via"], resumen["detalles"], resumen["fallas"]), ("api", [71176], []))
+        a = conn.avisos[71176]
+        self.assertEqual((a["fin"], a["valor"], a["duracion_h"]),
+                         (datetime(2026, 12, 22, 2, tzinfo=HORA_PERU), 7.44, 20))
+        self.assertIsNotNone(a["emision"])
+        self.assertFalse(conn.avisos[71148]["vigente"])   # la API ya no lo lista entre los vigentes
+
+    def test_capa_vacia_es_falla(self):
+        vacia = json.dumps({"type": "FeatureCollection", "totalFeatures": 0, "features": []}).encode()
+        conn, resumen = self.respaldo(capas={sh.CAPA_URL: vacia})
+        self.assertIsInstance(self.excepcion, OSError)
+        self.assertNotIn(tarea.SQL_CANDADO, conn.sentencias())
+        self.assertEqual((resumen["fallas"], resumen["via"]), (["lista"], None))
+        self.assertIn("vino vacía: sin la API no se puede saber si de verdad no hay ningún aviso vigente",
+                      resumen["avisos"][1])
+        self.assertTrue(conn.avisos[71148]["vigente"])     # nada se apaga
+
+    def test_base_de_senamhi_vieja_es_falla(self):
+        conn, resumen = self.respaldo(ahora=AHORA_CAPA + timedelta(hours=5))
+        self.assertIsInstance(self.excepcion, OSError)
+        self.assertEqual(resumen["fallas"], ["lista"])
+        self.assertIn("CapaVieja", resumen["avisos"][1])
+        self.assertNotIn(tarea.SQL_CANDADO, conn.sentencias())
+
+    def test_sin_poder_comprobar_la_base_no_se_apaga_nada(self):
+        conn, resumen = self.respaldo(capas={URL_RED: OSError("timed out")})
+        self.assertIsNone(self.excepcion)
+        self.assertEqual((resumen["via"], resumen["fallas"], resumen["alertas"]), ("geoserver", [], 2))
+        self.assertNotIn(tarea.SQL_NO_VIGENTES, conn.sentencias())
+        self.assertIn(tarea.SQL_BORRAR_ALERTAS_DE, conn.sentencias())   # solo las alertas de los que lista
+        self.assertTrue(conn.avisos[71162]["vigente"])
+        self.assertIn("no se apagó ningún aviso", resumen["avisos"][1])
+
+    def test_estacion_que_no_cuadra_no_se_guarda(self):
+        red = {**RED, "231101": ("Pachitea", -9.5, -74.968)}   # a 12 km del punto del aviso
+        conn, resumen = self.respaldo(_Conexion(avisos=GUARDADOS, red=red))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual(resumen["fallas"], ["vigentes_ilegibles"])
+        self.assertNotIn(71176, conn.avisos)
+        self.assertNotIn(tarea.SQL_NO_VIGENTES, conn.sentencias())
+        self.assertIn("id 71176 (N.º 1947): la estación 231101 del aviso está a 12.9 km de la guardada", resumen["avisos"][2])
+
+    def test_aviso_ilegible_en_la_capa(self):
+        fc = json.loads(CAPA_AVISOS)
+        fc["features"][0]["properties"]["color_text"] = "ROJO"   # nivel 2 (naranja) con color rojo
+        conn, resumen = self.respaldo(capas={sh.CAPA_URL: json.dumps(fc).encode()})
+        self.assertEqual((resumen["fallas"], resumen["filas"]), (["vigentes_ilegibles"], 1))
+        self.assertIn("id 71176: el nivel 2 y el color 'ROJO' no coinciden", resumen["avisos"][-1])
+        self.assertNotIn(tarea.SQL_NO_VIGENTES, conn.sentencias())
+
+    def test_sin_red_guardada_igual_se_usa(self):
+        conn, resumen = self.respaldo(_Conexion(avisos=GUARDADOS, red=None))
+        self.assertEqual((resumen["via"], resumen["fallas"]), ("geoserver", []))
+        self.assertIn("no hay red hidrométrica guardada", resumen["avisos"][2])
+        self.assertEqual(conn.sentencias()[len(PREVIAS):len(PREVIAS) + 2], [tarea.SQL_HAY_RED, tarea.SQL_CANDADO])
+
+    def test_lista_rara_tambien_usa_el_respaldo(self):
+        web = {**_web([_vigente(1)], relleno=tarea.MIN_FILAS - 10, ahora=AHORA_CAPA), **CAPAS}
+        conn, resumen = self.correr(_Conexion(red=RED), web=web, ahora=AHORA_CAPA)
+        self.assertIsNone(self.excepcion)
+        self.assertEqual((resumen["via"], resumen["filas"], resumen["fallas"]), ("geoserver", 2, []))
+        self.assertTrue(resumen["avisos"][0].startswith(f"lista: la lista de 12 meses trae {tarea.MIN_FILAS - 9} avisos"))
+        self.assertNotIn(1, conn.avisos)
+
+    def test_sin_tiempo_no_se_intenta(self):
+        # cada pedido tarda 40 s: la lista cae a los 120 s, pasado PLAZO_RESPALDO_S
+        conn, resumen = self.respaldo(segundos=40)
+        self.assertIsInstance(self.excepcion, OSError)
+        self.assertNotIn(sh.CAPA_URL, self.web.pedidos)
+        self.assertEqual(resumen["avisos"][1], "respaldo: no se intentó: la tarea ya lleva 120 s (máximo 110 s)")
+
+    def test_detalles_se_cortan_con_el_servidor_caido(self):
+        caido = _http.ServidorCaido("servicios.senamhi.gob.pe no responde")
+        conn, resumen = self.correr(detalles={_url(71162, PACHITEA): caido, _url(71148, REQUENA): caido})
+        self.assertEqual(self.web.pedidos, _lista_urls() + [_url(71162, PACHITEA)])
+        self.assertEqual(resumen["fallas"], ["detalle:71162"])
+
+    def test_el_respaldo_cabe_en_el_limite(self):
+        # lo peor: la lista cae justo en PLAZO_RESPALDO_S y las dos capas se cuelgan en cada intento (CONECTAR_S
+        # para conectar y TIMEOUT para leer; la de avisos con INTENTOS_CAPA y la espera de 2 s, la de estaciones
+        # con uno): las descargas terminan antes del soft de 'rios' (240 s, backend/tareas.py) y la escritura,
+        # antes del duro (300 s). Si el soft llega bajando la capa de estaciones, cuenta como no comprobada (no
+        # se apaga ningún aviso) y se escribe igual; si llega bajando la de avisos, queda la falla 'lista'.
+        intento = _http.CONECTAR_S + _http.TIMEOUT
+        peor = tarea.PLAZO_RESPALDO_S + sh.INTENTOS_CAPA * intento + 2 + intento
+        self.assertLessEqual(peor, 240, peor)
+
+
 class TestSql(unittest.TestCase):
+    @unittest.skipUnless(sqlite3.sqlite_version_info >= (3, 39), "sqlite sin IS DISTINCT FROM")
+    def test_sql_del_respaldo_en_sqlite(self):
+        # SQL_AVISO_CAPA tal cual (con now() y greatest() de prueba): conserva lo de la API mientras su fin no pase,
+        # deja sin fin al que SENAMHI extendió, no pisa inicio ni leyenda y crea los nuevos sin fin.
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.create_function("now", 0, lambda: "2026-12-21 14:10")
+        conn.create_function("greatest", 2, max)
+        conn.execute("create table aviso_hidrologico (ca integer primary key, ce text, numero int, titulo text, nivel int, "
+                     "sentido text, inicio_dia text, fin_dia text, duracion_h int, vigente int, url text, visto_en text, "
+                     "inicio text, fin text, emision text, valor real, significado_rojo text, ts_captura text)")
+        guardar = ("insert into aviso_hidrologico (ca, ce, numero, titulo, nivel, sentido, inicio_dia, fin_dia, duracion_h, "
+                   "vigente, url, visto_en, inicio, fin, emision, valor, significado_rojo) "
+                   "values (?, 'X', 1, 'T', ?, 'crecida', '2026-12-14', ?, 155, 1, 'u', 'antes', '2026-12-14 06:00', ?, "
+                   "'2026-12-14 07:10', 128.16, 'rojo de la API')")
+        conn.execute(guardar, (1, 2, "2026-12-23", "2026-12-23 12:00"))   # fin futuro
+        conn.execute(guardar, (2, 2, "2026-12-20", "2026-12-20 17:00"))   # fin vencido: extendido
+        conn.execute(guardar, (3, 2, "2026-12-23", "2026-12-23 12:00"))   # fin futuro, cambia de nivel
+        sql = re.sub(r"%\((\w+)\)s", r":\1", tarea.SQL_AVISO_CAPA)
+        base = dict(ce="X", numero=9, titulo="OTRO", sentido="indeterminado", inicio_dia="2026-12-21",
+                    fin_dia="2026-12-21", duracion_h=None, vigente=True, url="v", inicio="2026-12-21 06:00",
+                    significado_rojo="rojo de la capa")
+        for ca, nivel in ((1, 2), (2, 2), (3, 3), (4, 4)):
+            conn.execute(sql, {**base, "ca": ca, "nivel": nivel})
+        filas = {f[0]: f[1:] for f in conn.execute(
+            "select ca, nivel, fin_dia, fin, duracion_h, emision, inicio, significado_rojo, numero, valor, visto_en "
+            "from aviso_hidrologico")}
+        self.assertEqual(filas[1], (2, "2026-12-23", "2026-12-23 12:00", 155, "2026-12-14 07:10", "2026-12-14 06:00",
+                                    "rojo de la API", 1, 128.16, "2026-12-21 14:10"))
+        self.assertEqual(filas[2], (2, "2026-12-21", None, None, None, "2026-12-14 06:00", "rojo de la API", 1, 128.16,
+                                    "2026-12-21 14:10"))
+        self.assertEqual(filas[3][:5], (3, "2026-12-23", "2026-12-23 12:00", 155, None))   # releer el detalle
+        self.assertEqual(filas[4], (4, "2026-12-21", None, None, None, "2026-12-21 06:00", "rojo de la capa", 9, None,
+                                    "2026-12-21 14:10"))
+
     def test_upsert_no_pisa_el_detalle(self):
         sql = " ".join(tarea.SQL_AVISO.split())
         self.assertIn("on conflict (ca) do update set", sql)

@@ -5,7 +5,9 @@ hidro_senamhi_lectura (lecturas); la web y la app leen la vista hidro_senamhi_ac
 Por qué: es el respaldo de los caudales de ANA. Desde el 02-12-2026 snirh.ana.gob.pe no le responde al
 worker en Railway (us-east): "ANA caudales <fecha>: <urlopen error timed out>" cada hora, aunque desde
 el Perú responde bien. caudal_actual solo guarda ayer y hoy, así que todas las ciudades quedaron "Sin
-medición". La API de SENAMHI (backend/connectors/senamhi_hidrometria.py) responde desde cualquier lado.
+medición". La API de SENAMHI (backend/connectors/senamhi_hidrometria.py) tampoco responde desde fuera del
+Perú (21-12-2026: la conexión agota el plazo desde Railway y desde AWS São Paulo); por eso hay un respaldo
+(abajo) con la capa de estaciones del GeoServer de SENAMHI, que sí responde.
 
 La tarea 'hidrometria' (cada hora, celery_app) llama a actualizar(), que:
   1. Comprueba que existan las tablas (la migración 20261218200000_hidrometria_senamhi puede no estar
@@ -20,6 +22,23 @@ La tarea 'hidrometria' (cada hora, celery_app) llama a actualizar(), que:
      llegan con atraso y a esa hora su lastDate todavía es de ayer). Cada uno se intenta por su lado.
      Los une por código (fuente.unir): cada valor se fecha con la lastDate de su estación y sale del
      reporte del mismo día; si no se puede fechar, no se usa.
+     RESPALDO: si la lista no responde (o vino con otra forma), en la misma corrida se lee la capa de
+     estaciones del GeoServer (fuente.capa_estaciones): el nivel de alerta y la hora de la última
+     lectura de cada estación, SIN el valor medido. El código sale de la coordenada contra el catálogo
+     guardado (lat, lon); las que no calzan se anotan (sueltas) y no se guardan. Una capa vieja (la
+     mayoría de sus lecturas no es de hoy: fuente.CapaVieja) no sirve. No se piden reportes, resumen ni
+     detalles (el servidor de la API está caído: cada pedido solo gastaría tiempo). Las lecturas van sin
+     valor: SQL_LECTURA no pisa el valor que ya tenga la misma (codigo, fecha_hora), y cuando la API
+     vuelve, su valor completa la fila; el nivel de la capa sí reemplaza al de la misma hora (cuadró con
+     los umbrales en 161 de 161 series; la API se equivocó en HUALLAPE: ver el conector). El catálogo no
+     pierde nada: un departamento ya guardado no se toca (de la capa solo se toma si no hay ninguno) y la
+     cuenca es la de la capa (la misma del reporte en 75 de 75). La vista hidro_senamhi_actual, la web
+     (lib/hidroSenamhi.js) y titular.py solo usan fecha_hora y nivel_alerta para el semáforo: una lectura
+     con nivel y sin valor se entiende bien ("Lectura: solo nivel de alerta"); en las 6 h siguientes a la
+     caída la vista muestra el último valor de la API con su hora y el nivel nuevo de la capa, y como la
+     web y titular.py miden la frescura con esa hora (3 h), entre las 3 y las 6 h la estación queda sin
+     color y fuera del semáforo (se lee como sin datos recientes, nunca como calma); pasadas las 6 h
+     vuelve con la hora de la capa y solo el nivel.
   3. Compara la lista con el resumen del observatorio (si no cuadra, queda un aviso) y pide el detalle
      de las estaciones de la lista cuyo río no se conoce (no vienen en el reporte ni lo tiene el
      catálogo), las que están en alerta primero: MAX_DETALLES por corrida como mucho, en serie, con
@@ -45,16 +64,18 @@ SENAMHI). La lista y el reporte se guardan en caché por separado en el servidor
 en los dos sentidos (ver las trampas de connectors/senamhi_hidrometria.py): un valor puede quedar con
 la hora de la lectura siguiente o de la anterior. No se puede detectar.
 
-Regla de "no borrar": con la lista caída no se escribe nada (sin lastDate no se puede fechar ningún
-valor) y la vista sigue mostrando lo último de las 48 h anteriores; con el reporte caído se guardan
-igual los niveles de alerta, sin valores, y la vista sigue mostrando el valor de la lectura anterior
-(hasta 6 h más vieja) con su hora.
+Regla de "no borrar": con la lista y el respaldo caídos no se escribe nada (sin la hora de la lectura no
+se puede fechar ningún valor) y la vista sigue mostrando lo último de las 48 h anteriores; con el reporte
+caído (o con el respaldo) se guardan igual los niveles de alerta, sin valores, y la vista sigue mostrando
+el valor de la lectura anterior (hasta 6 h más vieja) con su hora.
 
 La tarea no crea filas en `alerta` ni toca caudal_actual: la vista hidro_senamhi_actual es aparte y la
 web decide cómo usarla junto a la de ANA.
 
 Resumen del latido 'hidrometria':
-  estaciones        estaciones válidas de la lista de monitoreo (None si no se pudo leer)
+  via               'api' (la lista de la API), 'geoserver' (el respaldo: niveles sin valores) o None (no
+                    se pudo leer ninguna)
+  estaciones        estaciones válidas de la lista de monitoreo, o de la capa (None si no se pudo leer)
   en_reporte        filas del reporte de la hora en curso (None si no se pudo leer)
   con_valor         lecturas escritas con un valor fechado
   sin_hora          lecturas de estaciones del reporte que quedaron sin valor: la lista ya anuncia una
@@ -75,11 +96,13 @@ Resumen del latido 'hidrometria':
   viejas            estaciones cuya última lectura es de hace más de PURGA_DIAS días: no se guardan (se
                     insertarían y purgarían en cada corrida)
   nivel_desconocido estaciones con un alertLevel que el conector no conoce (quedan sin nivel)
+  sueltas           con el respaldo: estaciones de la capa que no calzan con el catálogo, con el motivo
+                    (hoy TAMSHIYACU, 240103, que no está en la lista de la API); no se guardan
   escritas          lecturas insertadas o cambiadas
   purgadas          lecturas borradas por antigüedad
   atribucion        leyenda literal que exigen los términos de uso de SENAMHI
-  fallas            'migracion' (faltan las tablas), 'estaciones' (lista caída o con otra forma: no se
-                    escribe nada), 'reporte' (el de la hora en curso caído o con otra forma, o ningún
+  fallas            'migracion' (faltan las tablas), 'estaciones' (lista caída o con otra forma, y el
+                    respaldo también: no se escribe nada), 'reporte' (el de la hora en curso caído o con otra forma, o ningún
                     reporte trae valores: solo niveles), 'nivel' (alertLevel desconocido: hay que
                     revisar el conector)
   avisos            detalle: estaciones descartadas, reportes caídos, valores sin fechar, resumen que no
@@ -106,6 +129,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import NamedTuple
 
+from backend.connectors import _http
 from backend.connectors import senamhi_hidrometria as fuente
 from backend.connectors.ana_rios import nombre_normalizado
 from backend.connectors.senamhi import HORA_PERU
@@ -139,8 +163,9 @@ DEPARTAMENTO_FIJO = {
 PARAR_HTTP = (403, 429)
 # No se pide el resumen ni otro detalle pasados estos segundos desde el inicio de la tarea: con SENAMHI
 # colgado cada pedido tarda hasta ~96 s (3 intentos de 30 s, _http.con_reintentos) y la lista y los dos
-# reportes (de 00:00 a 02:59) ya pueden sumar 288 s; la tarea tiene 360 s (celery_app), así que el
-# latido se escribe siempre.
+# reportes (de 00:00 a 02:59) ya pueden sumar 288 s; la tarea tiene 360 s (backend/tareas.py), así que el
+# latido se escribe siempre. Si además cada conexión tarda sus 10 s (~126 s cada pedido), el límite llega
+# en el segundo reporte, que queda como falla, y el latido se escribe antes del duro (420 s).
 PLAZO_S = 150
 _RANGO = {"rojo": 3, "naranja": 2, "amarillo": 1}
 _reloj = time.monotonic   # las pruebas lo reemplazan
@@ -150,7 +175,7 @@ SQL_HAY_TABLAS = ("select to_regclass('public.hidro_senamhi_estacion') is not nu
                   "and to_regclass('public.hidro_senamhi_lectura') is not null")
 AVISO_SIN_TABLAS = ("hidro_senamhi_estacion / hidro_senamhi_lectura: faltan las tablas (aplicar la migración "
                     "20261218200000_hidrometria_senamhi); no se consultó ni se guardó nada")
-SQL_CATALOGO = "select codigo, rio_crudo, detalle_en, departamento from hidro_senamhi_estacion"
+SQL_CATALOGO = "select codigo, rio_crudo, detalle_en, departamento, lat, lon from hidro_senamhi_estacion"
 # El inventario de SENAMHI que guarda la ingesta horaria (meteorológicas e hidrológicas, ~980).
 SQL_ESTACIONES_SENAMHI = "select cod, departamento, lat, lon from estacion where departamento is not null"
 # Primera sentencia de la transacción de escritura: pone en serie el beat y una corrida suelta.
@@ -199,9 +224,9 @@ where (l.valor, l.unidad, l.umbral_rojo, l.tendencia, l.anomalia_pct, l.nivel_al
 """
 SQL_PURGA = "delete from hidro_senamhi_lectura where fecha_hora < now() - make_interval(days => %s)"
 
-_CLAVES = ("estaciones", "en_reporte", "con_valor", "sin_hora", "sobre_umbral", "alertas", "reporte",
+_CLAVES = ("via", "estaciones", "en_reporte", "con_valor", "sin_hora", "sobre_umbral", "alertas", "reporte",
            "reporte_anterior", "hora", "con_rio", "sin_rio", "sin_departamento", "escritas", "purgadas")
-_LISTAS = ("detalles", "solo_en_reporte", "viejas", "nivel_desconocido")
+_LISTAS = ("detalles", "solo_en_reporte", "viejas", "nivel_desconocido", "sueltas")
 
 
 class Guardada(NamedTuple):
@@ -209,6 +234,8 @@ class Guardada(NamedTuple):
     rio_crudo: str | None
     detalle_en: datetime | None
     departamento: str | None
+    lat: float | None = None     # con la coordenada se reconoce cada estación de la capa del respaldo
+    lon: float | None = None
 
 
 _NADA = Guardada(None, None, None)
@@ -329,6 +356,10 @@ def _bajar_detalles(pedir: list[fuente.Estacion], inicio: float,
             avisos.append(f"detalle {e.codigo} ({e.nombre}): {err}; se vuelve a pedir en {REINTENTO_DIAS} días")
             continue
         except Exception as err:
+            if isinstance(err, _http.ServidorCaido):
+                avisos.append(f"detalle {e.codigo} ({e.nombre}): {_error(err)}; este y los {len(lote) - i - 1} que "
+                              "faltaban quedan para la próxima corrida")
+                break
             if isinstance(err, urllib.error.HTTPError) and err.code in PARAR_HTTP:
                 avisos.append(f"detalle {e.codigo} ({e.nombre}): {_error(err)}; SENAMHI pide parar: este y los "
                               f"{len(lote) - i - 1} que faltaban quedan para la próxima corrida")
@@ -447,6 +478,23 @@ def conteo_niveles(estaciones: list[fuente.Estacion]) -> dict:
     return {n: cuenta.get(n, 0) for n in ("amarillo", "naranja", "rojo")}
 
 
+def _por_la_capa(ahora: datetime, catalogo: dict[str, Guardada],
+                 error: Exception) -> tuple[list[fuente.Estacion], list[str], list[str]]:
+    """
+    Respaldo cuando la lista de la API no responde (`error`): la red desde la capa de estaciones del
+    GeoServer (fuente.capa_estaciones, con las coordenadas del catálogo) -> (estaciones, avisos, sueltas).
+    Si la capa tampoco sirve, deja el latido con la falla 'estaciones' (y los dos motivos) y RuntimeError.
+    """
+    puntos = {c: (g.lat, g.lon) for c, g in catalogo.items() if g.lat is not None and g.lon is not None}
+    try:
+        return fuente.capa_estaciones(ahora, puntos)
+    except Exception as e:
+        log.error("Hidrometría SENAMHI: tampoco sirvió el respaldo (%s): %s", fuente.CAPA_ESTACIONES, _error(e))
+        _latido(_resumen(["estaciones"], [f"lista: {_error(error)}", f"respaldo {fuente.CAPA_ESTACIONES}: {_error(e)}"]))
+        raise RuntimeError(f"Hidrometría SENAMHI: no se pudo leer la lista de monitoreo ({_error(error)}) ni la capa "
+                           f"{fuente.CAPA_ESTACIONES} del GeoServer ({_error(e)})") from e
+
+
 def actualizar(ahora: datetime | None = None) -> dict:
     """Tarea 'hidrometria' (Celery la llama sin argumentos; `ahora` (UTC) es para las pruebas)."""
     ahora = ahora or datetime.now(timezone.utc)
@@ -462,38 +510,47 @@ def actualizar(ahora: datetime | None = None) -> dict:
     catalogo, refs = bd
 
     # 1) Lista de monitoreo (descargas antes de abrir la transacción: no se deja una transacción
-    #    esperando la red). Sin ella no se puede fechar nada: solo el latido.
+    #    esperando la red). Sin ella no se puede fechar nada: el respaldo o solo el latido.
+    via, sueltas = "api", []
     try:
         estaciones, descartes = fuente.estaciones(ahora)
     except Exception as e:
         log.error("Hidrometría SENAMHI: no se pudo leer la lista de monitoreo: %s", _error(e))
-        _latido(_resumen(["estaciones"], [f"lista: {_error(e)}"]))
-        raise RuntimeError(f"Hidrometría SENAMHI: no se pudo leer la lista de monitoreo: {_error(e)}") from e
-    avisos += [f"lista: {a}" for a in descartes]
+        estaciones, descartes, sueltas = _por_la_capa(ahora, catalogo, e)
+        via = "geoserver"
+        avisos.append(f"lista: la API no respondió ({_error(e)}); se usó la capa {fuente.CAPA_ESTACIONES} del "
+                      "GeoServer: nivel y hora de cada estación, sin el valor medido (se completa cuando la API "
+                      "vuelva); no se pidieron reportes ni detalles")
+    avisos += [f"{'lista' if via == 'api' else 'capa'}: {a}" for a in descartes]
     desconocidos = sorted(e.codigo for e in estaciones if e.nivel_desconocido)
     if desconocidos:
         fallas.append("nivel")
 
-    # 2) Reportes: el de la hora en curso y, de madrugada, el de las 23:00 de ayer.
-    actual, anterior, caido = _bajar_reportes(ahora, avisos)
-    reportes = [r for r in (actual, anterior) if r is not None]
-    if actual is None or not any(r.con_valor for r in reportes):
-        fallas.append("reporte")
-        if actual is not None and anterior is not None:
-            avisos.append(f"reporte: ni el de {actual.etiqueta} ni el de {anterior.etiqueta} traen valores")
-        elif actual is not None:
-            avisos.append(f"reporte: el de {actual.etiqueta} no trae ningún valor")
+    actual = anterior = caido = None
+    reportes: list[fuente.Reporte] = []
+    detalles: dict[str, fuente.Detalle] = {}
+    marcados: set[str] = set()
+    if via == "api":
+        # 2) Reportes: el de la hora en curso y, de madrugada, el de las 23:00 de ayer.
+        actual, anterior, caido = _bajar_reportes(ahora, avisos)
+        reportes = [r for r in (actual, anterior) if r is not None]
+        if actual is None or not any(r.con_valor for r in reportes):
+            fallas.append("reporte")
+            if actual is not None and anterior is not None:
+                avisos.append(f"reporte: ni el de {actual.etiqueta} ni el de {anterior.etiqueta} traen valores")
+            elif actual is not None:
+                avisos.append(f"reporte: el de {actual.etiqueta} no trae ningún valor")
 
-    # 3) Control con el resumen del observatorio y detalles de las estaciones sin río.
-    if _reloj() - inicio <= PLAZO_S:
-        try:
-            avisos += comparar_resumen(fuente.resumen(), estaciones)
-        except Exception as e:
-            avisos.append(f"resumen: {_error(e)}")
-    else:
-        avisos.append(f"resumen: no se pidió (la tarea ya lleva más de {PLAZO_S} s)")
-    pedir = pendientes(estaciones, reportes, catalogo, ahora)
-    detalles, marcados = _bajar_detalles(pedir, inicio, avisos)
+        # 3) Control con el resumen del observatorio y detalles de las estaciones sin río.
+        if _reloj() - inicio <= PLAZO_S:
+            try:
+                avisos += comparar_resumen(fuente.resumen(), estaciones)
+            except Exception as e:
+                avisos.append(f"resumen: {_error(e)}")
+        else:
+            avisos.append(f"resumen: no se pidió (la tarea ya lleva más de {PLAZO_S} s)")
+        pedir = pendientes(estaciones, reportes, catalogo, ahora)
+        detalles, marcados = _bajar_detalles(pedir, inicio, avisos)
 
     lecturas, conteo = fuente.unir(estaciones, reportes)
     if conteo["sin_hora"]:
@@ -517,6 +574,17 @@ def actualizar(ahora: datetime | None = None) -> dict:
                       f"fechar): {', '.join(nuevas)}")
     catalogo_filas = filas_catalogo(estaciones, reportes, detalles, marcados, ahora, departamentos(estaciones, refs))
     guardada = lambda codigo: catalogo.get(codigo, _NADA)   # noqa: E731
+    if via == "geoserver":
+        # Sin el reporte, el departamento sale de la tabla estacion y podría no ser el que el reporte de la
+        # API guardó (en una estación de límite): lo guardado no se toca; el de la capa, solo si no hay ninguno.
+        de_la_capa = {e.codigo: e for e in estaciones}
+        for fila in catalogo_filas:
+            e = de_la_capa[fila["codigo"]]
+            fila["cuenca"] = e.cuenca
+            if guardada(fila["codigo"]).departamento:
+                fila["departamento"] = None
+            elif not fila["departamento"]:
+                fila["departamento"] = nombre_departamento(e.departamento) if e.departamento else None
     con_rio = sum(1 for f in catalogo_filas if f["rio_crudo"] or guardada(f["codigo"]).rio_crudo)
     sin_departamento = sum(1 for f in catalogo_filas
                            if not (f["departamento"] or guardada(f["codigo"]).departamento))
@@ -534,7 +602,7 @@ def actualizar(ahora: datetime | None = None) -> dict:
         cur.execute(SQL_PURGA, (PURGA_DIAS,))
         purgadas = cur.rowcount
         resumen = _resumen(
-            fallas, avisos,
+            fallas, avisos, via=via, sueltas=sueltas,
             estaciones=len(estaciones), en_reporte=len(actual.filas) if actual else None,
             con_valor=conteo["con_valor"], sin_hora=conteo["sin_hora"],
             sobre_umbral=sum(conteo_niveles(estaciones).values()), alertas=conteo_niveles(estaciones),

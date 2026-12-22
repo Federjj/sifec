@@ -92,7 +92,8 @@ Resumen del latido 'lluvia_nacional':
   prec_1, prec_1_ac07d, prec_1_ac07d_desde   fechas (AAAA-MM-DD) de las capas WMS de
                   lluvia observada: 'Lluvia del 21 set' (de las 07:00 del 21 a las 07:00 del
                   22, hora de Perú) y '15 al 21 set'. Ver resolver_fechas: si el visor cae
-                  se conservan las de la corrida anterior; None solo si nunca se leyeron.
+                  se conservan las de la corrida anterior mientras la capa no cambie; None si
+                  nunca se leyeron o si la capa cambió sin el visor.
   prec_1_pendiente   fecha que el visor ya anuncia pero que no se usa porque los datos de
                   prec_1 no cambiaron (o no se pudo comprobar); None si no hay
   fechas_leidas_en   cuándo mostró el visor por última vez las fechas guardadas (ISO, hora
@@ -435,8 +436,10 @@ def resolver_fechas(previo: dict, fechas: FechasLluviaObservada | None, huella: 
     se acepta siempre y renueva la huella (SENAMHI corrige el día en curso). Sin fecha o sin
     huella anteriores no hay con qué comparar y se acepta la del visor.
 
-    Visor caído (fechas None): se conserva todo lo del latido anterior; fechas_leidas_en dice
-    de cuándo es. Una fecha posterior a ayer o anterior a la guardada no se usa.
+    Visor caído (fechas None): se conserva todo lo del latido anterior (fechas_leidas_en dice
+    de cuándo es), salvo que la huella haya cambiado con una fecha guardada anterior a ayer: la
+    capa ya es de otro día, que no se sabe, y las fechas quedan en None. Una fecha posterior a
+    ayer o anterior a la guardada no se usa.
     """
     guardado = fechas_previas(previo)
     campos = {**guardado, "prec_1_pendiente": None}
@@ -459,6 +462,15 @@ def resolver_fechas(previo: dict, fechas: FechasLluviaObservada | None, huella: 
             motivo = ("no se pudo comprobar si los datos de prec_1 cambiaron" if huella is None
                       else "los datos de prec_1 siguen siendo los mismos")
             avisos.append(f"fechas: el visor ya anuncia el {nueva}, pero {motivo}: se mantiene el {anterior}")
+    elif (huella is not None and guardado["prec_1_huella"] and huella != guardado["prec_1_huella"]
+          and _dia(guardado["prec_1"]) < ayer):
+        # Visor caído y la capa cambió con una fecha guardada anterior a ayer: ya es de otro día, pero de
+        # cuál no se sabe (la GeoServer no lo publica: ni un campo de prec_1_all_points ni una dimensión de
+        # tiempo en su GetCapabilities, 21-12-2026). Sin fechas, la web y la app dicen "el último día
+        # procesado". Con la guardada de ayer el cambio es una corrección de ese día y se conserva.
+        campos.update(dict.fromkeys(("prec_1", "prec_1_ac07d", "prec_1_ac07d_desde", "fechas_leidas_en")))
+        campos["prec_1_huella"] = huella
+        avisos.append("fechas: la lluvia observada cambió y sin el visor no se sabe de qué día es")
     # Con la fecha que se va a mostrar, no con la del visor (que siempre dice "ayer").
     mostrada = _dia(campos["prec_1"])
     if mostrada and mostrada < ayer - timedelta(days=1):
@@ -660,15 +672,16 @@ def actualizar(ahora: datetime | None = None) -> dict:
         fallas.append("fechas")
         avisos.append(f"fechas: {_error(e)}")
 
-    # Huella de los datos de prec_1: sin fecha del visor no se usa y no se baja.
+    # Huella de los datos de prec_1. Está en la GeoServer, que responde aunque el visor no (desde Railway
+    # el visor no deja conectar, 21-12-2026): sin fecha del visor dice si la capa cambió (resolver_fechas).
     huella = None
-    if fechas is not None:
-        try:
-            huella = senamhi_umbrales.huella_prec_1()
-        except Exception as e:
-            log.warning("Lluvia nacional: sin huella de prec_1 (no se puede comprobar la fecha): %s", _error(e))
+    try:
+        huella = senamhi_umbrales.huella_prec_1()
+    except Exception as e:
+        log.warning("Lluvia nacional: sin huella de prec_1 (no se puede comprobar la fecha): %s", _error(e))
+        if "fechas" not in fallas:
             fallas.append("fechas")
-            avisos.append(f"fechas: huella de prec_1_all_points: {_error(e)}")
+        avisos.append(f"fechas: huella de prec_1_all_points: {_error(e)}")
 
     # 2) Escritura, alertas y latido en una sola transacción, con el candado (también con la
     #    capa caída: el latido se lee y se escribe igual).

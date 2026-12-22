@@ -4,13 +4,14 @@ Operación del worker: SIMPAC_TAREAS y la tabla de tareas (backend/tareas.py), l
 lo que docker-compose.yml, .env.docker.example y railway.worker.json le pasan al worker. Dentro de la imagen
 del worker, donde está celery, también backend/celery_app.py: la programación con cada SIMPAC_TAREAS (en un
 proceso nuevo), los límites de cada tarea, los ajustes del worker y el arranque (beat simulado con un reloj
-falso: qué manda y cuándo). También que lo que esos archivos dicen de otros módulos siga siendo cierto: los
-peores casos de ANA en los comentarios de la tabla salen de los plazos de connectors/ana.py, el tope de
-inactividad en transacción de db.py pasa el límite duro más largo y la lista de tareas de celery_app dice lo
-que manda push. Sin red ni BD.
+falso: qué manda y cuándo, con y sin la espera de SIMPAC_ARRANQUE_S). También que lo que esos archivos
+dicen de otros módulos siga siendo cierto: los peores casos de los comentarios de la tabla salen de los plazos
+de connectors/_http.py y connectors/ana.py, el tope de inactividad en transacción de db.py pasa el límite duro
+más largo y la lista de tareas de celery_app dice lo que manda push. Sin red ni BD.
 """
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -37,16 +38,17 @@ NUMEROS = {
     "refresh_cache": (300, 120, 180, 270, 0),
     "enfen": (21600, 600, 660, 19440, 0),
     "avisos": (3600, 600, 660, 3240, 0),
-    "lluvia_nacional": (1800, 360, 420, 1620, 0),
+    "lluvia_nacional": (1800, 420, 480, 1620, 0),
     "pronostico": (3600, 300, 360, 3240, 0),
-    "nowcast": (600, 240, 300, 540, 0),
+    "nowcast": (300, 240, 290, 270, 0),
     "rios": (3600, 240, 300, 3240, 0),
     "titular": (1800, 120, 180, 1620, 300),
     "push": (300, 60, 90, 270, 420),
     "hidrometria": (3600, 360, 420, 3240, 0),
     "ana": (3600, 360, 420, 3240, 0),
 }
-VARIABLES_WORKER = ("SIMPAC_TAREAS", "SIMPAC_ESCRITOR", "SIMPAC_DB_STATEMENT_TIMEOUT_S", "SIMPAC_DB_LOCK_TIMEOUT_S")
+VARIABLES_WORKER = ("SIMPAC_TAREAS", "SIMPAC_ESCRITOR", "SIMPAC_DB_STATEMENT_TIMEOUT_S", "SIMPAC_DB_LOCK_TIMEOUT_S",
+                    "SIMPAC_ARRANQUE_S")
 _NADA = object()
 
 
@@ -141,37 +143,72 @@ class TestTablaTareas(unittest.TestCase):
         self.assertGreaterEqual(push.arranque_s, titular.arranque_s + titular.soft_s)
         self.assertEqual([n for n, t in tareas.TAREAS.items() if t.arranque_s], ["titular", "push"])
 
-    def test_peor_caso_de_ana_en_los_comentarios(self):
-        # La ingesta y el relevo piden los reportes de ANA de ayer y hoy uno detrás del otro, y cada uno va
-        # con el pedido propio del conector (un reintento), no con los reintentos de _http (~96 s). Los
-        # comentarios de las dos tareas y el párrafo "Pedidos colgados" citan los números que salen de esos
-        # plazos: si cambian, hay que revisarlos, y los dos reportes tienen que seguir cabiendo en el soft.
+    def test_peor_caso_en_los_comentarios(self):
+        # Lo que cuesta un pedido colgado o bloqueado sale de los plazos de connectors/_http.py (10 s para
+        # conectar, 30 s por lectura, servidor caído 10 min tras 2 conexiones agotadas) y de connectors/ana.py,
+        # que tiene su propio pedido (un reintento). El párrafo "Pedidos colgados" y los comentarios de cada
+        # tarea citan esos números: si cambian los plazos, hay que revisarlos.
         from backend.connectors import _http, ana
-        por_reporte = ana.INTENTOS * (ana.CONECTAR_S + ana.LEER_S) + (ana.INTENTOS - 1) * ana.ESPERA_S
-        con_reintentos = _http.INTENTOS * _http.TIMEOUT + sum(2 ** i for i in range(1, _http.INTENTOS))
+        por_reporte = ana.INTENTOS * (ana.CONECTAR_S + ana.LEER_S) + (ana.INTENTOS - 1) * ana.ESPERA_S   # 145
+        esperas = sum(2 ** i for i in range(1, _http.INTENTOS))                                           # 2 + 4
+        con_reintentos = _http.INTENTOS * _http.TIMEOUT + esperas                                          # 96
+        con_reintentos_y_conexion = _http.INTENTOS * (_http.CONECTAR_S + _http.TIMEOUT) + esperas          # 126
+        sin_reintentos = _http.CONECTAR_S + _http.TIMEOUT                                                   # 40
+        # un servidor que no deja conectar: con reintentos, hasta que queda dado por caído (2 conexiones)
+        bloqueado = _http.FALLAS_CAIDO * _http.CONECTAR_S + sum(2 ** i for i in range(1, _http.FALLAS_CAIDO))   # 22
+        ana_bloqueada = ana.INTENTOS * ana.CONECTAR_S + (ana.INTENTOS - 1) * ana.ESPERA_S                  # 25
+        texto = (RAIZ / "backend" / "tareas.py").read_text(encoding="utf-8")
+        parrafo = " ".join(texto.split("# Pedidos colgados", 1)[1].split("\n#\n", 1)[0].replace("#", " ").split())
+        for segundos in (con_reintentos, con_reintentos_y_conexion, _http.TIMEOUT, sin_reintentos, por_reporte,
+                         bloqueado, ana_bloqueada):
+            self.assertIn(f"~{segundos} s", parrafo)
+        self.assertIn(f"CONECTAR_S {_http.CONECTAR_S} s", parrafo)
+        self.assertIn(f"{_http.FALLAS_CAIDO} conexiones agotadas seguidas", parrafo)
+        self.assertIn(f"dado por caído {_http.CAIDO_S // 60} min", parrafo)
+        # La ingesta y el relevo piden los reportes de ANA de ayer y hoy uno detrás del otro, con el pedido
+        # del conector, no con los reintentos de _http; los dos tienen que caber en el soft con un minuto
+        # más, para esperar el candado y escribir con el latido.
         for nombre in ("ingesta", "ana"):
             comentario = _comentario(nombre)
             self.assertIn(f"~{por_reporte} s", comentario, nombre)
             self.assertIn(f"~{2 * por_reporte} s", comentario, nombre)
             self.assertNotIn(f"~{con_reintentos} s", comentario, nombre)
-            # y un minuto más, para esperar el candado y escribir con el latido
             self.assertLessEqual(2 * por_reporte + 60, tareas.TAREAS[nombre].soft_s, nombre)
-        # los pedidos a SENAMHI, IGP y NOAA de la ingesta van con _http.get, sin reintentos
-        self.assertIn(f"~{_http.TIMEOUT} s (_http sin reintentos", _comentario("ingesta"))
-        texto = (RAIZ / "backend" / "tareas.py").read_text(encoding="utf-8")
-        parrafo = " ".join(texto.split("# Pedidos colgados", 1)[1].split("\n#\n", 1)[0].replace("#", " ").split())
-        for segundos in (con_reintentos, _http.TIMEOUT, por_reporte):
-            self.assertIn(f"~{segundos} s", parrafo)
+        # los pedidos a SENAMHI, IGP y NOAA de la ingesta van con _http.get, sin reintentos; desde Railway el
+        # inventario (sus páginas van en paralelo) cuesta una conexión agotada y ANA lo que tarda en darse por caída
+        ingesta = _comentario("ingesta")
+        self.assertIn(f"~{sin_reintentos} s (_http sin reintentos", ingesta)
+        self.assertIn(f"~{_http.CONECTAR_S + ana_bloqueada} s: {_http.CONECTAR_S} del inventario y {ana_bloqueada} de ANA",
+                      ingesta)
+        # lluvia_nacional: tres pedidos seguidos con reintentos y sin PLAZO_S; aun en el peor caso queda tiempo
+        # para escribir antes del soft
+        lluvia = _comentario("lluvia_nacional")
+        self.assertIn(f"~{round(3 * con_reintentos, -1)} s los tres", lluvia)
+        self.assertIn(f"~{round(3 * con_reintentos_y_conexion, -1)} s", lluvia)
+        self.assertIn(f"~{bloqueado} s la primera vez", lluvia)
+        soft = tareas.TAREAS["lluvia_nacional"].soft_s
+        self.assertIn(f"~{round(soft - 3 * con_reintentos, -1)} s hasta el soft", lluvia)
+        self.assertIn(f"~{round(soft - 3 * con_reintentos_y_conexion, -1)} s en ese extremo", lluvia)
+        self.assertGreaterEqual(soft - 3 * con_reintentos_y_conexion, 30)
 
     def test_limites_que_dan_por_sentados_los_modulos(self):
-        from backend.ingesta import hidrometria, nowcast, push, rios, titular
+        from backend.connectors import _http
+        from backend.connectors import senamhi_nowcast as sn
+        from backend.ingesta import avisos, hidrometria, nowcast, push, rios, titular
         self.assertEqual(push.LIMITE_S, tareas.TAREAS["push"].soft_s)
-        for modulo, nombre in ((titular, "titular"), (rios, "rios"), (nowcast, "nowcast"), (hidrometria, "hidrometria")):
+        for modulo, nombre in ((titular, "titular"), (rios, "rios"), (nowcast, "nowcast"), (hidrometria, "hidrometria"),
+                               (avisos, "avisos")):
             self.assertLess(modulo.PLAZO_S, tareas.TAREAS[nombre].soft_s, nombre)
+        # nowcast: pasado PLAZO_S no empieza otro horizonte, y el último (INTENTOS_WFS intentos con 2 s de
+        # espera, la pausa y una consulta liviana que confirma un vacío) termina antes del soft
+        intento = _http.CONECTAR_S + _http.TIMEOUT
+        horizonte = sn.INTENTOS_WFS * intento + 2 + sn.PAUSA_S + intento
+        self.assertIn(f"antes de ~{math.ceil((nowcast.PLAZO_S + horizonte) / 5) * 5} s", _comentario("nowcast"))
+        self.assertLess(nowcast.PLAZO_S + horizonte, tareas.TAREAS["nowcast"].soft_s)
 
     def test_programacion(self):
         self.assertEqual(tareas.programacion(["nowcast", "ana"]), {
-            "nowcast": {"task": "backend.celery_app.nowcast", "schedule": 600.0, "options": {"expires": 540.0}},
+            "nowcast": {"task": "backend.celery_app.nowcast", "schedule": 300.0, "options": {"expires": 270.0}},
             "ana": {"task": "backend.celery_app.ana", "schedule": 3600.0, "options": {"expires": 3240.0}},
         })
         self.assertEqual(tareas.programacion(()), {})
@@ -185,6 +222,13 @@ class TestTablaTareas(unittest.TestCase):
         self.assertEqual(tareas.describir(TODAS), "11 tareas programadas: " + ", ".join(TODAS)
                          + "; primera corrida al arrancar (titular a los 300 s, push a los 420 s)")
         self.assertEqual(tareas.describir([]), "ninguna tarea programada")
+        # con la espera de SIMPAC_ARRANQUE_S
+        self.assertEqual(tareas.describir(["ana"], 120.0), "1 tarea programada: ana; primera corrida a los 120 s de arrancar")
+        self.assertEqual(tareas.describir(TODAS, 120.0), "11 tareas programadas: " + ", ".join(TODAS)
+                         + "; primera corrida a los 120 s de arrancar (titular a los 420 s, push a los 540 s)")
+        self.assertEqual(tareas.describir(["push"], 2.5), "1 tarea programada: push; primera corrida a los 2.5 s de "
+                                                           "arrancar (push a los 422.5 s)")
+        self.assertEqual([tareas.primera_s(tareas.TAREAS[n], 120) for n in ("ingesta", "titular")], [120, 420])
 
 
 # ---------------------------------------------------------------------------------------
@@ -204,15 +248,26 @@ class TestAjustesWorker(unittest.TestCase):
 
     def test_por_defecto(self):
         self.assertEqual(self.leer(), config.AjustesWorker(tareas="todas", escritor="sifec-worker@3f2a9c1d",
-                                                           limite_sentencia_s=300.0, limite_candado_s=120.0))
+                                                           limite_sentencia_s=300.0, limite_candado_s=120.0,
+                                                           arranque_s=120.0))
         self.assertEqual(self.leer(SIMPAC_TAREAS="  ", SIMPAC_ESCRITOR="").tareas, "todas")
+        self.assertEqual(self.leer(SIMPAC_ARRANQUE_S="").arranque_s, 120.0)
 
     def test_valores(self):
         a = self.leer(SIMPAC_TAREAS=" todas,-titular,-push,ana ", SIMPAC_ESCRITOR=" sifec-railway ",
-                      SIMPAC_DB_STATEMENT_TIMEOUT_S="45", SIMPAC_DB_LOCK_TIMEOUT_S="0")
+                      SIMPAC_DB_STATEMENT_TIMEOUT_S="45", SIMPAC_DB_LOCK_TIMEOUT_S="0", SIMPAC_ARRANQUE_S="0")
         self.assertEqual(a, config.AjustesWorker(tareas="todas,-titular,-push,ana", escritor="sifec-railway",
-                                                 limite_sentencia_s=45.0, limite_candado_s=0.0))
+                                                 limite_sentencia_s=45.0, limite_candado_s=0.0, arranque_s=0.0))
         self.assertEqual(self.leer(SIMPAC_DB_LOCK_TIMEOUT_S="2.5").limite_candado_s, 2.5)
+        self.assertEqual(self.leer(SIMPAC_ARRANQUE_S=" 90 ").arranque_s, 90.0)
+
+    def test_espera_del_arranque_con_tope(self):
+        # una espera de horas dejaría al worker sin actualizar nada: se corta en ARRANQUE_MAX_S
+        with self.assertLogs("backend.config", "WARNING") as registro:
+            self.assertEqual(self.leer(SIMPAC_ARRANQUE_S="3600").arranque_s, config.ARRANQUE_MAX_S)
+        self.assertIn("SIMPAC_ARRANQUE_S", registro.output[0])
+        with self.assertLogs("backend.config", "WARNING"):
+            self.assertEqual(self.leer(SIMPAC_ARRANQUE_S="-1").arranque_s, config.ARRANQUE_DEFECTO_S)
 
     def test_numeros_ilegibles_valen_el_defecto(self):
         for malo in ("abc", "-5", "inf", "nan", "5 s"):
@@ -365,7 +420,9 @@ class TestDespliegue(unittest.TestCase):
         worker = texto.split("\n  worker:", 1)[1].split("\n  frontend:", 1)[0]
         for linea in ("SIMPAC_TAREAS: ${SIMPAC_TAREAS:-todas}", "SIMPAC_ESCRITOR: ${SIMPAC_ESCRITOR:-sifec-local}",
                       "SIMPAC_DB_STATEMENT_TIMEOUT_S: ${SIMPAC_DB_STATEMENT_TIMEOUT_S:-}",
-                      "SIMPAC_DB_LOCK_TIMEOUT_S: ${SIMPAC_DB_LOCK_TIMEOUT_S:-}"):
+                      "SIMPAC_DB_LOCK_TIMEOUT_S: ${SIMPAC_DB_LOCK_TIMEOUT_S:-}",
+                      # compose apaga el worker viejo antes de levantar el nuevo: sin espera
+                      "SIMPAC_ARRANQUE_S: ${SIMPAC_ARRANQUE_S:-0}"):
             self.assertIn(linea, worker)
         # el programador de beat va en el código: compose y Railway no pasan --scheduler ni --schedule
         self.assertIn("command: celery -A backend.celery_app worker --beat --loglevel=info\n", worker)
@@ -377,7 +434,7 @@ class TestDespliegue(unittest.TestCase):
         texto = (RAIZ / ".env.docker.example").read_text(encoding="utf-8")
         for linea in ("SIMPAC_TAREAS=todas,-titular,-push,ana", "SIMPAC_TAREAS=ana", "SIMPAC_ESCRITOR=sifec-railway",
                       "\nSIMPAC_TAREAS=\n", "\nSIMPAC_ESCRITOR=\n", "\nSIMPAC_DB_STATEMENT_TIMEOUT_S=\n",
-                      "\nSIMPAC_DB_LOCK_TIMEOUT_S=\n"):
+                      "\nSIMPAC_DB_LOCK_TIMEOUT_S=\n", "\nSIMPAC_ARRANQUE_S=\n"):
             self.assertIn(linea, texto)
         for valor in re.findall(r"SIMPAC_TAREAS=(\S+)", texto):
             self.assertEqual(tareas.leer_tareas(valor)[1], (), valor)
@@ -422,11 +479,13 @@ print(json.dumps({
 class TestSimpacTareasEnCeleryApp(unittest.TestCase):
     """backend.celery_app importado en un proceso nuevo con cada SIMPAC_TAREAS."""
 
-    def importar(self, valor):
-        env = {k: v for k, v in os.environ.items() if k != "SIMPAC_TAREAS"}
+    def importar(self, valor, arranque=None):
+        env = {k: v for k, v in os.environ.items() if k not in ("SIMPAC_TAREAS", "SIMPAC_ARRANQUE_S")}
         env["PYTHONIOENCODING"] = "utf-8"
         if valor is not None:
             env["SIMPAC_TAREAS"] = valor
+        if arranque is not None:
+            env["SIMPAC_ARRANQUE_S"] = arranque
         r = subprocess.run([sys.executable, "-c", _IMPORTAR], cwd=RAIZ, env=env, capture_output=True,
                            encoding="utf-8", timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -442,14 +501,19 @@ class TestSimpacTareasEnCeleryApp(unittest.TestCase):
         datos, log = self.importar(None)
         self.revisar(datos, TODAS)
         self.assertIn("beat (SIMPAC_TAREAS=todas): 11 tareas programadas: ingesta, refresh_cache,", log)
-        self.assertIn("(titular a los 300 s, push a los 420 s)", log)
+        # sin SIMPAC_ARRANQUE_S (Railway), la espera de 120 s
+        self.assertIn("; primera corrida a los 120 s de arrancar (titular a los 420 s, push a los 540 s)", log)
+
+    def test_sin_espera_como_en_docker_compose(self):
+        _, log = self.importar(None, arranque="0")
+        self.assertIn("; primera corrida al arrancar (titular a los 300 s, push a los 420 s)", log)
 
     def test_worker_local_antes_del_despliegue(self):
         datos, _ = self.importar("todas,-titular,-push,ana")
         self.revisar(datos, tuple(n for n in TODAS if n not in ("titular", "push")) + ("ana",))
 
     def test_worker_local_despues_del_despliegue(self):
-        datos, log = self.importar("ana")
+        datos, log = self.importar("ana", arranque="0")
         self.revisar(datos, ("ana",))
         self.assertIn("1 tarea programada: ana; primera corrida al arrancar", log)
 
@@ -521,7 +585,8 @@ class TestCeleryApp(unittest.TestCase):
 class TestProgramador(unittest.TestCase):
     """beat simulado con un reloj falso y sin Redis: qué tareas manda y cuándo."""
 
-    def simular(self, activas, segundos):
+    def simular(self, activas, segundos, espera=0.0):
+        """Las corridas que manda beat en `segundos`, con SIMPAC_ARRANQUE_S = espera."""
         from backend import celery_app as ca
         inicio = datetime(2026, 12, 19, 0, 0, tzinfo=ca.celery.timezone)
         reloj = [inicio]
@@ -535,7 +600,10 @@ class TestProgramador(unittest.TestCase):
         self.addCleanup(setattr, ca.celery.conf, "beat_schedule", anterior)
         # apply_async se reemplaza en la clase base de las tareas de esta app (ca.celery.Task): beat la llama
         # con las opciones de la entrada (expires); el producer falso evita conectarse a Redis
-        with mock.patch.object(ca.celery, "now", lambda: reloj[0]), \
+        ajustes = config.AjustesWorker(tareas="todas", escritor="sifec-prueba", limite_sentencia_s=300.0,
+                                       limite_candado_s=120.0, arranque_s=espera)
+        with mock.patch.object(ca, "ajustes_worker", lambda: ajustes), \
+                mock.patch.object(ca.celery, "now", lambda: reloj[0]), \
                 mock.patch.object(ca.Programador, "producer", mock.Mock()), \
                 mock.patch.object(ca.celery.Task, "apply_async", autospec=True, side_effect=mandar), \
                 self.assertLogs("backend.celery_app", "INFO"):
@@ -546,11 +614,12 @@ class TestProgramador(unittest.TestCase):
         return sorted(corridas)
 
     @staticmethod
-    def esperadas(activas, segundos):
+    def esperadas(activas, segundos, espera=0):
         out = []
         for nombre in activas:
             t = tareas.TAREAS[nombre]
-            out += [(s, t.nombre_celery, float(t.expira_s)) for s in range(t.arranque_s, segundos + 1, t.intervalo_s)]
+            out += [(s, t.nombre_celery, float(t.expira_s))
+                    for s in range(espera + t.arranque_s, segundos + 1, t.intervalo_s)]
         return sorted(out)
 
     def test_una_al_arrancar_y_una_por_intervalo(self):
@@ -563,6 +632,15 @@ class TestProgramador(unittest.TestCase):
         push = [s for s, n, _ in corridas if n == "backend.celery_app.push"]
         self.assertEqual(push[:3], [420, 720, 1020])
         self.assertEqual([s for s, n, _ in corridas if n == "backend.celery_app.titular"], [300, 2100, 3900, 5700])
+
+    def test_la_espera_del_arranque_corre_todo(self):
+        # Railway: nada en los primeros 120 s (el contenedor viejo todavía toma lo que se encola), después
+        # lo mismo que sin espera, corrido 120 s
+        corridas = self.simular(TODAS, 7000, espera=120.0)
+        self.assertEqual(corridas, self.esperadas(TODAS, 7000, espera=120))
+        self.assertEqual(min(s for s, _, _ in corridas), 120)
+        self.assertEqual([s for s, n, _ in corridas if n == "backend.celery_app.push"][:2], [540, 840])
+        self.assertEqual([s for s, n, _ in corridas if n == "backend.celery_app.titular"][:2], [420, 2220])
 
     def test_solo_el_relevo(self):
         self.assertEqual(self.simular(("ana",), 7000), [(0, "backend.celery_app.ana", 3240.0),

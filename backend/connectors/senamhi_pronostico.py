@@ -486,7 +486,9 @@ def pronostico_pais(hoy: date | None = None) -> Pronostico:
     hoy = hoy or datetime.now(HORA_PERU).date()
     datos = _http.con_reintentos(_http.get_bytes, URL_API, MAX_JSON_BYTES)
     testigo, nota = None, None
-    try:   # dos intentos y no tres: es opcional, y la tarea tiene 300 s (cada intento puede tardar 30)
+    # dos intentos y no tres: es opcional, y la tarea tiene 300 s (cada intento puede tardar 40: 10 para
+    # conectar y 30 para leer)
+    try:
         testigo = leer_testigo(_http.con_reintentos(_http.get_bytes, URL_TESTIGO, MAX_TESTIGO_BYTES,
                                                     intentos=INTENTOS_TESTIGO), hoy)
     except (OSError, ValueError, http.client.HTTPException) as e:   # red, HTTP 4xx/5xx o respuesta rara

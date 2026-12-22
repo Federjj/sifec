@@ -140,11 +140,18 @@ class AjustesWorker:
     # SIMPAC_DB_LOCK_TIMEOUT_S: espera máxima por un candado, también por el pg_advisory_xact_lock con
     # que empieza cada tarea (0 = sin tope).
     limite_candado_s: float
+    # SIMPAC_ARRANQUE_S: segundos que espera beat antes de la primera corrida de cada tarea (backend/tareas.py,
+    # "Arranque"): en un despliegue de Railway el contenedor viejo sigue un rato conectado al mismo Redis y se
+    # llevaría, con el código anterior, las primeras corridas del nuevo. 0 = sin espera (docker compose).
+    arranque_s: float
 
 
 TAREAS_DEFECTO = "todas"
 LIMITE_SENTENCIA_DEFECTO_S = 300.0
 LIMITE_CANDADO_DEFECTO_S = 120.0
+ARRANQUE_DEFECTO_S = 120.0
+# Más que esto es un error al escribir la variable: el worker no puede quedarse una hora sin actualizar nada.
+ARRANQUE_MAX_S = 600.0
 APPLICATION_NAME_MAX = 63   # Postgres guarda hasta 63 bytes (NAMEDATALEN - 1) y corta el resto
 
 
@@ -157,7 +164,17 @@ def ajustes_worker() -> AjustesWorker:
                                     LIMITE_SENTENCIA_DEFECTO_S, "SIMPAC_DB_STATEMENT_TIMEOUT_S"),
         limite_candado_s=segundos(os.environ.get("SIMPAC_DB_LOCK_TIMEOUT_S"),
                                   LIMITE_CANDADO_DEFECTO_S, "SIMPAC_DB_LOCK_TIMEOUT_S"),
+        arranque_s=espera_arranque(os.environ.get("SIMPAC_ARRANQUE_S")),
     )
+
+
+def espera_arranque(texto: str | None) -> float:
+    """SIMPAC_ARRANQUE_S en segundos: vacío o ilegible, ARRANQUE_DEFECTO_S; más de ARRANQUE_MAX_S, ese tope."""
+    valor = segundos(texto, ARRANQUE_DEFECTO_S, "SIMPAC_ARRANQUE_S")
+    if valor > ARRANQUE_MAX_S:
+        log.warning("SIMPAC_ARRANQUE_S=%r pasa el tope de %g s: se espera %g s", texto, ARRANQUE_MAX_S, ARRANQUE_MAX_S)
+        return ARRANQUE_MAX_S
+    return valor
 
 
 def nombre_escritor(texto: str | None, host: str | None = None) -> str:
@@ -176,8 +193,9 @@ def nombre_escritor(texto: str | None, host: str | None = None) -> str:
 
 def segundos(texto: str | None, defecto: float, variable: str) -> float:
     """
-    '300' o '2.5' -> segundos; vacío -> `defecto`; 0 = sin tope. Un valor ilegible, negativo o infinito
-    vale `defecto` y queda en el log: una variable mal escrita no debe tumbar todas las tareas.
+    '300' o '2.5' -> segundos; vacío -> `defecto`; 0 vale 0 (en los topes de la BD, sin tope). Un valor
+    ilegible, negativo o infinito vale `defecto` y queda en el log: una variable mal escrita no debe tumbar
+    todas las tareas.
     """
     if texto is None or not texto.strip():
         return defecto

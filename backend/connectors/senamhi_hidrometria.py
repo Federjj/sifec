@@ -4,7 +4,11 @@ Conector SENAMHI — red hidrométrica en tiempo casi real (API del Observatorio
 Es el respaldo de los caudales de ANA (connectors/ana.py): desde el 02-12-2026 snirh.ana.gob.pe no le
 responde al worker en Railway (us-east; el log dice "ANA caudales <fecha>: <urlopen error timed out>"
 cada hora), aunque desde el Perú responde bien. Como caudal_actual solo guarda lecturas de ayer y hoy,
-todas las ciudades quedaron "Sin medición". Esta API responde desde cualquier lado.
+todas las ciudades quedaron "Sin medición". Esta API tampoco responde desde fuera del Perú: el 21-12-2026
+servicios.senamhi.gob.pe no dejó conectar al worker en Railway ni desde AWS São Paulo (la conexión agota
+el plazo; desde el Perú responde). Por eso, si la lista no responde, la tarea usa el RESPALDO de abajo
+(capa_estaciones): una capa del GeoServer de SENAMHI (idesep.senamhi.gob.pe), que sí responde desde
+fuera, con el nivel de alerta y la hora de cada estación pero sin el valor medido.
 
 Fuente: la API que usa el observatorio (WEB, "Monitoreo hidrológico"): JSON público, CORS *, GET
 simple. robots.txt: el de servicios.senamhi.gob.pe da 404 (sin reglas) y el de
@@ -91,6 +95,34 @@ Trampas verificadas (18-12-2026):
     escriben distinto que en ANA y no están en ese mapa: Maure (ANA: Mauri), Callacame (Callaccame) y
     Quilviri (Quilvire).
 
+Respaldo: la capa CAPA_ESTACIONES del GeoServer de SENAMHI (WFS 1.0.0 en GeoJSON, ~77 KB, verificada en
+vivo el 21-12-2026 de 14:06 a 18:11, con 36 lecturas de la capa y de la API cada 7 min):
+  - Un punto por estación (145): nom_estacion, latitud, longitud, fecha_hora (la última lectura, en UTC:
+    '2026-12-21T18:00:00Z' = 13:00 de Lima), nivel (0 normal, 1 amarillo, 2 naranja, 3 rojo), estado (1 en
+    las 145), variable (N nivel, C caudal, A los dos), cod_zonal, nom_departamento, nom_cuenca... NO trae
+    el valor medido ni, en sus campos, el código; el id del punto sí lo trae ('estaciones_monitoreo.105136'),
+    pero no está documentado. Por eso el código sale de la coordenada (4 decimales) contra el catálogo
+    guardado (hidro_senamhi_estacion, armado con la API) y el id solo corrobora: las 144 de la API
+    coinciden por coordenada y por id, con el mismo nombre y la misma zona; no hay dos en el mismo punto
+    (los pares más cercanos están a 1,55 y 1,60 km). Sobra TAMSHIYACU (id 240103: está en el reporte de la
+    API pero no en su lista, SOLO_EN_REPORTE_CONOCIDAS). Una estación que no calza se anota y no se guarda;
+    un id que no está en el catálogo con el punto exacto de una que sí es un código nuevo (SENAMHI cambió el
+    de 6 estaciones con su web nueva): vale el punto, con una nota.
+  - El nivel es la lectura comparada con los umbrales que publica la API (hydrogram, thresholds): 161 de
+    161 series con valor el 21-12-2026 a las 13:00, también BELLAVISTA, que tiene umbrales de vaciante
+    (invertidos). La API no: HUALLAPE (472A571A, río Chinchipe; amarillo desde 7,2 m) marcó 7,23 m a las
+    13:00 y 7,21 m a las 14:00, y para esas mismas horas la capa decía amarillo y la lista de la API
+    NORMAL en las 12 lecturas de las dos (14:06 a 15:30); a las 15:00 bajó a 7,19 m y las dos dijeron
+    normal. No es que una vaya por delante: es la misma hora con distinto nivel, y el de la capa es el
+    que cuadra con los umbrales. En las otras 5042 parejas de la misma hora coincidieron.
+  - La capa recibe la hora nueva unos minutos antes que la API: en 19 de las 36 lecturas tenía de 1 a 24
+    estaciones con una hora más nueva que la API, y la API, en 3 (una estación cada vez).
+  - Una capa vieja no es un dato de hoy (CapaVieja; al_dia): con las series de 3 días de las 144
+    estaciones (19 al 21-12-2026) y la demora de llegada de los datos, a ninguna hora hubo menos de 71
+    con una lectura de FRESCA_H (3) h o menos (de 71 a 139) ni menos de 133 con una de VIEJA_H (14) h o
+    menos. Se exige al menos FRACCION_FRESCAS (la cuarta parte, ~36) con una de 3 h o menos y más de
+    FRACCION_AL_DIA (la mitad) con una de 14 h o menos: si la capa se congela, a las 3 h deja de pasar.
+
 Licencia: la de SENAMHI (leyenda literal ATRIBUCION de senamhi_avisos.py en todo soporte).
 """
 from __future__ import annotations
@@ -162,6 +194,8 @@ class Estacion:
     nivel_alerta: str | None     # 'normal' | 'amarillo' | 'naranja' | 'rojo'; None si no viene o no se conoce
     variable: str | None         # 'LEVEL' | 'FLOW' | 'BOTH'
     nivel_desconocido: str | None = None   # alertLevel tal como vino, si no es uno de los conocidos
+    departamento: str | None = None        # nom_departamento literal: solo lo trae la capa del respaldo
+    cuenca: str | None = None              # nom_cuenca literal ('Cuenca Chamaya'): ídem
 
 
 @dataclass(frozen=True)
@@ -686,3 +720,247 @@ def detalle(codigo: str) -> Detalle:
 def resumen() -> Resumen:
     """Widget de monitoreo del observatorio (control barato de la lista)."""
     return parse_resumen(_bajar(URL_RESUMEN, MAX_CHICO_BYTES))
+
+
+# ---------------------------------------------------------------------------------------
+# Respaldo: la capa de estaciones del GeoServer de SENAMHI (ver el docstring del módulo)
+# ---------------------------------------------------------------------------------------
+GEOSERVER = "https://idesep.senamhi.gob.pe/geoserver/ows"
+CAPA_ESTACIONES = "g_dbphisis:estaciones_monitoreo"
+MAX_CAPA_BYTES = 2 * 1024 * 1024     # pesa ~77 KB
+# Solo se llega aquí después de que la API no respondió: dos intentos (hasta ~62 s si el GeoServer se
+# cuelga), no tres.
+INTENTOS_CAPA = 2
+NIVEL_CAPA = {0: "normal", 1: NIVEL_COLOR[2], 2: NIVEL_COLOR[3], 3: NIVEL_COLOR[4]}
+VARIABLE_CAPA = {"N": "LEVEL", "C": "FLOW", "A": "BOTH"}
+CERCA_KM = 1.0              # sin la coordenada exacta, el id conocido vale si su punto está a esto o menos
+FRESCA_H, FRACCION_FRESCAS = 3, 0.25
+VIEJA_H, FRACCION_AL_DIA = 14, 0.5
+
+
+class CapaVieja(ValueError):
+    """La capa responde, pero la mayoría de sus lecturas no es de hoy: no se usa (no es calma)."""
+
+
+def url_capa(capa: str) -> str:
+    return GEOSERVER + "?" + urllib.parse.urlencode({"service": "WFS", "version": "1.0.0", "request": "GetFeature",
+                                                     "typeName": capa, "outputFormat": "application/json"})
+
+
+def features_capa(cuerpo: bytes | str, capa: str) -> list:
+    """
+    Los features de una respuesta WFS en GeoJSON. ValueError si no es JSON o no es una FeatureCollection
+    (el GeoServer responde 200 con un ServiceExceptionReport en XML cuando falla), o si trae menos elementos
+    de los que dice su totalFeatures: vino recortada (un tope de la GeoServer).
+    """
+    try:
+        datos = json.loads(cuerpo.decode("utf-8") if isinstance(cuerpo, bytes) else cuerpo)
+    except (ValueError, UnicodeDecodeError) as e:
+        muestra = cuerpo[:120] if isinstance(cuerpo, str) else cuerpo[:120].decode("utf-8", "replace")
+        raise ValueError(f"GeoServer {capa}: la respuesta no es JSON ({muestra!r})") from e
+    if not isinstance(datos, dict) or datos.get("type") != "FeatureCollection" \
+            or not isinstance(datos.get("features"), list):
+        raise ValueError(f"GeoServer {capa}: la respuesta no es una FeatureCollection; ¿cambió la capa?")
+    total = datos.get("totalFeatures")
+    if type(total) is int and total > len(datos["features"]):
+        raise ValueError(f"GeoServer {capa}: trajo {len(datos['features'])} de {total} elementos; la respuesta vino "
+                         "recortada")
+    return datos["features"]
+
+
+def distancia_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Distancia sobre la esfera (haversine), en km."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = (math.sin((p2 - p1) / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    return 2 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def nivel_capa(valor) -> str | None:
+    """nivel de la capa (0 a 3) -> 'normal' | 'amarillo' | 'naranja' | 'rojo'; None si viene null. Otro
+    valor es ValueError: un nivel nuevo mal leído podría esconder un rojo."""
+    if valor is None:
+        return None
+    n = int(valor.strip()) if isinstance(valor, str) and valor.strip().isdigit() else valor
+    if isinstance(n, float) and n.is_integer():
+        n = int(n)
+    if isinstance(n, bool) or not isinstance(n, int) or n not in NIVEL_CAPA:
+        raise ValueError(f"nivel desconocido: {valor!r} (se conocen 0 a 3)")
+    return NIVEL_CAPA[n]
+
+
+def _nivel_capa_raro(valor) -> bool:
+    try:
+        nivel_capa(valor)
+    except ValueError:
+        return True
+    return False
+
+
+def al_dia(horas: list, ahora: datetime, capa: str = CAPA_ESTACIONES) -> tuple[int, int]:
+    """
+    (cuántas tienen una lectura de FRESCA_H o menos, cuántas una de VIEJA_H o menos) de las horas de la
+    última lectura de cada estación (None: sin lectura). CapaVieja si menos de FRACCION_FRESCAS de ellas
+    tiene una de FRESCA_H o menos, o si no más de FRACCION_AL_DIA tiene una de VIEJA_H o menos.
+    """
+    n = len(horas)
+    frescas = sum(1 for h in horas if h is not None and ahora - h <= timedelta(hours=FRESCA_H))
+    recientes = sum(1 for h in horas if h is not None and ahora - h <= timedelta(hours=VIEJA_H))
+    if frescas < FRACCION_FRESCAS * n or recientes <= FRACCION_AL_DIA * n:
+        raise CapaVieja(f"GeoServer {capa}: solo {frescas} de {n} estaciones con una lectura de {FRESCA_H} h o "
+                        f"menos y {recientes} con una de {VIEJA_H} h o menos (a cualquier hora hay 71 o más y 133 "
+                        "o más): no es un dato de hoy")
+    return frescas, recientes
+
+
+def _propiedades(feature) -> dict | None:
+    p = feature.get("properties") if isinstance(feature, dict) else None
+    return p if isinstance(p, dict) else None
+
+
+def _hora_capa(p: dict, ahora: datetime | None) -> tuple[datetime | None, str | None]:
+    """(fecha_hora en hora de Perú, aviso); None si falta, no se entiende o está más de 1 h en el futuro."""
+    crudo = p.get("fecha_hora")
+    hora = parse_fecha_hora(crudo)
+    if hora is None:
+        return None, None if crudo is None else f"fecha_hora ilegible ({crudo!r}); queda sin lectura"
+    if ahora is not None and hora > ahora + _TOLERANCIA_FUTURO:
+        return None, f"fecha_hora en el futuro ({hora.isoformat()}); queda sin lectura"
+    return hora, None
+
+
+def _codigo_del_id(fid) -> str | None:
+    """'estaciones_monitoreo.105136' -> '105136' (None si no tiene esa forma)."""
+    if not isinstance(fid, str) or "." not in fid:
+        return None
+    codigo = fid.rsplit(".", 1)[1].strip().upper()
+    return codigo if _CODIGO.fullmatch(codigo) else None
+
+
+def parse_capa_estaciones(cuerpo: bytes | str, ahora: datetime, catalogo: dict[str, tuple[float, float]],
+                          minimo: int = MIN_ESTACIONES) -> tuple[list[Estacion], list[str], list[str]]:
+    """
+    Capa de estaciones -> (estaciones, avisos, sueltas). catalogo: {codigo: (lat, lon)} guardado. El código
+    sale de la coordenada (4 decimales; dos estaciones del catálogo en el mismo punto no se usan) y el id
+    del punto lo corrobora: si es el de otra estación del catálogo, se contradicen y la estación no se usa;
+    si no está en el catálogo, es un código nuevo (SENAMHI cambió el de 6 estaciones con su web nueva, ver
+    CODIGOS_CAMBIADOS de senamhi_avisos_hidro.py) y vale el punto, con un aviso. Sin coordenada exacta, el
+    id vale si es del catálogo y su punto está a CERCA_KM o menos. Cada estación va con la coordenada del
+    catálogo, su hora (fecha_hora, UTC, en hora de Perú; más de 1 h en el futuro: sin lectura) y su
+    nivel; un nivel desconocido la deja sin nivel (nivel_desconocido). sueltas: las que no calzan (con el
+    motivo); las de SOLO_EN_REPORTE_CONOCIDAS no dejan aviso. ValueError sin catálogo, si no es una
+    FeatureCollection, si más de la cuarta parte trae un nivel desconocido o si quedan menos de `minimo`;
+    CapaVieja (al_dia) si sus lecturas no son de hoy.
+    """
+    capa = CAPA_ESTACIONES
+    if not catalogo:
+        raise ValueError(f"GeoServer {capa}: sin catálogo guardado no se sabe el código de cada estación")
+    features = features_capa(cuerpo, capa)
+    raros = [p.get("nivel") for p in map(_propiedades, features) if p and _nivel_capa_raro(p.get("nivel"))]
+    if len(raros) > MAX_NIVELES_DESCONOCIDOS * len(features):
+        muestra = ", ".join(sorted({repr(n) for n in raros})[:5])
+        raise ValueError(f"GeoServer {capa}: nivel desconocido en {len(raros)} de {len(features)} estaciones "
+                         f"({muestra}): cambió el vocabulario, hay que revisar el conector")
+    por_punto: dict[tuple[float, float], str | None] = {}
+    for codigo, (lat, lon) in catalogo.items():
+        clave = (round(float(lat), 4), round(float(lon), 4))
+        por_punto[clave] = None if clave in por_punto else codigo
+    por_codigo: dict[str, Estacion] = {}
+    avisos: list[str] = []
+    sueltas: list[str] = []
+    for i, f in enumerate(features):
+        p = _propiedades(f)
+        if p is None:
+            avisos.append(f"elemento {i}: sin propiedades")
+            continue
+        nombre = _texto(p.get("nom_estacion"))
+        etiqueta = nombre or f"elemento {i}"
+        punto = _coordenadas(p.get("latitud"), p.get("longitud"))
+        if punto is None:
+            avisos.append(f"{etiqueta}: sin coordenadas en el Perú ({p.get('latitud')!r}, {p.get('longitud')!r})")
+            continue
+        del_id = _codigo_del_id(f.get("id"))
+        del_punto = por_punto.get((round(punto[0], 4), round(punto[1], 4)))
+        codigo, motivo = None, None
+        if del_punto is not None:
+            if del_id is not None and del_id != del_punto and del_id in catalogo:
+                motivo = f"su punto es el de {del_punto} en el catálogo y su id dice {del_id}"
+            else:
+                codigo = del_punto
+                if del_id is not None and del_id != del_punto:   # descartarla dejaba fuera su nivel
+                    avisos.append(f"{del_punto} ({etiqueta}): su id dice {del_id}, que no está en el catálogo "
+                                  "(¿cambió de código?); se toma por el punto")
+        elif del_id in catalogo:
+            km = distancia_km(punto[0], punto[1], *map(float, catalogo[del_id]))
+            if km <= CERCA_KM:
+                codigo = del_id
+                avisos.append(f"{del_id} ({etiqueta}): su punto está a {km:.2f} km del guardado; se toma por el id")
+            else:
+                motivo = f"su id dice {del_id}, pero esa estación está a {km:.1f} km en el catálogo"
+        else:
+            motivo = "no está en el catálogo"
+        if codigo is None:
+            sueltas.append(f"{del_id or '?'} {etiqueta} ({punto[0]:.4f}, {punto[1]:.4f}): {motivo}")
+            if del_id not in SOLO_EN_REPORTE_CONOCIDAS:
+                avisos.append(f"{etiqueta} ({punto[0]:.4f}, {punto[1]:.4f}): {motivo}; no se usa")
+            continue
+        if not nombre:
+            avisos.append(f"{codigo}: sin nombre; no se usa")
+            continue
+        ultima, nota = _hora_capa(p, ahora)
+        if nota:
+            avisos.append(f"{codigo} ({nombre}): {nota}")
+        crudo = p.get("nivel")
+        desconocido = str(crudo).strip() if _nivel_capa_raro(crudo) else None
+        if desconocido is not None:
+            avisos.append(f"{codigo} ({nombre}): nivel desconocido ({crudo!r}); queda sin nivel")
+        variable = (_texto(p.get("variable")) or "").upper() or None
+        if variable is not None and variable not in VARIABLE_CAPA:
+            avisos.append(f"{codigo} ({nombre}): variable desconocida ({variable!r})")
+        lat, lon = catalogo[codigo]
+        est = Estacion(codigo=codigo, nombre=nombre, zona=_texto(p.get("cod_zonal")), lat=float(lat),
+                       lon=float(lon), ultima=ultima,
+                       nivel_alerta=None if desconocido is not None else nivel_capa(crudo),
+                       variable=VARIABLE_CAPA.get(variable), nivel_desconocido=desconocido,
+                       departamento=_texto(p.get("nom_departamento")), cuenca=_texto(p.get("nom_cuenca")))
+        previa = por_codigo.get(codigo)
+        if previa is not None:
+            avisos.append(f"{codigo}: repetida en la capa; queda la de lectura más reciente")
+            if previa.ultima is not None and (est.ultima is None or est.ultima <= previa.ultima):
+                continue
+        por_codigo[codigo] = est
+    if len(por_codigo) < minimo:
+        raise ValueError(f"GeoServer {capa}: solo {len(por_codigo)} estaciones reconocidas de {len(features)} "
+                         f"(se esperan ~144, mínimo {minimo}): vino cortada o cambió")
+    al_dia([e.ultima for e in por_codigo.values()], ahora, capa)
+    return list(por_codigo.values()), avisos, sueltas
+
+
+def parse_red_al_dia(cuerpo: bytes | str, ahora: datetime, minimo: int = MIN_ESTACIONES) -> str:
+    """
+    Control de la capa de estaciones sin catálogo (la tarea 'rios' la usa para saber si la base de la que
+    salen los avisos de su capa está al día): una línea para el latido; ValueError si no es una
+    FeatureCollection o trae menos de `minimo` puntos, CapaVieja (al_dia) si sus lecturas no son de hoy.
+    """
+    features = features_capa(cuerpo, CAPA_ESTACIONES)
+    if len(features) < minimo:
+        raise ValueError(f"GeoServer {CAPA_ESTACIONES}: solo {len(features)} estaciones (se esperan ~145, mínimo "
+                         f"{minimo}): vino cortada o cambió")
+    horas = [_hora_capa(p, ahora)[0] if p else None for p in map(_propiedades, features)]
+    frescas, _ = al_dia(horas, ahora)
+    return f"{len(features)} estaciones, {frescas} con una lectura de {FRESCA_H} h o menos"
+
+
+def _bajar_capa(intentos: int) -> bytes:
+    return _http.con_reintentos(_http.get_bytes, url_capa(CAPA_ESTACIONES), MAX_CAPA_BYTES, intentos=intentos)
+
+
+def capa_estaciones(ahora: datetime, catalogo: dict[str, tuple[float, float]],
+                    intentos: int = INTENTOS_CAPA) -> tuple[list[Estacion], list[str], list[str]]:
+    """La red desde la capa del GeoServer (parse_capa_estaciones): una petición de ~77 KB."""
+    return parse_capa_estaciones(_bajar_capa(intentos), ahora, catalogo)
+
+
+def red_al_dia(ahora: datetime, intentos: int = 1) -> str:
+    """La capa de estaciones está al día (parse_red_al_dia): una petición de ~77 KB."""
+    return parse_red_al_dia(_bajar_capa(intentos), ahora)

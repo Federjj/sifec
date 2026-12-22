@@ -1,20 +1,25 @@
 """
 Ingesta horaria: horas, departamentos, alertas y la regla de no borrar lo que no se re-evaluó (ni
 nada de ANA si no respondió), el candado, el latido de todas las tareas, el punto y en_capital de
-las alertas de ríos, y que la ingesta no consulte a ANA mientras el relevo de ANA esté fresco.
+las alertas de ríos, que la ingesta no consulte a ANA mientras el relevo de ANA esté fresco, y qué
+páginas del inventario de SENAMHI se piden según lo guardado y qué pasa si no responden.
 """
+import http.client
+import io
 import json
 import logging
 import re
 import unittest
+import urllib.error
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from backend import alerts, config, ingesta
-from backend.connectors import ana, igp, noaa, senamhi
+from backend.connectors import _http, ana, igp, noaa, senamhi
 from backend.ingesta import departamentos, relevo_ana
 from backend.ingesta import guardar as guardar_mod
+from backend.ingesta import recolectar as recolectar_mod
 from backend.ingesta.departamentos import (CIUDAD_REFERENCIA, DEPARTAMENTOS, clave, km_a_la_ciudad,
                                            nombre_departamento)
 from backend.ingesta.guardar import (SQL_ALERTA, SQL_ALERTA_RIO, SQL_BORRAR_ALERTAS, SQL_CANDADO, SQL_CAUDAL,
@@ -44,6 +49,39 @@ def _caudal(estacion, departamento, valor, alerta=10.0, emergencia=20.0, lat=-7.
 def _normales(n=MIN_ESTACIONES_ANA):
     """El resto de un reporte completo de ANA: n estaciones con dato y sin alerta ('Normal NN')."""
     return [_caudal(f"Normal {i:02d}", "Lima", 1.0) for i in range(n)]
+
+
+def _fila(cod, dp, estado="AUTOMATICA", tipo="M"):
+    """Una fila de recolectar.SQL_GUARDADAS: (cod, nombre, tipo, categoria, estado, departamento, lat, lon)."""
+    return (cod, f"Est {cod}", tipo, "EMA", estado, DEPARTAMENTOS[dp], -7.1, -78.5)
+
+
+class _BdGuardadas:
+    """La BD de recolectar.guardadas(): responde `filas` (vacía por defecto) o, con `error`, no se conecta."""
+
+    def __init__(self, filas=(), error=None):
+        self.filas, self.error, self.sql = list(filas), error, []
+
+    @contextmanager
+    def conectar(self):
+        if self.error is not None:
+            raise self.error
+        yield self
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+
+    def fetchall(self):
+        return list(self.filas)
 
 
 class TestHoras(unittest.TestCase):
@@ -166,6 +204,20 @@ class TestDepartamentos(unittest.TestCase):
 
 
 class TestInventarioSenamhi(unittest.TestCase):
+    def test_sin_respuesta(self):
+        def error_http(codigo):
+            return urllib.error.HTTPError(senamhi.BASE, codigo, "x", {}, io.BytesIO(b""))
+
+        # no dejó conectar (Railway, 21-12-2026), se colgó, cortó o devolvió un 5xx
+        for e in (urllib.error.URLError(TimeoutError("timed out")), TimeoutError("timed out"),
+                  _http.ServidorCaido("www.senamhi.gob.pe no responde"), ConnectionResetError(104, "reset"),
+                  http.client.IncompleteRead(b"ab", 10), error_http(503)):
+            self.assertTrue(senamhi.sin_respuesta(e), repr(e))
+        # respondió, pero no lo que se esperaba
+        for e in (error_http(403), error_http(404), RuntimeError("No se encontró el array PruebaTest"),
+                  ValueError("Expecting value"), KeyError("lat")):
+            self.assertFalse(senamhi.sin_respuesta(e), repr(e))
+
     def test_coordenada_sin_cero_inicial(self):
         # SENAMHI publica "lat": -.1172 (JSON inválido); antes tumbaba el departamento entero
         html = ('<script>var PruebaTest = [{"nom": "GUEPPI", "cate": "EMA", "lat": -.1172, '
@@ -253,6 +305,11 @@ class _BaseIngesta(unittest.TestCase):
         env = mock.patch.dict("os.environ", {"SIMPAC_LLUVIA_DEPTS": "cajamarca"})
         env.start()
         self.addCleanup(env.stop)
+        # el inventario guardado: vacío (se piden los 24 departamentos, como en una BD nueva)
+        self.bd = _BdGuardadas()
+        bd = mock.patch.object(recolectar_mod, "conectar", lambda: self.bd.conectar())
+        bd.start()
+        self.addCleanup(bd.stop)
 
     def _recolectar(self, ana_ok=True, ana_por_fecha=None, icen=None):
         """icen: lista de PuntoICEN que devuelve el ICEN.txt (None: el IGP está caído)."""
@@ -524,6 +581,144 @@ class TestRecolectarYGuardar(_BaseIngesta):
 
 AHORA_BD = datetime(2026, 12, 19, 4, 30, tzinfo=timezone.utc)   # now() de la BD
 ESCRITOR = "sifec-worker@pc-lima"
+
+
+class TestInventarioGuardado(_BaseIngesta):
+    """El inventario de SENAMHI: qué páginas se piden según lo guardado y qué pasa si no responden."""
+
+    CAIDO = urllib.error.URLError(TimeoutError("timed out"))
+    MOTIVO = "URLError: <urlopen error timed out>"
+
+    def guardar_todo(self, menos=()):
+        """Una estación guardada en cada departamento y, en Cajamarca, además 111 y 222 (automáticas) y 333."""
+        filas = [_fila(f"{dp}-1", dp, estado="REAL") for dp in DEPARTAMENTOS if dp not in menos]
+        if "cajamarca" not in menos:
+            filas += [_fila("111", "cajamarca"), _fila("222", "cajamarca"), _fila("333", "cajamarca", estado="REAL")]
+        self.bd = _BdGuardadas(filas)
+
+    def correr(self, paginas, turno="amazonas"):
+        """
+        recolectar() con el turno fijo. paginas: {departamento: estaciones o la excepción de su pedido}; las
+        demás responden vacías. Devuelve (pasada, departamentos pedidos, (cod, cod_old) de cada serie pedida).
+        """
+        pedidos, series = [], []
+
+        def inventario(dp):
+            pedidos.append(dp)
+            respuesta = paginas.get(dp, [])
+            if isinstance(respuesta, Exception):
+                raise respuesta
+            return respuesta
+
+        def serie(e):
+            series.append((e.cod, e.cod_old))
+            return _serie(e.cod, [1.0] * 3)
+
+        with mock.patch.object(senamhi, "inventario_estaciones", inventario), \
+             mock.patch.object(senamhi, "datos_horarios", serie), \
+             mock.patch.object(recolectar_mod, "turno", lambda ahora=None: turno), \
+             mock.patch.object(ana, "reporte_caudal", return_value=_normales()), \
+             mock.patch.object(igp, "icen", side_effect=OSError("IGP caído")), \
+             mock.patch.object(noaa, "ultimo", return_value=None):
+            p = recolectar()
+        return p, sorted(pedidos), sorted(series)
+
+    @staticmethod
+    def de_senamhi(p):
+        """(fallas, avisos) de SENAMHI de la pasada."""
+        return ([f for f in p.fallas if f.startswith("senamhi")], [a for a in p.avisos if a.startswith("senamhi")])
+
+    def cajamarca(self, *mas):
+        return [_estacion("111"), _estacion("222"), _estacion("333", estado="REAL"), *mas]
+
+    def test_turno_uno_por_hora_los_24_en_un_dia(self):
+        dia = [recolectar_mod.turno(datetime(2026, 12, 21, h, 30, tzinfo=senamhi.HORA_PERU)) for h in range(24)]
+        self.assertEqual(sorted(dia), sorted(DEPARTAMENTOS))
+        # al día siguiente, a cada uno le toca una hora antes
+        manana = [recolectar_mod.turno(datetime(2026, 12, 22, h, 30, tzinfo=senamhi.HORA_PERU)) for h in range(24)]
+        self.assertEqual(manana[:-1], dia[1:])
+        # la hora es la de Lima, no la UTC del contenedor: las 03:30 UTC del 22 son las 22:30 del 21
+        self.assertEqual(recolectar_mod.turno(datetime(2026, 12, 22, 3, 30, tzinfo=timezone.utc)), dia[22])
+
+    def test_lo_guardado_por_departamento(self):
+        self.bd = _BdGuardadas([_fila("1", "ancash"), ("2", "X", "M", "EMA", "AUTOMATICA", "Narnia", 0.0, 0.0),
+                                ("3", "Y", None, None, None, "Cajamarca", None, None)])
+        g = recolectar_mod.guardadas()
+        self.assertEqual(self.bd.sql, [recolectar_mod.SQL_GUARDADAS])
+        self.assertEqual(g.dp_de, {"1": "ancash", "3": "cajamarca"})        # Áncash se guarda con tilde
+        self.assertEqual(g.de("cajamarca"), [senamhi.Estacion(cod="3", nombre="Y", lat=None, lon=None, tipo="",
+                                                              categoria="", estado="")])
+        self.assertEqual(g.de("piura"), [])
+
+    def test_con_todo_guardado_se_piden_la_lluvia_y_el_turno(self):
+        self.guardar_todo()
+        p, pedidos, series = self.correr({"cajamarca": self.cajamarca(_estacion("444")),
+                                          "amazonas": [_estacion("amazonas-1", estado="REAL")]})
+        self.assertEqual(pedidos, ["amazonas", "cajamarca"])
+        # las series salen de la página recién bajada: 444 es nueva
+        self.assertEqual(series, [("111", ""), ("222", ""), ("444", "")])
+        self.assertEqual(sorted(e.cod for _, e in p.estaciones), ["111", "222", "333", "444", "amazonas-1"])
+        self.assertEqual(self.de_senamhi(p), ([], []))
+
+    def test_departamento_sin_nada_guardado_se_pide(self):
+        self.guardar_todo(menos=("piura", "tumbes"))
+        _, pedidos, _ = self.correr({"cajamarca": self.cajamarca()}, turno="cajamarca")
+        self.assertEqual(pedidos, ["cajamarca", "piura", "tumbes"])
+
+    def test_senamhi_no_responde_una_sola_nota(self):
+        # Desde Railway: ninguna página deja conectar. Antes eran 24 fallas y ninguna serie (sin estaciones)
+        self.guardar_todo(menos=("piura",))
+        caido = {dp: self.CAIDO for dp in ("amazonas", "cajamarca")}
+        p, pedidos, series = self.correr({**caido, "piura": _http.ServidorCaido("no dejó conectar")})
+        self.assertEqual(pedidos, ["amazonas", "cajamarca", "piura"])
+        self.assertEqual(series, [])                         # fallarían igual
+        self.assertEqual(p.estaciones, [])
+        fallas, avisos = self.de_senamhi(p)
+        # piura no tiene nada guardado con que seguir; las series de Cajamarca no se leyeron
+        self.assertEqual(fallas, ["senamhi:inventario:piura", "senamhi:series:2/2"])
+        self.assertEqual(avisos, [f"senamhi: www.senamhi.gob.pe no responde ({self.MOTIVO}): el inventario sigue con "
+                                  "las estaciones guardadas y las series de lluvia no se piden"])
+
+    def test_series_con_las_estaciones_guardadas(self):
+        self.guardar_todo()
+        p, _, series = self.correr({"cajamarca": self.CAIDO, "amazonas": [_estacion("amazonas-1", estado="REAL")]})
+        self.assertEqual(series, [("111", ""), ("222", "")])  # sin cod_old: la tabla no lo tiene
+        self.assertEqual({f[0] for f in p.lluvia}, {"111", "222"})
+        self.assertEqual(self.de_senamhi(p), ([], [f"senamhi: no respondió el inventario de cajamarca ({self.MOTIVO}); "
+                                                   "siguen sus estaciones guardadas"]))
+
+    def test_pagina_con_otra_forma_es_falla_y_sigue_lo_guardado(self):
+        self.guardar_todo()
+        # con un slug que no reconoce, SENAMHI devuelve las estaciones del país entero
+        del_pais = [_estacion(f"{dp}-1", estado="REAL") for dp in DEPARTAMENTOS]
+        p, _, series = self.correr({"cajamarca": [], "amazonas": del_pais})
+        self.assertEqual(series, [("111", ""), ("222", "")])
+        self.assertEqual(p.estaciones, [])                   # ni se reasignan las de otros departamentos
+        self.assertEqual(self.de_senamhi(p), (
+            ["senamhi:inventario:amazonas", "senamhi:inventario:cajamarca"],
+            ["senamhi inventario amazonas: trae 23 estaciones guardadas en otros departamentos y 1 del suyo; "
+             "se usan sus estaciones guardadas (1)",
+             "senamhi inventario cajamarca: vino vacía; se usan sus estaciones guardadas (4)"]))
+
+    def test_respondio_con_un_error_es_falla(self):
+        self.guardar_todo()
+        prohibido = urllib.error.HTTPError(senamhi.BASE, 403, "Forbidden", {}, io.BytesIO(b""))
+        p, _, series = self.correr({"cajamarca": prohibido,
+                                    "amazonas": RuntimeError("No se encontró el array PruebaTest en el HTML")})
+        self.assertEqual(series, [("111", ""), ("222", "")])  # SENAMHI respondió: las series se piden
+        self.assertEqual(self.de_senamhi(p), (
+            ["senamhi:inventario:amazonas", "senamhi:inventario:cajamarca"],
+            ["senamhi inventario amazonas: RuntimeError: No se encontró el array PruebaTest en el HTML; "
+             "se usan sus estaciones guardadas (1)",
+             "senamhi inventario cajamarca: HTTPError: HTTP Error 403: Forbidden; se usan sus estaciones guardadas (4)"]))
+
+    def test_sin_poder_leer_lo_guardado_se_piden_los_24(self):
+        self.bd = _BdGuardadas(error=OSError("la BD no responde"))
+        p, pedidos, series = self.correr({"cajamarca": self.cajamarca()})
+        self.assertEqual(pedidos, sorted(DEPARTAMENTOS))
+        self.assertEqual(series, [("111", ""), ("222", "")])
+        self.assertEqual(self.de_senamhi(p), ([], ["senamhi: no se pudo leer el inventario guardado (OSError); "
+                                                   "se pidieron los 24 departamentos"]))
 
 
 def _latido_relevo(hace_min=30, **cambios):

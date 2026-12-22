@@ -294,11 +294,32 @@ class TestFuentes(unittest.TestCase):
         self.assertEqual(ingesta, {"ts": _iso(minutos=-5), "ok_en": _iso(minutos=-5), "fallando_desde": None,
                                    "escritor": "sifec-worker@railway", "fallas": [], "atrasado": False, "caudal": 120})
         self.assertEqual(set(data["fuentes"]["avisos"]),
+                         {"ts", "ok_en", "fallando_desde", "escritor", "fallas", "atrasado", "via"})
+        self.assertEqual([s for s in SERVICIOS if "via" in data["fuentes"][s]],
+                         ["avisos", "rios", "hidrometria", "nowcast"])
+        self.assertEqual(set(data["fuentes"]["lluvia_nacional"]),
                          {"ts", "ok_en", "fallando_desde", "escritor", "fallas", "atrasado"})
         # sin relevo de ANA (tarea opcional): atrasado y sin datos, pero ANA respondió por la ingesta
         self.assertEqual(data["fuentes"]["ana"], {"ts": None, "ok_en": None, "fallando_desde": None, "escritor": None,
                                                   "fallas": None, "atrasado": True, "caudal": None})
         json.dumps(data)   # se guarda en Redis como JSON
+
+    def test_via_del_respaldo(self):
+        # desde Railway la API y el visor de SENAMHI no dejan conectar (21-12-2026): leer por la GeoServer no es
+        # una falla, y via lo dice; un worker anterior al respaldo no trae via
+        filas = _al_dia(avisos=_latido("avisos", fallas=[], via="geoserver"),
+                        rios=_latido("rios", fallas=["lista"], via=None),
+                        hidrometria=_latido("hidrometria", fallas=[], via="api"),
+                        nowcast=_latido("nowcast", fallas=[], via="visor"))
+        fuentes = _evaluar(filas)
+        self.assertEqual({s: fuentes["servicios"][s]["via"] for s in snapshot.CON_VIA},
+                         {"avisos": "geoserver", "rios": None, "hidrometria": "api", "nowcast": "visor"})
+        self.assertEqual(fuentes["degradado_por"], ["rios"])
+        self.assertIsNone(_evaluar(_al_dia())["servicios"]["avisos"]["via"])
+        raro = _al_dia(avisos=_latido("avisos", fallas=[], via=["geoserver"]))   # via que no es texto
+        self.assertIsNone(_evaluar(raro)["servicios"]["avisos"]["via"])
+        # una copia guardada del snapshot conserva via al volver a evaluarse
+        self.assertEqual(snapshot.evaluar_fuentes(fuentes["servicios"], AHORA)["servicios"]["avisos"]["via"], "geoserver")
 
     def test_ana_por_la_ingesta_o_por_el_relevo(self):
         sin_ana = _latido("ingesta", fallas=["ana:2026-12-18"], caudal=None)   # Railway: ANA no le responde
@@ -351,7 +372,7 @@ class TestFuentes(unittest.TestCase):
         # dos vueltas de una hora para las fuentes del semáforo (titular.LATIDO_VIEJO_H, contrato C2); tres
         # vueltas de su intervalo en el beat para las demás (como frontend/src/lib/salud.js)
         limites = {"ingesta": 120, "ana": 120, "avisos": 120, "rios": 120, "lluvia_nacional": 120,
-                   "hidrometria": 180, "pronostico": 180, "titular": 90, "nowcast": 30, "push": 15, "enfen": 1080}
+                   "hidrometria": 180, "pronostico": 180, "titular": 90, "nowcast": 15, "push": 15, "enfen": 1080}
         self.assertEqual(snapshot.ATRASO_MIN, limites)
         for servicio, minutos in limites.items():
             with self.subTest(servicio):

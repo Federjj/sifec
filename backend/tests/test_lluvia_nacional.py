@@ -333,6 +333,17 @@ class TestResolverFechas(unittest.TestCase):
         campos, _ = tarea.resolver_fechas({}, None, None, _lima(22, 9))
         self.assertEqual(campos, {**dict.fromkeys(tarea.CAMPOS_FECHAS), "prec_1_pendiente": None})
 
+    def test_visor_caido_y_capa_cambiada_deja_las_fechas_vacias(self):
+        campos, avisos = tarea.resolver_fechas(PREVIO_20, None, "huella-nueva", _lima(23, 9))
+        self.assertEqual({k: campos[k] for k in tarea.CAMPOS_FECHAS},
+                         {**dict.fromkeys(tarea.CAMPOS_FECHAS), "prec_1_huella": "huella-nueva"})
+        self.assertEqual(avisos, ["fechas: la lluvia observada cambió y sin el visor no se sabe de qué día es"])
+        # con la guardada de ayer el cambio es una corrección de ese día; con la misma huella nada cambió
+        campos, avisos = tarea.resolver_fechas(PREVIO_21, None, "huella-nueva", _lima(22, 9))
+        self.assertEqual((campos["prec_1"], campos["prec_1_huella"], avisos), ("2026-09-21", "huella-del-21", []))
+        campos, avisos = tarea.resolver_fechas(PREVIO_20, None, "huella-del-20", _lima(22, 9))
+        self.assertEqual((campos["prec_1"], avisos), ("2026-09-20", []))
+
     def test_fecha_futura_o_que_retrocede_no_se_usa(self):
         campos, avisos = tarea.resolver_fechas(PREVIO_20, _fechas(date(2026, 9, 22)), "otra", _lima(22, 9))
         self.assertEqual(campos, {**FECHAS_PREVIO_20, "prec_1_pendiente": None})
@@ -732,7 +743,7 @@ class TestTareaLluviaNacional(_BaseTarea):
         self.assertEqual((resumen["prec_1"], resumen["prec_1_ac07d"], resumen["fechas_leidas_en"]), (None, None, None))
         self.assertEqual(resumen["fallas"], ["fechas"])
         self.assertEqual(resumen["avisos"], ["fechas: ValueError: No se encontró la fecha de prec_1"])
-        self.assertEqual(self.huellas_pedidas, 0)   # sin fecha del visor la huella no sirve
+        self.assertEqual(self.huellas_pedidas, 1)   # aun sin fecha del visor dice si la capa cambió
 
     def test_visor_caido_conserva_las_fechas_del_latido_anterior(self):
         _, resumen = self.correr(error_visor=TimeoutError("timed out"), latido=PREVIO_21)

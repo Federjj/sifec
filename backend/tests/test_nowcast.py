@@ -1,7 +1,7 @@
 """
-Nowcasting de SENAMHI: última emisión del visor, nombres de fichero, WFS (filtro, orden de
-ejes, descartes, fechas, producto no publicado) y la tarea 'nowcast' con la BD y la GeoServer
-simuladas. Sin red ni psycopg: solo librería estándar.
+Nowcasting de SENAMHI: última emisión según el visor o, si no responde, buscada en la GeoServer,
+nombres de fichero, WFS (filtro, orden de ejes, descartes, fechas, producto no publicado) y la tarea
+'nowcast' con la BD y la GeoServer simuladas. Sin red ni psycopg: solo librería estándar.
 
 Muestras reales (backend/tests/muestras/, 22-09-2026 a las 23:17 de Lima, con el nowcasting
 detenido desde las 20:40):
@@ -29,6 +29,7 @@ from backend.ingesta.guardar import SQL_LATIDO
 MUESTRAS = Path(__file__).parent / "muestras"
 VISOR = (MUESTRAS / "nowcast_visor_20260922.html").read_text(encoding="utf-8")
 WFS_2040 = json.loads((MUESTRAS / "nowcast_20260922-2040_forecast.json").read_text(encoding="utf-8"))
+WFS_2040["totalFeatures"] = len(WFS_2040["features"])   # la muestra es un recorte: la respuesta traía 256
 
 UTC = timezone.utc
 T = datetime(2026, 9, 22, 20, 40, tzinfo=HORA_PERU)              # = 01:40Z del 23
@@ -89,6 +90,60 @@ class TestVisor(unittest.TestCase):
         self.assertEqual(f[0], "nowcasting_20260922-2310_analysis_20260922-2310_web")
         self.assertEqual(f[60], "nowcasting_20260922-2310_forecast_20260923-0010_web")
         self.assertEqual(f[120], "nowcasting_20260922-2310_forecast_20260923-0110_web")
+
+
+class TestBusqueda(unittest.TestCase):
+    """La última emisión sin el visor: qué horas se prueban y cómo se pregunta por cada una."""
+
+    def preguntar(self, respuesta, emision=T):
+        self.urls = []
+
+        def falso_get_bytes(url, max_bytes=None):
+            self.urls.append(url)
+            return respuesta
+
+        with mock.patch.object(_http, "get_bytes", falso_get_bytes):
+            return sn.existe(emision)
+
+    def test_el_visor_se_pide_una_sola_vez(self):
+        # con respaldo en la misma corrida no hace falta insistirle: con_reintentos esperaría hasta 126 s
+        get_bytes = mock.Mock(side_effect=TimeoutError("timed out"))
+        with mock.patch.object(_http, "get_bytes", get_bytes), mock.patch.object(_http.time, "sleep") as dormir:
+            with self.assertRaises(TimeoutError):
+                sn.emision_visor()
+        self.assertEqual(get_bytes.call_count, 1)
+        dormir.assert_not_called()
+
+    def test_candidatas_cada_10_min_y_solo_la_ultima_hora(self):
+        ahora = datetime(2026, 12, 21, 19, 14, 59, 999, tzinfo=UTC)      # 14:14:59 en Lima
+        horas = sn.candidatas(ahora)
+        self.assertEqual([f"{h:%H:%M}" for h in horas], ["14:10", "14:00", "13:50", "13:40", "13:30", "13:20", "13:10"])
+        self.assertEqual({h.utcoffset() for h in horas}, {timedelta(hours=-5)})   # los nombres van en hora de Lima
+        self.assertEqual({(h.second, h.microsecond) for h in horas}, {(0, 0)})
+        # en punto, la primera es esa misma hora; y cruza la medianoche
+        self.assertEqual(sn.candidatas(datetime(2026, 12, 22, 5, 10, tzinfo=UTC))[:3],
+                         [datetime(2026, 12, 22, 0, 10, tzinfo=HORA_PERU), datetime(2026, 12, 22, 0, 0, tzinfo=HORA_PERU),
+                          datetime(2026, 12, 21, 23, 50, tzinfo=HORA_PERU)])
+
+    def test_existe_pregunta_por_un_elemento_del_mas_1h_sin_geometria(self):
+        cero = _elemento(nivel=0)
+        cero["geometry"] = None
+        self.assertTrue(self.preguntar(_bytes(_coleccion(cero))))
+        self.assertEqual(self.urls, [sn.url_wfs(F60, filtrado=False)])
+
+    def test_la_respuesta_real_de_un_fichero_que_no_existe(self):
+        # 71 bytes, HTTP 200 (21-12-2026)
+        vacia = b'{"type":"FeatureCollection","totalFeatures":0,"features":[],"crs":null}'
+        self.assertFalse(self.preguntar(vacia))
+
+    def test_otro_fichero_no_es_el_que_se_pidio(self):
+        otro = _elemento(fichero="nowcasting_20260922-2030_forecast_20260922-2130_web")
+        self.assertFalse(self.preguntar(_bytes(_coleccion(otro))))
+
+    def test_no_entender_la_respuesta_no_es_que_no_exista(self):
+        for rara in (XML_EXCEPCION, b"[]", b'{"type":"FeatureCollection"}', b""):
+            with self.assertRaises(ValueError):
+                self.preguntar(rara)
 
 
 class TestWfs(unittest.TestCase):
@@ -201,12 +256,42 @@ class TestProducto(unittest.TestCase):
             self.pedir(XML_EXCEPCION)
         self.assertNotIsInstance(cm.exception, sn.ProductoNoPublicado)
 
+    def test_respuesta_recortada_es_falla(self):
+        # totalFeatures dice cuántos elementos encontró la consulta: con menos, faltarían manchas
+        with self.assertRaisesRegex(ValueError, "trajo 6 de 256 elementos; la respuesta vino recortada") as cm:
+            self.pedir(_bytes({**WFS_2040, "totalFeatures": 256}))
+        self.assertNotIsInstance(cm.exception, sn.ProductoNoPublicado)
+        # la consulta sin filtro pide un elemento (count=1): ahí totalFeatures es mayor a propósito
+        cero = _elemento(nivel=0)
+        cero["geometry"] = None
+        p = self.pedir(_bytes(_coleccion()), _bytes({**_coleccion(cero), "totalFeatures": 584}))
+        self.assertEqual(p.manchas, 0)
+
     def test_vacio_con_filtro_y_sin_filtro_no_esta_publicado(self):
         with self.assertRaises(sn.ProductoNoPublicado):
             self.pedir(_bytes(_coleccion()), _bytes(_coleccion()))
         self.assertEqual(len(self.urls), 2)
         self.assertIn("count=1", self.urls[1])
         self.assertEqual(self.pausas, 1)         # en serie y con pausa
+
+    def test_la_confirmacion_de_un_vacio_no_se_reintenta(self):
+        # la GeoServer acaba de responder: un horizonte cuesta como mucho tres intentos, no cuatro
+        # (PLAZO_S de la tarea cuenta con eso)
+        intentos = []
+
+        def falso_get_bytes(url, max_bytes=None):
+            intentos.append("count=1" in url)
+            if len(intentos) in (1, 3):
+                raise TimeoutError("timed out")
+            return _bytes(_coleccion())
+
+        logging.disable(logging.WARNING)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        with mock.patch.object(_http, "get_bytes", falso_get_bytes), mock.patch.object(sn, "pausa", lambda: None), \
+             mock.patch.object(_http.time, "sleep"):
+            with self.assertRaises(TimeoutError):
+                sn.producto(T, 60)
+        self.assertEqual(intentos, [False, False, True])
 
     def test_sin_filtro_de_otro_fichero_no_esta_publicado(self):
         otro = _elemento(nivel=0, fichero="nowcasting_20260922-2030_forecast_20260922-2130_web")
@@ -307,6 +392,11 @@ def _elementos_de(fichero: str, h: int) -> list[dict]:
     return out
 
 
+def _publicados(*emisiones) -> dict:
+    """Los tres ficheros de cada emisión, con los elementos de la muestra."""
+    return {fichero: _elementos_de(fichero, h) for e in emisiones for h, fichero in sn.ficheros(e).items()}
+
+
 class _GeoServer:
     """
     El WFS simulado: responde por el fichero de viewparams y aplica CQL_FILTER=nivel>0, count y
@@ -388,8 +478,8 @@ class TestTarea(unittest.TestCase):
         conn, resumen = self.correr()
         self.assertIsNone(self.excepcion)
         self.assertEqual(resumen, {
-            "emision": "2026-09-22T20:40:00-05:00", "edad_min": 8, "bajados": [60, 120, 0], "reusados": [],
-            "manchas": {"60": 3, "120": 3, "0": 3}, "retraso_min": 8, "detenido": False,
+            "emision": "2026-09-22T20:40:00-05:00", "edad_min": 8, "via": "visor", "bajados": [60, 120, 0],
+            "reusados": [], "manchas": {"60": 3, "120": 3, "0": 3}, "retraso_min": 8, "detenido": False,
             "fallas": [], "avisos": [],
         })
         # en serie, el +1 h primero, un pedido por horizonte (hay manchas) y pausas entre ellos
@@ -480,27 +570,125 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(resumen["avisos"], ["h60: ya hay guardada una emisión más nueva (20:50) que la del visor "
                                              "(20:40); no se baja"])
 
-    def test_visor_caido(self):
-        conn, resumen = self.correr(error_visor=OSError("timed out"))
-        self.assertIsInstance(self.excepcion, RuntimeError)
-        self.assertEqual(self.geoserver.pedidos, [])
-        self.assertEqual(self.escritura(conn), [tarea.SQL_CANDADO, SQL_LATIDO])   # solo el latido
-        self.assertEqual(resumen, {"emision": None, "edad_min": None, "bajados": [], "reusados": [], "manchas": {},
-                                   "retraso_min": None, "detenido": None, "fallas": ["visor"],
-                                   "avisos": ["visor: OSError: timed out"]})
+    # -- sin el visor: la última emisión se busca en la GeoServer --------------------------------
+    CAIDO = OSError("timed out")
+    AVISO_VISOR = "visor: OSError: timed out; la última emisión se buscó en la GeoServer"
 
-    def test_visor_con_una_emision_en_el_futuro(self):
-        conn, resumen = self.correr(visor=AHORA + timedelta(minutes=10))
+    def preguntas(self):
+        """Horas por las que se preguntó (consultas sin filtro del +1 h), en orden."""
+        return [f.split("_")[1][-4:] for f, filtrado in self.geoserver.pedidos if not filtrado]
+
+    def test_sin_visor_se_busca_en_la_geoserver_en_la_misma_corrida(self):
+        # 21:05: las 21:00 y las 20:50 todavía no están; la de las 20:40 sí
+        guardada = T - timedelta(minutes=10)
+        conn = _Conexion(productos={0: guardada, 60: guardada, 120: guardada})
+        conn, resumen = self.correr(conn, error_visor=self.CAIDO, ahora=T + timedelta(minutes=25))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual(resumen, {
+            "emision": "2026-09-22T20:40:00-05:00", "edad_min": 25, "via": "geoserver", "bajados": [60, 120, 0],
+            "reusados": [], "manchas": {"60": 3, "120": 3, "0": 3}, "retraso_min": 25, "detenido": False,
+            "fallas": [], "avisos": [self.AVISO_VISOR],        # con el respaldo completo no hay falla
+        })
+        self.assertEqual(self.preguntas(), ["2100", "2050", "2040"])
+        self.assertEqual(self.geoserver.pedidos[3:], [(F60, True), (F120, True), (F0, True)])
+        self.assertEqual(self.pausas, 5)                       # todo en serie: una entre pedido y pedido
+        self.assertEqual([p["emision"] for p in conn.params(tarea.SQL_PRODUCTO)], [T, T, T])
+
+    def test_sin_visor_y_sin_novedad_se_reusa_lo_guardado(self):
+        # la búsqueda se detiene en la guardada (no sigue hacia atrás) y no se vuelve a bajar
+        conn = _Conexion(productos={0: T, 60: T, 120: T})
+        conn, resumen = self.correr(conn, error_visor=self.CAIDO, ahora=T + timedelta(minutes=15),
+                                    publicados=_publicados(T, T - timedelta(minutes=10)))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual(self.preguntas(), ["2050", "2040"])
+        self.assertEqual(len(self.geoserver.pedidos), 2)
+        self.assertEqual((resumen["via"], resumen["bajados"], resumen["reusados"], resumen["fallas"]),
+                         ("geoserver", [], [60, 120, 0], []))
+        self.assertEqual(self.escritura(conn), [tarea.SQL_CANDADO, SQL_LATIDO])
+
+    def test_sin_visor_gana_la_emision_mas_nueva(self):
+        nueva = T + timedelta(minutes=20)
+        _, resumen = self.correr(_Conexion(productos={60: T}), error_visor=self.CAIDO, ahora=T + timedelta(minutes=41),
+                                 publicados=_publicados(T, T + timedelta(minutes=10), nueva))
+        self.assertEqual(self.preguntas(), ["2120", "2110", "2100"])      # la de las 20:50 ya no se mira
+        self.assertEqual((resumen["emision"], resumen["edad_min"]), (nueva.isoformat(), 21))
+
+    def test_sin_visor_completa_el_horizonte_que_falto(self):
+        # la corrida anterior bajó el +1 h y el +2 h; el análisis falló y sigue el de antes
+        conn = _Conexion(productos={60: T, 120: T, 0: T - timedelta(minutes=10)})
+        _, resumen = self.correr(conn, error_visor=self.CAIDO)
+        self.assertEqual(self.geoserver.pedidos, [(F60, False), (F0, True)])
+        self.assertEqual((resumen["bajados"], resumen["reusados"]), ([0], [60, 120]))
+
+    def test_sin_visor_y_senamhi_detenido(self):
+        # 21:25: nada desde las 20:40, y la de las 20:40 sigue en la GeoServer: SENAMHI se detuvo
+        conn = _Conexion(productos={0: T, 60: T, 120: T})
+        _, resumen = self.correr(conn, error_visor=self.CAIDO, ahora=T + timedelta(minutes=45))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual(self.preguntas(), ["2120", "2110", "2100", "2050", "2040"])
+        self.assertEqual((resumen["detenido"], resumen["edad_min"], resumen["fallas"]), (True, 45, []))
+        self.assertEqual(resumen["avisos"], [self.AVISO_VISOR, "SENAMHI no publica el nowcasting desde las 20:40"])
+
+    def test_sin_visor_no_se_afirma_la_hora_si_la_guardada_es_vieja(self):
+        # 23:25: se miró desde las 22:20; entre las 20:40 y esa hora pudo haber otras (el worker apagado)
+        conn = _Conexion(productos={0: T, 60: T, 120: T})
+        conn, resumen = self.correr(conn, error_visor=self.CAIDO, ahora=T + timedelta(minutes=165))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual(self.preguntas(), ["2320", "2310", "2300", "2250", "2240", "2230", "2220", "2040"])
+        self.assertEqual((resumen["detenido"], resumen["fallas"], resumen["bajados"]), (True, [], []))
+        self.assertEqual(resumen["avisos"][1], "SENAMHI no publica el nowcasting desde hace más de 60 min "
+                                               "(la última guardada es de las 20:40)")
+
+    def test_ni_el_visor_ni_la_geoserver(self):
+        # la capa responde, pero vacía: tampoco tiene la que ya se guardó. No es "SENAMHI se detuvo"
+        conn = _Conexion(productos={0: T, 60: T, 120: T})
+        conn, resumen = self.correr(conn, error_visor=self.CAIDO, publicados={}, ahora=T + timedelta(minutes=5))
+        self.assertIsInstance(self.excepcion, RuntimeError)
+        self.assertEqual(self.escritura(conn), [tarea.SQL_CANDADO, SQL_LATIDO])   # solo el latido
+        self.assertEqual(resumen, {
+            "emision": None, "edad_min": None, "via": None, "bajados": [], "reusados": [], "manchas": {},
+            "retraso_min": None, "detenido": None, "fallas": ["visor"],
+            "avisos": [self.AVISO_VISOR, "geoserver: ValueError: la GeoServer no tiene ninguna emisión de los últimos "
+                                         "60 min ni la guardada, de las 20:40"],
+        })
+
+    def test_sin_visor_ni_nada_guardado_ni_publicado(self):
+        # sin una emisión conocida con que probar la capa, un vacío tampoco se toma por "detenido"
+        _, resumen = self.correr(error_visor=self.CAIDO, publicados={})
+        self.assertIsInstance(self.excepcion, RuntimeError)
+        self.assertEqual(len(self.preguntas()), 7)
+        self.assertEqual((resumen["fallas"], resumen["detenido"]), (["visor"], None))
+        self.assertTrue(resumen["avisos"][1].endswith("ninguna emisión de los últimos 60 min"))
+
+    def test_sin_visor_y_con_la_geoserver_fallando_no_se_insiste(self):
+        conn = _Conexion(productos={0: T, 60: T, 120: T})
+        _, resumen = self.correr(conn, error_visor=self.CAIDO, ahora=T + timedelta(minutes=15),
+                                 errores=sn.ficheros(T + timedelta(minutes=10)).values())
+        self.assertIsInstance(self.excepcion, RuntimeError)
+        self.assertEqual(self.preguntas(), ["2050"])           # no se sigue con las más viejas
+        self.assertEqual(resumen["fallas"], ["visor"])
+        self.assertIn("no devolvió GeoJSON", resumen["avisos"][1])
+
+    def test_sin_visor_y_sin_tiempo(self):
+        with mock.patch.object(tarea, "PLAZO_S", -1):
+            _, resumen = self.correr(error_visor=self.CAIDO)
         self.assertIsInstance(self.excepcion, RuntimeError)
         self.assertEqual(self.geoserver.pedidos, [])
         self.assertEqual(resumen["fallas"], ["visor"])
+        self.assertIn("responde lento: 0 de 7 horas", resumen["avisos"][1])
+
+    def test_visor_con_una_emision_en_el_futuro(self):
+        # no se le cree al visor: se busca en la GeoServer
+        _, resumen = self.correr(visor=AHORA + timedelta(minutes=10))
+        self.assertIsNone(self.excepcion)
+        self.assertEqual((resumen["emision"], resumen["via"], resumen["fallas"]), (T.isoformat(), "geoserver", []))
         self.assertIn("posterior a ahora", resumen["avisos"][0])
         # 4 min adelantado se acepta (relojes)
         adelantada = AHORA + timedelta(minutes=4)
         _, resumen = self.correr(_Conexion(productos={0: adelantada, 60: adelantada, 120: adelantada}),
                                  visor=adelantada)
         self.assertIsNone(self.excepcion)
-        self.assertEqual((resumen["fallas"], resumen["edad_min"]), ([], -4))
+        self.assertEqual((resumen["fallas"], resumen["edad_min"], resumen["via"]), ([], -4, "visor"))
 
     def test_detenido(self):
         # 23:25 del 22-09: la última emisión sigue siendo la de las 20:40 (ya guardada)

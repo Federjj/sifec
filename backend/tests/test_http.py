@@ -122,5 +122,88 @@ class TestReintentos(unittest.TestCase):
         self.assertEqual(st["llamadas"], 3)
 
 
+
+class TestServidorCaido(unittest.TestCase):
+    """Un servidor que no deja conectar (bloqueado desde Railway) cuesta dos intentos cortos, no minutos."""
+
+    URL = "http://servicios.bloqueado.test/api/avisos"
+
+    def setUp(self):
+        _http.olvidar_caidos()
+        self.addCleanup(_http.olvidar_caidos)
+        self.reloj = [1000.0]
+        p = mock.patch.object(_http, "_reloj", lambda: self.reloj[0])
+        p.start()
+        self.addCleanup(p.stop)
+        self.intentos = []
+
+    def _sin_conexion(self, error=TimeoutError("timed out")):
+        def conectar(conexion):
+            self.intentos.append((conexion.host, conexion.timeout))
+            raise error
+        return mock.patch.object(http.client.HTTPConnection, "connect", conectar)
+
+    def test_conectar_tiene_su_propio_plazo(self):
+        with self._sin_conexion(), self.assertRaises(urllib.error.URLError):
+            _http.get(self.URL)
+        self.assertEqual(self.intentos, [("servicios.bloqueado.test", _http.CONECTAR_S)])
+        self.assertLess(_http.CONECTAR_S, _http.TIMEOUT)
+
+    def test_a_la_segunda_conexion_agotada_ya_no_se_pide(self):
+        with self._sin_conexion(), mock.patch.object(_http.time, "sleep") as dormir:
+            with self.assertRaises(urllib.error.URLError):
+                _http.con_reintentos(_http.get_bytes, self.URL, 1000)
+            self.assertEqual(len(self.intentos), 2)          # no tres
+            self.assertEqual(dormir.call_count, 1)           # ni una espera después del segundo
+            with self.assertRaises(_http.ServidorCaido) as e:
+                _http.con_reintentos(_http.get_bytes, self.URL, 1000)
+            self.assertIn("servicios.bloqueado.test no responde", str(e.exception))
+            self.assertEqual(len(self.intentos), 2)          # ni tocó la red
+        self.assertTrue(_http.caido("servicios.bloqueado.test"))
+        self.assertFalse(_http.caido("idesep.bloqueado.test"))   # los demás servidores siguen
+
+    def test_pasado_el_plazo_se_prueba_una_vez(self):
+        with self._sin_conexion(), mock.patch.object(_http.time, "sleep"):
+            with self.assertRaises(urllib.error.URLError):
+                _http.con_reintentos(_http.get, self.URL)
+            self.reloj[0] += _http.CAIDO_S + 1
+            with self.assertRaises(urllib.error.URLError):
+                _http.con_reintentos(_http.get, self.URL)
+            self.assertEqual(len(self.intentos), 3)          # un solo intento más y vuelve a quedar caído
+        self.assertTrue(_http.caido("servicios.bloqueado.test"))
+
+    def test_un_rechazo_no_lo_da_por_caido(self):
+        # responde al toque: no cuesta tiempo y puede ser un reinicio del servidor
+        with self._sin_conexion(ConnectionRefusedError("rechazada")), mock.patch.object(_http.time, "sleep"):
+            with self.assertRaises(urllib.error.URLError):
+                _http.con_reintentos(_http.get, self.URL)
+        self.assertEqual(len(self.intentos), _http.INTENTOS)
+        self.assertFalse(_http.caido("servicios.bloqueado.test"))
+
+    def test_al_conectar_se_olvida_lo_anterior(self):
+        srv = socketserver.TCPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        _http._anotar_agotada("127.0.0.1")
+        self.assertEqual(len(_http.get_bytes(f"http://127.0.0.1:{srv.server_address[1]}/f")), 1000)
+        _http._anotar_agotada("127.0.0.1")
+        self.assertFalse(_http.caido("127.0.0.1"))           # no fueron seguidas
+
+    def test_con_varios_hilos(self):
+        # el inventario de SENAMHI son 24 páginas con 8 hilos: las que empiezan después no esperan
+        with self._sin_conexion():
+            def pedir():
+                try:
+                    _http.get(self.URL)
+                except OSError:
+                    pass
+            for _ in range(3):
+                hilos = [threading.Thread(target=pedir) for _ in range(8)]
+                [h.start() for h in hilos]
+                [h.join() for h in hilos]
+        self.assertLessEqual(len(self.intentos), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,8 +28,10 @@ Son claves nuevas: los clientes viejos las ignoran.
 Fuentes (tabla latido, legible con la clave pública): `fuentes` trae, por cada tarea de
 SERVICIOS, la hora de su último latido (ts), ok_en, fallando_desde, escritor, fallas (null si el
 latido no trae la lista) y atrasado (el latido tiene más de ATRASO_MIN minutos o no hay latido);
-la ingesta y el relevo de ANA traen además caudal. `degradado` es true si una fuente del semáforo
-no está al día y `degradado_por` dice cuáles, en este orden:
+la ingesta y el relevo de ANA traen además caudal, y las tareas con respaldo (CON_VIA), via: de
+dónde salió lo que se leyó ('geoserver' es el respaldo y no es una falla; null si de ninguna o si
+el worker es anterior al respaldo). `degradado` es true si una fuente del semáforo no está al día
+y `degradado_por` dice cuáles, en este orden:
   - ana: ni la ingesta ni el relevo trajeron lecturas de ANA en las últimas 2 h (contrato C2,
     ANA_RESPONDIO_MIN): el latido 'ingesta' cuenta con caudal no nulo; el del relevo 'ana', con
     caudal no nulo y fallas = [] (la regla de relevo_ana.fresco, que el titular usa con 2 h).
@@ -97,6 +99,10 @@ COLUMNAS_LATIDO = "servicio,ts,resumen"
 FILTRO_LATIDO = f"in.({','.join(SERVICIOS)})"   # PostgREST: servicio=in.(ingesta,ana,...)
 # Las que traen resumen.caudal (lecturas de ANA escritas; null = ANA no respondió).
 CON_CAUDAL = ("ingesta", "ana")
+# Las que traen resumen.via: 'api' (avisos, rios, hidrometria) o 'visor' (nowcast) si leyeron su fuente
+# de siempre, 'geoserver' si la leyeron por el respaldo (desde fuera del Perú la API y el visor de SENAMHI
+# no dejan conectar, 21-12-2026) y null si ninguna respondió.
+CON_VIA = ("avisos", "rios", "hidrometria", "nowcast")
 # Minutos sin latido para contar una tarea como atrasada (intervalos del beat en backend/tareas.py).
 #   - Fuentes del semáforo: la ventana de titular.py (LATIDO_VIEJO_H, 2 h) y del contrato C2. En las de
 #     cada hora es una corrida perdida y la siguiente ya tarde; lluvia_nacional corre cada 30 min, pero
@@ -110,7 +116,7 @@ ATRASO_MIN = {
     "lluvia_nacional": 120,                                     # cada 30 min
     "hidrometria": 180, "pronostico": 180,                      # cada hora
     "titular": 90,                                              # cada 30 min
-    "nowcast": 30,                                              # cada 10 min
+    "nowcast": 15,                                              # cada 5 min
     "push": 15,                                                 # cada 5 min
     "enfen": 1080,                                              # cada 6 h
 }
@@ -251,7 +257,7 @@ def _entrada(servicio: str, ts, datos) -> dict:
     """
     Lo que `fuentes` dice de una tarea: ts de su latido y, de su resumen (o de una entrada ya armada,
     que tiene las mismas claves), ok_en, fallando_desde, escritor, fallas (lista de textos; None si el
-    latido no trae una lista o no hay latido) y, de la ingesta y el relevo, caudal.
+    latido no trae una lista o no hay latido), de la ingesta y el relevo, caudal y, de CON_VIA, via.
     """
     d = datos if isinstance(datos, dict) else {}
     fallas = d.get("fallas")
@@ -260,6 +266,9 @@ def _entrada(servicio: str, ts, datos) -> dict:
                "fallas": [str(f) for f in fallas] if isinstance(fallas, list) else None}
     if servicio in CON_CAUDAL:
         entrada["caudal"] = d.get("caudal")
+    if servicio in CON_VIA:
+        via = d.get("via")
+        entrada["via"] = via if isinstance(via, str) else None
     return entrada
 
 

@@ -27,7 +27,7 @@ import json
 import logging
 import unittest
 import urllib.error
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -633,6 +633,131 @@ class TestDescarga(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sh.bajar_detalle(1, raro)
         self.assertEqual(self.urls, [])
+
+
+# ---------------------------------------------------------------------------------------
+# Respaldo: la capa de avisos vigentes del GeoServer
+# ---------------------------------------------------------------------------------------
+CAPA = _crudo("senamhi_geoserver_aviso_hidro_20261221.json")   # 21-12-2026 a las 14:02 de Lima: 71176 y 71148
+AHORA_CAPA = datetime(2026, 12, 21, 19, 2, tzinfo=timezone.utc)
+
+
+def _capa(*cambios: dict, quitar_id=False) -> bytes:
+    """La capa real con cambios en las propiedades de cada aviso (en orden: 71176, 71148)."""
+    fc = json.loads(CAPA)
+    for f, c in zip(fc["features"], cambios):
+        f["properties"].update(c)
+        if quitar_id:
+            f.pop("id")
+    return json.dumps(fc).encode("utf-8")
+
+
+class TestCapa(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.WARNING)   # el conector avisa de lo que no entiende y _http de cada reintento
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def test_la_muestra_real(self):
+        leida = sh.leer_capa(CAPA, AHORA_CAPA)
+        self.assertEqual((leida.vigentes_ilegibles, leida.historial_ilegibles), ([], 0))
+        pachitea, requena = leida.filas
+        self.assertEqual(pachitea, sh.FilaAviso(
+            ca=71176, ce="231101", ce_api="231101", numero=1947,
+            titulo="SITUACIÓN ACTUAL DEL NIVEL DEL RÍO PACHITEA - ESTACIÓN PUERTO INCA", vigente=True,
+            inicio_dia=date(2026, 12, 21), fin_dia=date(2026, 12, 21), duracion_h=None, nivel=3,
+            sentido="indeterminado", inicio=datetime(2026, 12, 21, 6, tzinfo=HORA_PERU), fin=None, emision=None,
+            rio=None, estacion="PUERTO INCA", departamento="HUANUCO", lat=-9.384, lon=-74.968, sin_fin=True,
+            significado_rojo=sh.LEYENDAS[0][2][4]))
+        # el título no dice el sentido, pero la leyenda de su nivel (naranja de corto plazo) sí: es crecida, como su
+        # detalle (ascending true y la misma leyenda: verificado el 21-12-2026)
+        self.assertEqual(sh.sentido_del_aviso(pachitea.titulo, pachitea.significado_rojo), "crecida")
+        self.assertEqual(pachitea.url, "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/avisos-hidrologicos/"
+                                       "71176?stationCode=231101")
+        self.assertEqual((requena.ca, requena.nivel, requena.sentido, requena.inicio_dia, requena.fin_dia,
+                          requena.significado_rojo),
+                         (71148, 2, "crecida", date(2026, 12, 14), date(2026, 12, 21), sh.LEYENDAS[2][2][4]))
+
+    def test_fin_dia_provisional(self):
+        # la vista muestra un aviso sin fin 3 h desde visto_en: a las 23:30 de Lima el fin_dia ya es mañana
+        tarde = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)
+        self.assertEqual({f.fin_dia for f in sh.leer_capa(CAPA, tarde).filas}, {date(2026, 12, 22)})
+        # y nunca antes de su inicio
+        futuro = _capa({"fecha_hora": "2026-12-23T11:00:00Z"})
+        self.assertEqual(sh.leer_capa(futuro, AHORA_CAPA).filas[0].fin_dia, date(2026, 12, 23))
+
+    def test_leyendas(self):
+        # cada texto es de un solo juego y el sentido de su rojo es el del juego
+        textos = [t for _, _, juego in sh.LEYENDAS for t in juego.values()]
+        self.assertEqual(len({sh._plano(t) for t in textos}), 12)
+        for plazo, sentido, juego in sh.LEYENDAS:
+            self.assertEqual(sh.sentido_del_detalle(juego[4]), sentido, plazo)
+            for t in juego.values():
+                self.assertEqual(sh.leyenda_roja(t), juego[4])
+                self.assertEqual(sh.leyenda_roja("  " + t.upper().rstrip(".") + "  "), juego[4])
+        self.assertIsNone(sh.leyenda_roja("Condiciones nuevas que nadie conoce."))
+        self.assertIsNone(sh.leyenda_roja(None))
+        # las leyendas de los detalles reales de las muestras son de estos juegos
+        for d in (MASHCON_ROJO, NAPO_DESCENSO, ENAPU_SITUACION, REQUENA, PACHITEA):
+            rojo = sh.parsear_detalle(d)["significado_rojo"]
+            self.assertEqual(sh.leyenda_roja(rojo), rojo)
+
+    def test_avisos_que_no_se_entienden(self):
+        casos = (({"nivel": 4}, "sin nivel legible"),
+                 ({"color_text": "ROJO"}, "el nivel 2 y el color 'ROJO' no coinciden"),
+                 ({"fecha_hora": "2026-12-21T11:00:00"}, "sin fecha_hora legible"),      # sin zona horaria
+                 ({"id_aviso": None, "titulo": ""}, "el 1.º de la capa: sin id_aviso, titulo legibles"),
+                 ({"url_centros_pob": "http://x/asignado/250101"}, "la url es de la estación 250101 y el punto de la 231101"))
+        for cambio, motivo in casos:
+            leida = sh.leer_capa(_capa(cambio), AHORA_CAPA)
+            self.assertEqual([f.ca for f in leida.filas], [71148], cambio)
+            self.assertEqual(len(leida.vigentes_ilegibles), 1, cambio)
+            self.assertIn(motivo, leida.vigentes_ilegibles[0])
+        # el código sale de la url aunque falte el id del punto; sin ninguno de los dos, no se entiende
+        leida = sh.leer_capa(_capa({}, {}, quitar_id=True), AHORA_CAPA)
+        self.assertEqual([f.ce_api for f in leida.filas], ["231101", "250101"])
+        leida = sh.leer_capa(_capa({"url_centros_pob": None}, quitar_id=True), AHORA_CAPA)
+        self.assertIn("sin código de estación legible", leida.vigentes_ilegibles[0])
+
+    def test_codigo_cambiado_se_guarda_con_el_viejo(self):
+        viejo, nuevo = next(iter(sh.CODIGOS_CAMBIADOS.items()))
+        cuerpo = _capa({"url_centros_pob": f"http://phisis.senamhi.gob.pe:8765/cenpoblado/asignado/{nuevo}"})
+        fc = json.loads(cuerpo)
+        fc["features"][0]["id"] = f"aviso_hidro_pub.{nuevo}"
+        f = sh.leer_capa(json.dumps(fc).encode(), AHORA_CAPA).filas[0]
+        self.assertEqual((f.ce, f.ce_api), (viejo, nuevo))
+
+    def test_capa_con_otra_forma(self):
+        xml = b'<?xml version="1.0" ?><ServiceExceptionReport version="1.2.0"></ServiceExceptionReport>'
+        for cuerpo in (xml, b'{"type": "Feature"}', b'{"type": "FeatureCollection", "features": {}}'):
+            with self.assertRaises(ValueError, msg=cuerpo[:20]):
+                sh.leer_capa(cuerpo, AHORA_CAPA)
+        # una capa vacía se devuelve vacía: decidir qué significa le toca a la tarea
+        vacia = sh.leer_capa(b'{"type": "FeatureCollection", "features": []}', AHORA_CAPA)
+        self.assertEqual((vacia.filas, vacia.vigentes_ilegibles), ([], []))
+
+    def test_capa_recortada(self):
+        # Un tope de la GeoServer corta la respuesta sin error y totalFeatures dice cuántos avisos encontró la
+        # consulta: leída como venía, la tarea podía apagar el que faltaba.
+        fc = json.loads(CAPA)
+        fc["features"] = fc["features"][:1]
+        with self.assertRaisesRegex(ValueError, "devolvió 1 de 2 avisos: la respuesta vino recortada"):
+            sh.leer_capa(json.dumps(fc).encode(), AHORA_CAPA)
+
+    def test_descarga_con_dos_intentos(self):
+        pedidos = []
+
+        def falso_get_bytes(url, max_bytes=None):
+            pedidos.append((url, max_bytes))
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        with mock.patch.object(_http, "get_bytes", falso_get_bytes), mock.patch.object(_http.time, "sleep"), \
+                self.assertRaises(urllib.error.URLError):
+            sh.bajar_capa(AHORA_CAPA)
+        self.assertEqual(pedidos, [(sh.CAPA_URL, sh.MAX_CAPA_BYTES)] * sh.INTENTOS_CAPA)
+        self.assertEqual(sh.CAPA_URL, "https://idesep.senamhi.gob.pe/geoserver/ows?service=WFS&version=1.0.0"
+                                      "&request=GetFeature&typeName=g_dbphisis%3Aaviso_hidro_pub"
+                                      "&outputFormat=application%2Fjson")
+        with mock.patch.object(_http, "get_bytes", lambda url, max_bytes=None: CAPA):
+            self.assertEqual(len(sh.bajar_capa(AHORA_CAPA).filas), 2)
 
 
 class TestPausa(unittest.TestCase):

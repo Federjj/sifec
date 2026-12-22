@@ -43,6 +43,7 @@ from . import _http
 log = logging.getLogger(__name__)
 
 URL = "https://snirh.ana.gob.pe/onrh/ServicioReportes.asmx/ReporteNacionalCaudal"
+SERVIDOR = "snirh.ana.gob.pe"
 CONECTAR_S = 10                  # conexión TCP y TLS
 LEER_S = 60                      # cada lectura de la respuesta
 INTENTOS = 2                     # el pedido y un solo reintento
@@ -115,10 +116,16 @@ def _num(s) -> float | None:
 # Pedido HTTP
 # ---------------------------------------------------------------------------------------
 class _ConexionANA(http.client.HTTPSConnection):
-    """HTTPS con dos plazos: el timeout de la conexión (CONECTAR_S) para conectar y LEER_S después."""
+    """HTTPS con dos plazos: el timeout de la conexión (CONECTAR_S) para conectar y LEER_S después. Las
+    conexiones agotadas cuentan para dar a ANA por caída un rato, como las demás fuentes (_http)."""
 
     def connect(self):
-        super().connect()
+        try:
+            super().connect()
+        except TimeoutError:
+            _http._anotar_agotada(self.host)
+            raise
+        _http._anotar_conexion(self.host)
         self.sock.settimeout(LEER_S)
 
 
@@ -134,7 +141,10 @@ _ABRIDOR = urllib.request.build_opener(_ManejadorANA())
 
 
 def _abrir(req: urllib.request.Request):
-    """Respuesta abierta de un pedido (las pruebas lo reemplazan)."""
+    """Respuesta abierta de un pedido (las pruebas lo reemplazan); ServidorCaido si ANA no dejó conectar
+    hace poco: en Railway el reporte de hoy no vuelve a esperar lo que ya esperó el de ayer."""
+    if _http.caido(SERVIDOR):
+        raise _http.ServidorCaido(f"{SERVIDOR} no responde: no dejó conectar hace menos de {_http.CAIDO_S // 60} min")
     return _ABRIDOR.open(req, timeout=CONECTAR_S)
 
 
@@ -160,6 +170,8 @@ def _transitoria(e: Exception) -> bool:
     """Una falla que puede no repetirse: red cortada o que no responde, descarga incompleta, o un 5xx."""
     if isinstance(e, urllib.error.HTTPError):   # va primero: HTTPError también es un OSError
         return 500 <= e.code < 600
+    if isinstance(e, _http.ServidorCaido):
+        return False   # recién se probó: esperar 5 s más no lo levanta
     if isinstance(e, ssl.SSLCertVerificationError) or isinstance(getattr(e, "reason", None),
                                                                  ssl.SSLCertVerificationError):
         return False   # un certificado que no se verifica no se arregla en 5 s

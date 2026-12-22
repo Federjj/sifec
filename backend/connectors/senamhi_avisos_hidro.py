@@ -100,6 +100,31 @@ Trampas verificadas:
     (backend/ingesta/rios.py MIN_FILAS). Una respuesta que no es JSON, con status false o con data de
     otro tipo es un ValueError que dice qué URL y qué cambió.
 
+RESPALDO (leer_capa, bajar_capa): la API no responde desde fuera del Perú (21-12-2026: la conexión a
+servicios.senamhi.gob.pe agota el plazo desde Railway y desde AWS São Paulo; desde el Perú responde). El
+GeoServer de SENAMHI (idesep.senamhi.gob.pe) sí, y su capa CAPA_AVISOS (WFS 1.0.0 en GeoJSON, ~2 KB)
+trae SOLO los avisos vigentes: el 21-12-2026, de 14:06 a 18:11 (36 lecturas cada 7 min), los mismos 2
+que la API (71176 y 71148) y con el mismo nivel, con id_aviso (el id de la API), num_aviso, titulo, nivel (1 amarillo, 2
+naranja, 3 rojo: el de la API menos uno) y color_text (AMARILLO, NARANJA, ROJO), fecha_hora (el inicio,
+en UTC: '2026-12-21T11:00:00Z' es el startDate 21/12/2026 06:00 de la API), nom_estacion, latitud y
+longitud (las de la API), nom_departamento, url_centros_pob (termina en el código de la estación; el id
+del punto, 'aviso_hidro_pub.231101', también lo trae), peligro_nivel y recomendacion_nivel (la danger y
+la advice de la leyenda del detalle para el nivel del aviso: iguales a las del detalle en los dos).
+NO trae la fecha de fin, la emisión, el valor medido, el umbral rojo ni las áreas. Lo que se arma:
+  - FilaAviso con vigente True, inicio (fecha_hora en hora de Perú), sin fin (sin_fin True; fin, emision
+    y duracion_h en None) y un fin_dia provisional (el día de Lima de ahora + VENTANA_SIN_FIN, la ventana en
+    que la vista aviso_hidrologico_vigente muestra un aviso sin fin): la tarea no lo inventa.
+  - El código de la estación sale de url_centros_pob y tiene que coincidir con el del id del punto (si
+    no, el aviso no se entiende); la tarea lo coteja además con la coordenada del catálogo.
+  - El sentido: la leyenda cambia según el plazo y el sentido del aviso, y hay solo cuatro juegos
+    (LEYENDAS: los 106 detalles de 2026 revisados el 21-12-2026, 40 de corto plazo, 31 de muy corto, 19
+    de plazo extendido y 16 de vaciante), con textos distintos en cada nivel: el texto de cualquier nivel
+    dice de qué juego es, y así cuál es la leyenda del nivel rojo (significado_rojo, la misma que guarda
+    el detalle) y el sentido (sentido_del_aviso). Un texto que no es de ninguno queda en None: el sentido
+    sale solo del título.
+  - Un aviso que no se entiende (sin id, N.º, título, inicio con zona horaria, nivel conocido, código, o
+    con el nivel y el color o los dos códigos contradiciéndose) va en vigentes_ilegibles.
+
 Licencia: la de SENAMHI (leyenda literal ATRIBUCION de senamhi_avisos.py en todo soporte). robots.txt
 (18-12-2026): servicios.senamhi.gob.pe no tiene (404: sin restricciones) y observatorio.senamhi.gob.pe
 dice "Allow: /".
@@ -112,7 +137,9 @@ import logging
 import math
 import re
 import time
+import unicodedata
 import urllib.error
+import urllib.parse
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
@@ -183,6 +210,8 @@ class FilaAviso:
     departamento: str | None = None    # department literal ('HUANUCO')
     lat: float | None = None           # punto de la estación: solo los vigentes lo traen
     lon: float | None = None
+    sin_fin: bool = False              # del respaldo (leer_capa): no se sabe cuándo termina; fin_dia es provisional
+    significado_rojo: str | None = None   # del respaldo: la leyenda del nivel rojo de su juego (LEYENDAS)
 
     @property
     def url(self) -> str:
@@ -617,3 +646,156 @@ def bajar_detalle(ca: int, ce: str) -> dict:
         raise ValueError(f"Código de estación inesperado: {ce!r}")
     url = DETALLE_URL.format(ca=int(ca), ce=ce)
     return _datos(_bajar_json(url, MAX_DETALLE_BYTES), url, dict)
+
+
+# ---------------------------------------------------------------------------------------
+# Respaldo: la capa de avisos vigentes del GeoServer de SENAMHI (ver el docstring del módulo)
+# ---------------------------------------------------------------------------------------
+GEOSERVER = "https://idesep.senamhi.gob.pe/geoserver/ows"
+CAPA_AVISOS = "g_dbphisis:aviso_hidro_pub"
+CAPA_URL = GEOSERVER + "?" + urllib.parse.urlencode({"service": "WFS", "version": "1.0.0", "request": "GetFeature",
+                                                     "typeName": CAPA_AVISOS, "outputFormat": "application/json"})
+MAX_CAPA_BYTES = 1024 * 1024    # 2 avisos pesan ~2,2 KB (52 a la vez en 2026: ~60 KB)
+INTENTOS_CAPA = 2               # solo se llega aquí después de que la API no respondió: no hay tiempo para tres
+NIVEL_CAPA = {1: 2, 2: 3, 3: 4}                       # nivel de la capa -> el de la API (2 amarillo ... 4 rojo)
+COLOR_CAPA = {"AMARILLO": 2, "NARANJA": 3, "ROJO": 4}
+# La vista aviso_hidrologico_vigente muestra un aviso sin fin hasta 3 h después de su visto_en: su fin_dia
+# provisional es el día de Lima de ahora + esto (a las 23:30 ya es el de mañana).
+VENTANA_SIN_FIN = timedelta(hours=3)
+# Los cuatro juegos de leyendas (danger de los niveles 4, 3 y 2) de los 106 detalles de 2026 (21-12-2026).
+LEYENDAS = (
+    ("corto plazo", "crecida", {
+        4: "Probable desborde del río. Posible inundación en zonas pobladas y agrícolas más bajas, erosión de "
+           "márgenes y afectación en infraestructura dentro del ámbito directo o cercano al río.",
+        3: "Probables condiciones de riesgo para actividades en el río y zonas aledañas con posible erosión de "
+           "márgenes y afectación en infraestructura dentro del ámbito directo o cercano al río.",
+        2: "Probables condiciones que podrían afectar las actividades en el río y zonas aledañas."}),
+    ("muy corto plazo", "crecida", {
+        4: "Se espera desborde del río. Probable inundación en zonas pobladas y agrícolas más bajas, erosión de "
+           "márgenes y afectación en infraestructura dentro del ámbito directo o cercano al río.",
+        3: "Se esperan condiciones de riesgo para actividades en el río y zonas aledañas, con probable erosión de "
+           "márgenes y afectación en infraestructura dentro del ámbito directo o cercano al río.",
+        2: "Se esperan condiciones que podrían afectar las actividades en el río y zonas aledañas."}),
+    ("plazo extendido", "crecida", {
+        4: "Previsión de desborde del río y erosión en los márgenes. Posible inundación en zonas pobladas y "
+           "agrícolas más bajas; afectación en infraestructura dentro del ámbito directo o cercano al río.",
+        3: "Previsión de condiciones de riesgo para actividades en el río y zonas aledañas; posible erosión de "
+           "márgenes y afectación de infraestructura dentro del ámbito directo o cercano al río.",
+        2: "Previsión de condiciones que podrían afectar las actividades en el río y zonas aledañas."}),
+    ("plazo extendido", "descenso", {
+        4: "Indica condiciones donde se esperan limitaciones en el transporte fluvial ocasionado por el "
+           "avistamiento de rocas y obstáculos debido a un mayor descenso en el nivel del río, que puede generar "
+           "daños y el encallamiento de naves fluviales.",
+        3: "Indica condiciones del río con tendencia descendente en su nivel.",
+        2: "Indica condiciones normales del río con la posibilidad de descenso en su nivel."}),
+)
+
+
+def _plano(texto) -> str:
+    """Para comparar leyendas: NFC, minúsculas, espacios simples y sin el punto final."""
+    return _texto(unicodedata.normalize("NFC", texto) if isinstance(texto, str) else texto).casefold().rstrip(" .")
+
+
+_JUEGO_DE = {_plano(t): textos[4] for _, _, textos in LEYENDAS for t in textos.values()}
+
+
+def leyenda_roja(peligro) -> str | None:
+    """
+    La leyenda del nivel rojo del juego (LEYENDAS) al que pertenece `peligro` (el texto de la leyenda de
+    cualquier nivel: peligro_nivel de la capa); None si no es de ninguno conocido.
+    """
+    return _JUEGO_DE.get(_plano(peligro))
+
+
+def _inicio_utc(valor) -> datetime | None:
+    """'2026-12-21T11:00:00Z' -> 2026-12-21 06:00 de Perú; None sin zona horaria o si no se entiende."""
+    if not isinstance(valor, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:?\d{2})",
+                                                    valor.strip()):
+        return None
+    try:
+        dt = datetime.fromisoformat(valor.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.astimezone(HORA_PERU)
+
+
+def _codigo_final(texto) -> str | None:
+    """El último tramo de una url ('.../cenpoblado/asignado/231101') o de un id ('aviso_hidro_pub.231101')."""
+    t = _texto(texto)
+    resto = re.split(r"[/.]", t.rstrip("/"))[-1] if t else ""
+    return resto if _CODIGO.fullmatch(resto) else None
+
+
+def _fila_capa(feature, ahora: datetime, posicion: int) -> FilaAviso | str:
+    """Un aviso de la capa -> FilaAviso; si no se entiende, el motivo (para vigentes_ilegibles)."""
+    p = feature.get("properties") if isinstance(feature, dict) else None
+    if not isinstance(p, dict):
+        return f"el {posicion}.º de la capa: sin propiedades"
+    ca, numero = _entero(p.get("id_aviso")), _entero(p.get("num_aviso"))
+    quien = f"id {ca}" if ca else f"el {posicion}.º de la capa"
+    titulo, inicio = _texto(p.get("titulo")).upper(), _inicio_utc(p.get("fecha_hora"))
+    nivel = NIVEL_CAPA.get(_entero(p.get("nivel")))
+    color = _texto(p.get("color_text")).upper()
+    de_url, del_id = _codigo_final(p.get("url_centros_pob")), _codigo_final(feature.get("id"))
+    faltan = [n for n, v in (("id_aviso", ca and ca > 0), ("num_aviso", numero and numero > 0), ("titulo", titulo),
+                             ("fecha_hora", inicio), ("nivel", nivel), ("código de estación", de_url or del_id))
+              if not v]
+    if faltan:
+        return f"{quien}: sin {', '.join(faltan)} legible{'s' if len(faltan) > 1 else ''}"
+    if color and COLOR_CAPA.get(color) != nivel:
+        return f"{quien}: el nivel {p.get('nivel')!r} y el color {color!r} no coinciden"
+    if de_url and del_id and de_url != del_id:
+        return f"{quien}: la url es de la estación {de_url} y el punto de la {del_id}"
+    ce_api = de_url or del_id
+    lat, lon = _coordenada(p.get("latitud"), -19.0, 0.5), _coordenada(p.get("longitud"), -82.0, -68.0)
+    rojo = leyenda_roja(p.get("peligro_nivel"))
+    fin_dia = max((ahora + VENTANA_SIN_FIN).astimezone(HORA_PERU).date(), inicio.date())
+    return FilaAviso(ca=ca, ce=CODIGO_GUARDADO.get(ce_api, ce_api), ce_api=ce_api, numero=numero, titulo=titulo,
+                     vigente=True, inicio_dia=inicio.date(), fin_dia=fin_dia, duracion_h=None, nivel=nivel,
+                     sentido=sentido_del_titulo(titulo), inicio=inicio,
+                     estacion=_texto(p.get("nom_estacion")) or None,
+                     departamento=_texto(p.get("nom_departamento")) or None,
+                     lat=lat if lon is not None else None, lon=lon if lat is not None else None,
+                     sin_fin=True, significado_rojo=rojo)
+
+
+def leer_capa(cuerpo: bytes | str, ahora: datetime) -> ListaLeida:
+    """
+    La capa de avisos vigentes (CAPA_AVISOS) -> ListaLeida con los legibles (todos vigentes y sin fin) y los
+    que no se entienden en vigentes_ilegibles (historial_ilegibles 0: la capa no trae historial). Un id
+    repetido se toma una vez. ValueError si no es JSON o no es una FeatureCollection (el GeoServer responde
+    200 con un ServiceExceptionReport en XML cuando falla). Una capa vacía se devuelve vacía: decidir si eso
+    es "ningún aviso" le toca a la tarea.
+    """
+    try:
+        datos = json.loads(cuerpo.decode("utf-8") if isinstance(cuerpo, bytes) else cuerpo)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError(f"La capa {CAPA_AVISOS} no devolvió JSON: ¿cambió el GeoServer de SENAMHI?") from e
+    if not isinstance(datos, dict) or datos.get("type") != "FeatureCollection" \
+            or not isinstance(datos.get("features"), list):
+        raise ValueError(f"La capa {CAPA_AVISOS} no devolvió una FeatureCollection: ¿cambió el GeoServer de SENAMHI?")
+    # totalFeatures es lo que la consulta encontró: con menos elementos la respuesta vino recortada (un tope
+    # de la GeoServer) y un aviso que falta se apagaría.
+    total = datos.get("totalFeatures")
+    if type(total) is int and total > len(datos["features"]):
+        raise ValueError(f"La capa {CAPA_AVISOS} devolvió {len(datos['features'])} de {total} avisos: la respuesta "
+                         "vino recortada")
+    filas: dict[int, FilaAviso] = {}
+    ilegibles: list[str] = []
+    for posicion, feature in enumerate(datos["features"], start=1):
+        fila = _fila_capa(feature, ahora, posicion)
+        if isinstance(fila, str):
+            ilegibles.append(fila)
+        else:
+            filas.setdefault(fila.ca, fila)
+    if ilegibles:
+        log.warning("Avisos hidrológicos SENAMHI: la capa %s trae avisos que no se entienden: %s", CAPA_AVISOS,
+                    "; ".join(ilegibles))
+    return ListaLeida(filas=sorted(filas.values(), key=lambda f: f.ca, reverse=True), vigentes_ilegibles=ilegibles,
+                      historial_ilegibles=0)
+
+
+def bajar_capa(ahora: datetime | None = None) -> ListaLeida:
+    """La capa de avisos vigentes (una petición de ~2 KB, INTENTOS_CAPA intentos), leída con leer_capa."""
+    crudo = _http.con_reintentos(_http.get_bytes, CAPA_URL, MAX_CAPA_BYTES, intentos=INTENTOS_CAPA)
+    return leer_capa(crudo, ahora or datetime.now(HORA_PERU))

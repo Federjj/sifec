@@ -11,17 +11,25 @@ Origen de los datos (ver docs/README-tecnico.md):
                  (array JS `PruebaTest` embebido en el HTML)
   - Serie:       https://www.senamhi.gob.pe/mapas/mapa-estaciones-2/map_red_graf.php
                  (config de Highcharts embebida en el HTML)
+
+www.senamhi.gob.pe solo responde desde el Perú: desde Railway (EE. UU.) y desde São Paulo la conexión
+no llega a abrirse (comprobado el 21-12-2026), mientras que desde una PC en el Perú cada página tarda
+menos de medio segundo. sin_respuesta() separa esa falla (y un servidor colgado o caído) de una página
+que respondió con otra forma.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
+import urllib.error
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from . import _http
 
-BASE = "https://www.senamhi.gob.pe/mapas/mapa-estaciones-2"
+SERVIDOR = "www.senamhi.gob.pe"
+BASE = f"https://{SERVIDOR}/mapas/mapa-estaciones-2"
 
 # Las horas de las series son hora local de Perú: UTC-5 fijo, sin horario de verano.
 HORA_PERU = timezone(timedelta(hours=-5), "America/Lima")
@@ -152,6 +160,16 @@ def normalizar_serie(categorias: list[str], precip: list[float | None], temp: li
     return ts_out, p_out, t_out, sin_formato
 
 
+def sin_respuesta(e: Exception) -> bool:
+    """
+    ¿El pedido falló porque el servidor no respondió (no dejó conectar, se colgó, cortó la respuesta o
+    devolvió un 5xx)? Un 4xx (403, 404) o una página sin lo que se busca respondieron: no lo son.
+    """
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500
+    return isinstance(e, (OSError, http.client.HTTPException))
+
+
 def _json_de_senamhi(texto: str):
     # SENAMHI escribe algunas coordenadas sin el 0 inicial ("lat": -.1172), que no es
     # JSON válido: un solo caso así hacía fallar el departamento entero.
@@ -162,7 +180,8 @@ def inventario_estaciones(dp: str = "cajamarca") -> list[Estacion]:
     """
     Estaciones de un departamento (por defecto Cajamarca). `dp` es el slug de SENAMHI,
     con guiones: "la-libertad", "madre-de-dios", "san-martin". Ojo: con un slug que no
-    reconoce, SENAMHI no da error, devuelve TODAS las estaciones del país.
+    reconoce, SENAMHI no da error, devuelve TODAS las estaciones del país. Un solo intento:
+    la ingesta sigue con el inventario guardado si no responde (recolectar.py).
     """
     html = _http.get(f"{BASE}/?dp={dp}")
     m = re.search(r"var\s+PruebaTest\s*=\s*(\[.*?\]);", html, re.S)

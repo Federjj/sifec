@@ -13,6 +13,12 @@ red ni psycopg. Muestras reales (backend/tests/muestras):
     y el 2 de enero de 2026 (su WFS es qry:469_N_2025).
   - avisos_textos_20260922.json: los textos de los avisos 375 y 376 del 22-09-2026 (de la web
     anterior), con los que se fijaron las reglas del ícono y de la fecha de cada día.
+  - senamhi_geoserver_avisos_20261221.json: filas livianas reales de g_aviso:view_aviso (sin
+    geometría, en listas con los 'campos' de CAMPOS_LIVIANOS) para el respaldo sin la API: 'base',
+    del 505 al 529 de 2026 leídas a las 14:01 del 21-12-2026 (enteros el 455, cancelado; el 515,
+    reemplazado; el 519 y el 520, del 524 al 529; de los demás, una fila del mapa 1), y el 530, el
+    531 y el 532 a las 17:13 (los tres sin publicar, pub 1) y a las 17:32 (el 530 y el 531
+    publicados). Sin las filas 'Nivel 1' de los mapas que traen otras.
 Los GeoJSON del WFS son recortes armados como las respuestas reales (la GeoServer no cambió).
 """
 import dataclasses
@@ -448,6 +454,9 @@ class TestLista(_Corrida):
             "DÉCIMO FRIAJE EN LA SELVA": "temperatura",
             "DESCENSO DE TEMPERATURA NOCTURNA EN LA SIERRA": "temperatura",
             "INCREMENTO DE VIENTO EN LA COSTA": "viento",
+            # cod_even 3, como su título provisional "INCREMENTO DE VIENTO (TÍTULO PROVISIONAL)" (362 y 417 de 2026)
+            "INCREMENTO DE VIENTO EN LA SELVA - DECIMO FRIAJE": "viento",
+            "INCREMENTO DE VIENTO EN LA SELVA CENTRO Y SUR (DECIMO SEGUNDO FRIAJE)": "viento",
             "OLEAJE ANÓMALO": "otro",
             # de la lista del 18-12-2026
             "PRECIPITACIONES EN LA COSTA NORTE Y CENTRO; Y SIERRA": "lluvia",
@@ -881,6 +890,15 @@ class TestPoligonos(_Corrida):
                  self.assertRaisesRegex(ValueError, "polígonos válidos del mapa 2 de 2", msg=caso):
                 fuente.areas_aviso(_aviso())
 
+    def test_respuesta_recortada_es_falla(self):
+        # Una respuesta cortada por un tope de la GeoServer trae menos elementos de los que dice su
+        # totalFeatures: las zonas que faltan no son "sin aviso".
+        recortada = json.loads(_fc(_feature_24h("Nivel 2"), _feature_24h("Nivel 3", lon=-70.0)))
+        recortada["features"].pop()
+        with mock.patch.object(_http, "get_bytes", return_value=json.dumps(recortada).encode()), \
+                self.assertRaisesRegex(ValueError, "devolvió 1 de 2 elementos: la respuesta vino recortada"):
+            fuente.aviso_24h(HOY)
+
     def test_lluvia_24h_vacia_se_confirma_con_la_vista_liviana(self):
         # Filtrada vacía y la vista completa (solo Nivel 1) es de hoy: no hay zonas con aviso.
         falso, urls = _wfs_24h(_fc(), _liviana_24h("2026-09-22Z", "2026-09-22Z"))
@@ -907,6 +925,508 @@ class TestPoligonos(_Corrida):
         for mensaje, falso in casos.items():
             with mock.patch.object(_http, "get_bytes", falso), self.assertRaisesRegex(ValueError, mensaje):
                 fuente.aviso_24h(HOY)
+
+
+# view_aviso sin geometría: filas reales del 21-12-2026 (ver el docstring del módulo).
+VISTA = _muestra("senamhi_geoserver_avisos_20261221.json")
+HOY_21 = date(2026, 12, 21)
+
+
+def _filas_vista(*tomas, numeros=None):
+    """{(año, número, mapa): [propiedades]} de la muestra: 'base' más `tomas` ('17:13' o '17:32');
+    `numeros`: solo esos."""
+    out = {}
+    for clave in ("base", *tomas):
+        for fila in VISTA[clave]:
+            p = dict(zip(VISTA["campos"], fila))
+            if numeros is None or p["nro_aviso"] in numeros:
+                out.setdefault((2026, p["nro_aviso"], p["nro_mapa"]), []).append(p)
+    return out
+
+
+def _fila(numero, mapa, dia, nivel=2, pub=3, even="01", fen="1", emision=None):
+    """Una fila liviana armada: el mapa del día `dia` (de Perú) de un aviso."""
+    ini = datetime.combine(dia, datetime.min.time(), HORA_PERU).astimezone(UTC)
+    return {"nro_aviso": numero, "nro_mapa": mapa, "nivel": f"Nivel {nivel}",
+            "fecha_emi": f"{emision or dia - timedelta(days=2)}Z", "cod_fen": fen, "cod_even": even,
+            "fech_ini": f"{ini:%Y-%m-%dT%H:%M:%SZ}", "fech_fin": f"{ini + timedelta(days=1, seconds=-1):%Y-%m-%dT%H:%M:%SZ}",
+            "pub": pub}
+
+
+class _Vista:
+    """
+    get_bytes simulado de view_aviso: por cada qry:{número}_{mapa}_{año} del pedido, las filas de
+    `filas` ({(año, número, mapa): [propiedades]}). Los números de 1 a `viejas` de `anio_viejas` que
+    no están en `filas` traen una fila de un aviso que terminó en marzo en su mapa 1 (la muestra
+    empieza en el 505). `vacias`: {número: veces} que un número responde vacío (respuesta
+    intermitente). `fallan`: los pedidos (contados desde 0) que no responden. `pedidos`: las
+    consultas (número, mapa, año) de cada pedido.
+    """
+
+    def __init__(self, filas, viejas=0, anio_viejas=2026, vacias=None, fallan=()):
+        self.filas, self.viejas, self.anio_viejas = filas, viejas, anio_viejas
+        self.vacias, self.fallan, self.pedidos = dict(vacias or {}), set(fallan), []
+
+    def __call__(self, url, max_bytes=None):
+        p = _params(url)
+        consultas = [tuple(int(x) for x in q.split(":", 1)[1].split("_")) for q in p["viewparams"].split(",")]
+        assert set(p["typeName"].split(",")) == {fuente.CAPA_AVISO}, p["typeName"]
+        assert "geometry" not in p["propertyName"] and max_bytes == fuente.MAX_LIVIANO_BYTES
+        self.pedidos.append(consultas)
+        if len(self.pedidos) - 1 in self.fallan:
+            raise _http.ServidorCaido("idesep.senamhi.gob.pe no dejó conectar")
+        features, vacios = [], set()
+        for n, m, anio in consultas:
+            if self.vacias.get(n):
+                vacios.add(n)
+                continue
+            filas = self.filas.get((anio, n, m))
+            if filas is None and anio == self.anio_viejas and n <= self.viejas and m == 1:
+                filas = [_fila(n, 1, date(2026, 3, 2))]
+            features += [{"type": "Feature", "id": f"view_aviso.fid-{n}-{m}", "geometry": None, "properties": f}
+                         for f in filas or []]
+        for n in vacios:
+            self.vacias[n] -= 1
+        return _fc(*features)
+
+    def numeros(self, pedido):
+        return sorted({n for n, _, _ in self.pedidos[pedido]})
+
+
+def _respaldo(vista, guardados=None, hoy=HOY_21):
+    with mock.patch.object(_http, "get_bytes", vista):
+        return fuente.tabla_respaldo(guardados or {}, hoy)
+
+
+def _resumen_respaldo(tabla):
+    return [(a.numero, a.tema, a.nivel, a.inicio, a.fin, a.mapas_vistos) for a in tabla.avisos]
+
+
+# Los avisos sin terminar del 21-12-2026 según la lista de la API (tema, nivel, inicio, fin) y sus
+# mapas de hoy en adelante.
+VIGENTES_21 = [
+    (524, "viento", 2, date(2026, 12, 19), date(2026, 12, 21), (3,)),
+    (525, "temperatura", 4, date(2026, 12, 19), date(2026, 12, 22), (3, 4)),
+    (526, "temperatura", 4, date(2026, 12, 19), date(2026, 12, 22), (3, 4)),
+    (527, "temperatura", 3, date(2026, 12, 19), date(2026, 12, 21), (3,)),
+    (528, "lluvia", 2, date(2026, 12, 19), date(2026, 12, 21), (3,)),
+    (529, "lluvia", 3, date(2026, 12, 21), date(2026, 12, 23), (1, 2, 3)),
+]
+EMITIDOS_21 = [   # publicados a las 17:22 y 17:29
+    (530, "temperatura", 4, date(2026, 12, 23), date(2026, 12, 26), (1, 2, 3, 4)),
+    (531, "temperatura", 4, date(2026, 12, 23), date(2026, 12, 26), (1, 2, 3, 4)),
+]
+CONOCIDOS_21 = {(2026, n): fuente.Conocido(t, f"{PAGINA}{i}", date(2026, 12, e)) for n, t, i, e in (
+    (524, "INCREMENTO DE VIENTO EN LA SIERRA SUR", 29467, 16),
+    (525, "INCREMENTO DE TEMPERATURA DIURNA EN LA COSTA Y SIERRA", 29468, 17),
+    (526, "INCREMENTO DE TEMPERATURA NOCTURNA EN LA COSTA Y SIERRA", 29469, 17),
+    (527, "INCREMENTO DE TEMPERATURA DIURNA EN LA SELVA", 29470, 17),
+    (528, "LLUVIA EN LA SELVA", 29471, 17),
+    (529, "PRECIPITACIONES EN LA COSTA NORTE Y SIERRA", 29472, 19))}
+
+
+class TestRespaldo(_Corrida):
+    """La tabla de avisos desde view_aviso cuando la API no responde (fuente.tabla_respaldo)."""
+
+    def test_consulta_liviana_con_varios_numeros_y_mapas(self):
+        url = fuente.url_liviana(2026, [(530, 1), (530, 2)])
+        self.assertTrue(url.startswith(fuente.WFS_AVISO + "?"))
+        self.assertIn("viewparams=qry:530_1_2026,qry:530_2_2026&", url)   # sin escapar: así la lee GeoServer
+        p = _params(url)
+        self.assertEqual((p["service"], p["version"], p["request"], p["outputFormat"]),
+                         ("WFS", "1.0.0", "GetFeature", "application/json"))
+        self.assertEqual(p["typeName"], "g_aviso:view_aviso,g_aviso:view_aviso")
+        self.assertEqual(p["propertyName"], f"({fuente.CAMPOS_LIVIANOS})" * 2)
+        self.assertNotIn("cql_filter", p)   # el Nivel 1 también dice que el mapa existe
+        # con 80 consultas GeoServer responde HTTP 400 (la URL pasa de 8 kB); con 60 (6,7 kB) responde
+        self.assertLess(len(fuente.url_liviana(2026, [(999, 5)] * fuente.MAX_CONSULTAS)), 6000)
+
+    def test_base_vacia_encuentra_los_avisos_y_los_borradores(self):
+        # 21-12-2026 a las 17:13, sin nada guardado: los mismos avisos que la lista de la API (del 524 al
+        # 529); el 530, el 531 y el 532 aún no se publicaban (solo filas pub 1): sin confirmar.
+        vista = _Vista(_filas_vista("17:13"), viejas=504)
+        tabla = _respaldo(vista)
+        self.assertEqual(_resumen_respaldo(tabla), VIGENTES_21)
+        self.assertEqual([(a.numero, a.titulo) for a in tabla.avisos], [
+            (524, "INCREMENTO DE VIENTO (TÍTULO PROVISIONAL)"),
+            *[(n, "INCREMENTO DE TEMPERATURA (TÍTULO PROVISIONAL)") for n in (525, 526, 527)],
+            (528, "LLUVIA (TÍTULO PROVISIONAL)"), (529, "PRECIPITACIONES (TÍTULO PROVISIONAL)")])
+        self.assertEqual({(a.url, a.id_api, a.provisional, a.cancelado) for a in tabla.avisos},
+                         {(fuente.PAGINA_LISTA, None, True, False)})
+        self.assertEqual([a.emision for a in tabla.avisos], [date(2026, 12, d) for d in (16, 17, 17, 17, 17, 19)])
+        self.assertEqual([a.estado for a in tabla.avisos], ["vigente"] * 6)
+        self.assertEqual([(a.numero, a.tema, a.inicio, a.mapas_vistos) for a in tabla.sin_confirmar], [
+            (530, "temperatura", date(2026, 12, 23), (1, 2, 3, 4)), (531, "temperatura", date(2026, 12, 23), (1, 2, 3, 4)),
+            (532, "lluvia", date(2026, 12, 23), (1, 2, 3))])
+        self.assertEqual(tabla.problemas, [])
+        self.assertEqual(tabla.notas, [f"tabla armada desde la GeoServer (view_aviso): 6 avisos sin terminar, "
+                                       f"{len(vista.pedidos)} pedidos livianos"])
+        # la escalera (2 pedidos), afinar entre el 450 y el 600, subir de a 8 y la ventana de 20
+        self.assertLessEqual(len(vista.pedidos), 8)
+        self.assertTrue(all(len(q) <= fuente.MAX_CONSULTAS for q in vista.pedidos))
+
+    def test_con_lo_guardado_se_lee_desde_el_ultimo_y_conserva_titulos(self):
+        # 17:32: el 530 y el 531 ya publicados (pub 3); el 532, aún en pub 1.
+        vista = _Vista(_filas_vista("17:32"))
+        tabla = _respaldo(vista, CONOCIDOS_21)
+        self.assertEqual(_resumen_respaldo(tabla), VIGENTES_21 + EMITIDOS_21)
+        for a in tabla.avisos[:6]:
+            conocido = CONOCIDOS_21[(2026, a.numero)]
+            self.assertEqual((a.titulo, a.url, a.emision, a.provisional), (*conocido, False))
+        self.assertEqual([(a.titulo, a.emision, a.estado) for a in tabla.avisos[6:]],
+                         [("INCREMENTO DE TEMPERATURA (TÍTULO PROVISIONAL)", HOY_21, "emitido")] * 2)
+        self.assertEqual([a.numero for a in tabla.sin_confirmar], [532])
+        self.assertEqual(tabla.problemas, [])
+        # 4 pedidos: del 530 al 537 (5 vacíos seguidos) y los 20 de debajo del 532 que faltaban, de a 8
+        # números enteros (sus 5 mapas)
+        self.assertEqual([vista.numeros(i) for i in range(len(vista.pedidos))],
+                         [list(range(530, 538)), list(range(513, 521)), list(range(521, 529)), [529]])
+        self.assertEqual({m for q in vista.pedidos for _, m, _ in q}, set(range(1, fuente.MAX_MAPAS + 1)))
+
+    def test_worker_detenido_dias(self):
+        # Lo último guardado es el 500 (dejó de leer el 2 de diciembre): sube de a 8 hasta los vacíos.
+        vista = _Vista(_filas_vista("17:32"), viejas=504)
+        tabla = _respaldo(vista, {(2026, 500): fuente.Conocido("LLOVIZNA EN LA COSTA CENTRO Y SUR")})
+        self.assertEqual(_resumen_respaldo(tabla), VIGENTES_21 + EMITIDOS_21)
+        self.assertEqual([a.numero for a in tabla.sin_confirmar], [532])
+        self.assertEqual(tabla.problemas, [])
+        self.assertLessEqual(len(vista.pedidos), 8)
+
+    def test_borrador_guardado_o_con_uno_publicado_despues_vale(self):
+        # Solo filas pub 1 (como el 484 de 2026, publicado así): vale si ya se guardó o si hay uno
+        # posterior publicado.
+        filas = _filas_vista("17:13")
+        tabla = _respaldo(_Vista(filas), {**CONOCIDOS_21, (2026, 530): fuente.Conocido("INCREMENTO DE TEMPERATURA X")})
+        self.assertEqual([a.numero for a in tabla.avisos][-1:], [530])
+        self.assertEqual([a.numero for a in tabla.sin_confirmar], [531, 532])
+        filas[(2026, 533, 1)] = [_fila(533, 1, date(2026, 12, 24), pub=3)]
+        tabla = _respaldo(_Vista(filas), CONOCIDOS_21)
+        self.assertEqual([a.numero for a in tabla.avisos][-4:], [530, 531, 532, 533])
+        self.assertEqual(tabla.sin_confirmar, [])
+
+    def test_borrador_reemplaza_y_sus_problemas_van_aparte(self):
+        # El mapa 3 del 529 (el 23) quedó con pub 5 y el 533, solo con filas pub 1, cubre ese día: es uno de
+        # sus posibles reemplazos (si la tarea lo muestra, el mapa viejo se retira). Que al 533 le falte el
+        # mapa 2 no es problema de la tabla mientras no se muestre: va aparte, para la tarea.
+        filas = {(2026, 529, m): [_fila(529, m, date(2026, 12, 20 + m), pub=5 if m == 3 else 3)] for m in (1, 2, 3)}
+        filas.update({(2026, 533, m): [_fila(533, m, date(2026, 12, 22 + m), pub=1)] for m in (1, 3)})
+        tabla = _respaldo(_Vista(filas, viejas=528), {(2026, 529): fuente.Conocido("PRECIPITACIONES EN LA SIERRA")})
+        [a529] = tabla.avisos
+        self.assertEqual((a529.numero, a529.mapas_vistos, a529.reemplazados), (529, (1, 2), {3: ((2026, 533),)}))
+        self.assertEqual([a.numero for a in tabla.sin_confirmar], [533])
+        self.assertEqual(tabla.problemas, [])
+        self.assertEqual(tabla.problemas_sin_confirmar, {(2026, 533): ["aviso 533: la GeoServer no trae sus mapas 2"]})
+        self.assertFalse([n for n in tabla.notas if "533" in n])
+
+    def test_solo_filas_pub_1_queda_sin_emision(self):
+        # El 484 de 2026 (calor, del 25 al 28-11) se publicó con todas sus filas en pub 1 y fecha_emi del
+        # 19-11; la API dice que se emitió el 23-11. Sin filas con la marca no se sabe: la emisión queda vacía.
+        filas = {(2026, 484, m): [_fila(484, m, date(2026, 11, 24 + m), pub=1, even="06", fen="5",
+                                        emision=date(2026, 11, 19))] for m in (1, 2, 3, 4)}
+        filas[(2026, 485, 1)] = [_fila(485, 1, date(2026, 11, 26), emision=date(2026, 11, 24))]
+        tabla = _respaldo(_Vista(filas, viejas=483), hoy=date(2026, 11, 24))
+        self.assertEqual([(a.numero, a.emision) for a in tabla.avisos], [(484, None), (485, date(2026, 11, 24))])
+        self.assertEqual(tabla.problemas, [])
+
+    def test_cancelado_pub_4(self):
+        # El 455 de 2026 (del 6 al 8 de noviembre), cancelado: todos sus mapas con pub 4.
+        vista = _Vista(_filas_vista(numeros={455}), viejas=454)
+        conocido = {(2026, 455): fuente.Conocido("PRECIPITACIONES EN LA SIERRA (AVISO X)", f"{PAGINA}29000")}
+        tabla = _respaldo(vista, conocido, hoy=date(2026, 11, 6))
+        [a] = tabla.avisos
+        self.assertEqual((a.numero, a.cancelado, a.cancelado_api, a.mapas_vistos), (455, True, True, ()))
+        self.assertEqual(tabla.problemas, [])
+
+    def test_reemplazado_pub_5_con_sus_posibles_reemplazos(self):
+        # El 515 (lluvias del 15 al 17 de diciembre) quedó con pub 5: lo actualizó el 519 ("(ACTUALIZACIÓN
+        # DEL AVISO 515)"); el 520 (lluvias en la costa centro y sur, los mismos días) también podría
+        # reemplazarlo. El 516 (temperatura) no: otro tema. El 15-12-2026 al mediodía, hasta el 520.
+        vista = _Vista(_filas_vista(numeros={515, 516, 519, 520}), viejas=514)
+        tabla = _respaldo(vista, hoy=date(2026, 12, 15))
+        por_numero = {a.numero: a for a in tabla.avisos}
+        a515 = por_numero[515]
+        self.assertEqual((a515.mapas_vistos, a515.cancelado, a515.tema), ((), False, "lluvia"))
+        self.assertEqual(a515.reemplazados, {m: ((2026, 519), (2026, 520)) for m in (1, 2, 3)})
+        self.assertEqual([(n, por_numero[n].tema, por_numero[n].mapas_vistos) for n in (516, 519, 520)],
+                         [(516, "temperatura", (1,)), (519, "lluvia", (1, 2, 3)), (520, "lluvia", (1, 2, 3))])
+        self.assertEqual(por_numero[516].reemplazados, {})
+        self.assertEqual(tabla.sin_confirmar, [])   # el 520 tiene su mapa 1 con pub 1, y los otros con 3
+
+    def test_pedido_que_falla_es_problema_y_lo_demas_sigue(self):
+        vista = _Vista(_filas_vista("17:32"), fallan={2})   # del 521 al 528
+        tabla = _respaldo(vista, CONOCIDOS_21)
+        self.assertEqual([a.numero for a in tabla.avisos], [529, 530, 531])
+        self.assertEqual(tabla.problemas, [
+            "avisos de 2026: no se pudieron leer los números 521-528",
+            "1 de 4 pedidos fallaron (el primero: ServidorCaido: idesep.senamhi.gob.pe no dejó conectar)"])
+        self.assertEqual([n for n in tabla.notas if "se conserva" in n],
+                         [f"aviso {n}: está guardado y la GeoServer no lo trae (o no respondió); se conserva"
+                          for n in range(524, 529)])
+
+    def test_sin_ninguna_fila_es_falla(self):
+        for caso, vista in (("vacía", _Vista({})), ("caída", _Vista({}, fallan=range(30)))):
+            with self.assertRaisesRegex(ValueError, "La GeoServer no trajo filas de ningún aviso de 2026", msg=caso):
+                _respaldo(vista, CONOCIDOS_21)
+
+    def test_vacio_intermitente_se_pide_otra_vez(self):
+        # Un número guardado que responde vacío una vez no es una cancelación: se pide de nuevo.
+        vista = _Vista(_filas_vista("17:32"), vacias={528: 1})
+        tabla = _respaldo(vista, CONOCIDOS_21)
+        self.assertIn(528, [a.numero for a in tabla.avisos])
+        self.assertEqual(vista.numeros(len(vista.pedidos) - 1), [528])
+        # si sigue vacío, no está en la tabla y queda anotado: la tarea conserva lo guardado
+        vista = _Vista(_filas_vista("17:32"), vacias={528: 2})
+        tabla = _respaldo(vista, CONOCIDOS_21)
+        self.assertNotIn(528, [a.numero for a in tabla.avisos])
+        self.assertIn("aviso 528: está guardado y la GeoServer no lo trae (o no respondió); se conserva", tabla.notas)
+        self.assertEqual(tabla.problemas, [])
+
+    def test_cambio_de_anio(self):
+        # 1-1-2027: los números vuelven a empezar. El 540 de 2026 (lluvias del 31 de diciembre al 2 de
+        # enero) sigue; el 1 de 2027 ya salió. Se leen los dos años, sin nada guardado.
+        filas = {(2026, 540, m): [_fila(540, m, date(2026, 12, 30) + timedelta(days=m), nivel=3)] for m in (1, 2, 3)}
+        filas.update({(2027, 1, m): [_fila(1, m, date(2027, 1, 1 + m), even="06", fen="5",
+                                           emision=date(2027, 1, 1))] for m in (1, 2)})
+        vista = _Vista(filas, viejas=539)
+        tabla = _respaldo(vista, hoy=date(2027, 1, 1))
+        self.assertEqual([(a.anio, a.numero, a.tema, a.inicio, a.fin, a.mapas_vistos) for a in tabla.avisos], [
+            (2026, 540, "lluvia", date(2026, 12, 31), date(2027, 1, 2), (2, 3)),
+            (2027, 1, "temperatura", date(2027, 1, 2), date(2027, 1, 3), (1, 2))])
+        self.assertEqual(tabla.problemas, [])
+        self.assertEqual({anio for q in vista.pedidos for _, _, anio in q}, {2026, 2027})
+        self.assertLessEqual(len(vista.pedidos), fuente.MAX_PEDIDOS_RESPALDO)
+
+    def test_tope_de_pedidos(self):
+        vista = _Vista(_filas_vista("17:32"))
+        with mock.patch.object(fuente, "MAX_PEDIDOS_RESPALDO", 2):
+            tabla = _respaldo(vista, CONOCIDOS_21)
+        self.assertEqual(len(vista.pedidos), 2)
+        self.assertEqual(tabla.problemas, ["avisos de 2026: no se pudieron leer los números 521-529",
+                                           "se llegó al tope de 2 pedidos o 120 s"])
+        self.assertEqual([a.numero for a in tabla.avisos], [530, 531])
+
+    def test_sin_tiempo_para_mas_pedidos(self):
+        # Con el plazo de la corrida (plazo_pedidos), un pedido liviano que colgado (INTENTOS_LIVIANO:
+        # ~82 s) terminaría después no se empieza, aunque no se llegue a los topes de la tabla.
+        reloj = [0.0]
+        vista = _Vista(_filas_vista("17:32"))
+
+        def lenta(url, max_bytes=None):
+            reloj[0] += 30
+            return vista(url, max_bytes)
+
+        with mock.patch.object(fuente, "_reloj", lambda: reloj[0]):
+            fuente.plazo_pedidos(fuente.peor_s(fuente.INTENTOS_LIVIANO) + 30)   # el primero y uno más
+            tabla = _respaldo(lenta, CONOCIDOS_21)
+        self.assertEqual(len(vista.pedidos), 2)
+        self.assertEqual(tabla.problemas, ["avisos de 2026: no se pudieron leer los números 521-529",
+                                           "no quedaba tiempo para más pedidos antes del plazo de la corrida"])
+        self.assertEqual([a.numero for a in tabla.avisos], [530, 531])
+
+    def test_tipo_y_tema_de_los_codigos(self):
+        # cod_even manda; con 0 o 99, cod_fen. Lo de lluvia decide el semáforo (tema 'lluvia').
+        casos = [("01", "1", "PRECIPITACIONES", "lluvia"), ("08", "2", "LLUVIA", "lluvia"),
+                 ("07", "3", "LLOVIZNA", "lluvia"), ("05", "4", "NEVADA", "lluvia"),
+                 ("06", "5", "INCREMENTO DE TEMPERATURA", "temperatura"), ("2", "7", "DESCENSO DE TEMPERATURA", "temperatura"),
+                 ("04", "7", "FRIAJE", "temperatura"), ("03", "10", "INCREMENTO DE VIENTO", "viento"),
+                 ("00", "1", "PRECIPITACIONES", "lluvia"), ("99", "2", "LLUVIA", "lluvia"),
+                 ("0", "10", "INCREMENTO DE VIENTO", "viento"), ("10", "7", "DESCENSO DE TEMPERATURA", "temperatura")]
+        for even, fen, tipo, tema in casos:
+            filas = [fuente.fila_liviana({"properties": _fila(1, 1, HOY_21, even=even, fen=fen)})]
+            self.assertEqual(fuente.tipo_de_filas(filas), (tipo, None), (even, fen))
+            self.assertEqual(fuente.tema_de_titulo(f"{tipo} {fuente.MARCA_PROVISIONAL}"), tema, (even, fen))
+        # cod_fen solo no basta: (1, 2), (1, 3) y (1, 6) no son de lluvia
+        filas = [fuente.fila_liviana({"properties": _fila(1, 1, HOY_21, even="02", fen="1")})]
+        self.assertEqual(fuente.tipo_de_filas(filas), ("DESCENSO DE TEMPERATURA", None))
+        # mezclados: si alguno es de lluvia, de lluvia (con nota); un código desconocido, None
+        mezcla = [fuente.fila_liviana({"properties": _fila(1, m, HOY_21, even=e, fen=f)})
+                  for m, (e, f) in enumerate((("06", "5"), ("01", "1"), ("06", "5")), 1)]
+        tipo, nota = fuente.tipo_de_filas(mezcla)
+        self.assertEqual(tipo, "PRECIPITACIONES")
+        self.assertIn("se toma el de lluvia", nota)
+        raro = [fuente.fila_liviana({"properties": _fila(1, 1, HOY_21, even="00", fen="3")})]
+        self.assertEqual(fuente.tipo_de_filas(raro), (None, None))
+        self.assertEqual(fuente.tema_de_titulo(f"{fuente.SIN_TIPO} {fuente.MARCA_PROVISIONAL}"), "otro")
+
+    def test_tipo_desconocido_es_problema(self):
+        filas = {(2026, 530, m): [_fila(530, m, date(2026, 12, 22 + m), even="00", fen="3")] for m in (1, 2)}
+        filas.update({(2026, 529, 1): [_fila(529, 1, date(2026, 12, 21))]})
+        tabla = _respaldo(_Vista(filas, viejas=528), {(2026, 529): fuente.Conocido("PRECIPITACIONES EN LA SIERRA")})
+        a = tabla.avisos[-1]
+        self.assertEqual((a.numero, a.titulo, a.tema), (530, "AVISO METEOROLÓGICO (TÍTULO PROVISIONAL)", "otro"))
+        self.assertEqual(tabla.problemas, ["aviso 530: códigos de un tipo que no se conoce (cod_even/cod_fen 0/3): "
+                                           "no se sabe si es de lluvia"])
+
+    def test_mapa_que_no_cuadra_o_falta_en_uno_de_lluvia_es_problema(self):
+        # El mapa 2 dice empezar el 20 (el aviso empieza el 23): se deja fuera; en uno de lluvia, problema.
+        filas = {(2026, 530, 1): [_fila(530, 1, date(2026, 12, 23))], (2026, 530, 2): [_fila(530, 2, date(2026, 12, 20))],
+                 (2026, 530, 3): [_fila(530, 3, date(2026, 12, 25))]}
+        tabla = _respaldo(_Vista(filas, viejas=529), {(2026, 529): fuente.Conocido("LLUVIA EN LA SELVA")})
+        a = tabla.avisos[-1]
+        self.assertEqual((a.numero, a.inicio, a.fin, a.mapas_vistos), (530, date(2026, 12, 23), date(2026, 12, 25), (1, 3)))
+        self.assertEqual(tabla.problemas, ["aviso 530: se dejan fuera sus mapas 2 (fechas que no cuadran con el inicio "
+                                           "del 23/12 o pub desconocido)"])
+        # sin el mapa 2: un día que falta
+        del filas[(2026, 530, 2)]
+        tabla = _respaldo(_Vista(filas, viejas=529), {(2026, 529): fuente.Conocido("LLUVIA EN LA SELVA")})
+        self.assertEqual(tabla.problemas, ["aviso 530: la GeoServer no trae sus mapas 2"])
+        # en uno de temperatura es solo una nota
+        for k in list(filas):
+            filas[k] = [{**f, "cod_even": "06", "cod_fen": "5"} for f in filas[k]]
+        tabla = _respaldo(_Vista(filas, viejas=529), {(2026, 529): fuente.Conocido("LLUVIA EN LA SELVA")})
+        self.assertEqual(tabla.problemas, [])
+        self.assertIn("aviso 530: la GeoServer no trae sus mapas 2", tabla.notas)
+
+    def test_fechas_ilegibles_en_uno_reciente_es_problema(self):
+        # Un aviso publicado cuyas filas terminan antes de empezar (como un mapa del borrador del 530): no
+        # se sabe si sigue. Si se emitió hace poco, problema; si es viejo, nota.
+        def roto(numero, emision):
+            return {(2026, numero, 1): [{**_fila(numero, 1, date(2026, 12, 23), emision=emision),
+                                         "fech_fin": "2026-12-20T04:59:59Z"}]}
+        filas = {**roto(530, HOY_21), **roto(531, date(2026, 12, 1)), (2026, 532, 1): [_fila(532, 1, HOY_21)]}
+        tabla = _respaldo(_Vista(filas, viejas=529), {(2026, 529): fuente.Conocido("LLUVIA EN LA SELVA")})
+        self.assertEqual([a.numero for a in tabla.avisos], [532])
+        self.assertEqual(tabla.problemas, ["aviso 530: ninguna fila trae fechas legibles (fecha_emi 2026-12-21)"])
+        self.assertIn("aviso 531: ninguna fila trae fechas legibles (fecha_emi 2026-12-01)", tabla.notas)
+
+    def test_sin_avisos_o_sin_uno_nuevo_en_dias_no_es_calma(self):
+        # Todo lo que trae ya terminó: no se lee como "no hay avisos".
+        vista = _Vista(_filas_vista("17:32"))
+        tabla = _respaldo(vista, CONOCIDOS_21, hoy=date(2026, 12, 30))
+        self.assertEqual(tabla.avisos, [])
+        self.assertEqual(tabla.problemas, [
+            "la GeoServer no trae ningún aviso sin terminar (en 2025 y 2026 nunca faltó uno): no se lee como 'no hay avisos'",
+            "el último aviso publicado que trae la GeoServer es del 2026-12-21: de 2023 a 2026 nunca pasaron más de "
+            "4 días sin uno nuevo"])
+
+    def test_poligonos_sin_incendios_y_solo_los_publicados(self):
+        # En los mapas con filas 1 y 3, las 1 traían fechas de otro aviso; cod_even 13 son incendios.
+        a = _aviso(376)
+        f3 = _feature("Nivel 2", "2026-09-23T05:00:00Z", "2026-09-24T04:59:59Z")
+        f1 = deepcopy(f3)
+        f1["properties"]["pub"] = 1
+        fuego = deepcopy(f3)
+        fuego["properties"].update(cod_even="13", nivel="Nivel 3")
+        areas, descartados = fuente.areas_de_features(a, 1, [f3, f1, fuego])
+        self.assertEqual(([(x.nivel, len(x.geometrias)) for x in areas], descartados), ([(2, 1)], 2))
+        # un mapa solo con filas 1 (sin la marca de publicado) se usa
+        areas, descartados = fuente.areas_de_features(a, 1, [f1])
+        self.assertEqual(([(x.nivel, len(x.geometrias)) for x in areas], descartados), ([(2, 1)], 0))
+
+    def test_departamentos_de_view_aviso_aux(self):
+        aviso = dataclasses.replace(_aviso(529, HOY_21, date(2026, 12, 23), "PRECIPITACIONES (TÍTULO PROVISIONAL)"),
+                                    id_api=None, url=fuente.PAGINA_LISTA, mapas_vistos=(1, 2, 3))
+        urls = []
+
+        def falso(url, max_bytes=None):
+            urls.append(url)
+            p = _params(url)
+            mapa = int(p["viewparams"].split("_")[1])
+            if p["typeName"] == fuente.CAPA_AUX:
+                self.assertEqual((p["propertyName"], max_bytes), ("nombdep", fuente.MAX_LIVIANO_BYTES))
+                self.assertNotIn("cql_filter", p)
+                if mapa == 2:
+                    raise _http.ServidorCaido("idesep.senamhi.gob.pe no dejó conectar")
+                nombres = ["PIURA", "PIURA", " CAJAMARCA ", "LA  LIBERTAD", None]
+                return _fc(*[{"type": "Feature", "geometry": None, "properties": {"nombdep": n}} for n in nombres])
+            dia = datetime(2026, 12, 21, 5, tzinfo=UTC) + timedelta(days=mapa - 1)
+            return _fc(_feature("Nivel 3", f"{dia:%Y-%m-%dT%H:%M:%SZ}", f"{dia + timedelta(days=1, seconds=-1):%Y-%m-%dT%H:%M:%SZ}",
+                                nro=529, mapa=mapa))
+
+        with mock.patch.object(_http, "get_bytes", falso), self.assertLogs(fuente.log, logging.WARNING):
+            areas, _ = fuente.areas_aviso(aviso)
+        self.assertEqual([(a.mapa, a.nivel, a.departamentos_api) for a in areas],
+                         [(1, 3, ("PIURA", "CAJAMARCA", "LA LIBERTAD")), (2, 3, None), (3, 3, None)])
+        self.assertFalse(any(u.startswith(fuente.API_AVISOS) for u in urls))   # sin la API
+        self.assertEqual([_params(u)["viewparams"] for u in urls if _params(u)["typeName"] == fuente.CAPA_AVISO],
+                         ["qry:529_1_2026", "qry:529_2_2026", "qry:529_3_2026"])
+        # tras la primera falla no se pide la vista de los mapas que siguen
+        self.assertEqual([_params(u)["viewparams"] for u in urls if _params(u)["typeName"] == fuente.CAPA_AUX],
+                         ["qry:529_1_2026", "qry:529_2_2026"])
+        self.assertEqual(fuente.parciales(), ["aviso 529 mapas 2-3: sin los departamentos de view_aviso_aux (ServidorCaido: "
+                                              "idesep.senamhi.gob.pe no dejó conectar); salen de las estaciones"])
+
+
+class TestRecortada(_Corrida):
+    def test_respuesta_recortada_de_la_tabla_es_problema(self):
+        # Hallazgo: con el primer pedido del respaldo (del 530 al 537, 30 filas) cortado en 12 por un tope de
+        # la GeoServer, el 531 desaparecía de la tabla sin ningún problema; cortado en 20, perdía su mapa 4.
+        vista = _Vista(_filas_vista("17:32"))
+
+        def recortada(url, max_bytes=None):
+            fc = json.loads(vista(url, max_bytes))
+            if len(vista.pedidos) == 1:
+                fc["features"] = fc["features"][:12]
+            return json.dumps(fc).encode()
+
+        with self.assertLogs(fuente.log, logging.WARNING):
+            tabla = _respaldo(recortada, CONOCIDOS_21)
+        self.assertEqual(tabla.problemas, ["avisos de 2026: no se pudieron leer los números 530-537",
+                                           "avisos de 2026: no se pudo leer si hay avisos desde el 530",
+                                           "1 de 4 pedidos fallaron (el primero: ValueError: El WFS de IDESEP "
+                                           "devolvió 12 de 30 elementos: la respuesta vino recortada)"])
+
+
+class TestPlazoPedidos(_Corrida):
+    """El plazo de la corrida (plazo_pedidos): la tarea tiene que escribir antes de su soft limit."""
+
+    def test_un_pedido_que_no_cabe_no_se_empieza(self):
+        reloj = [1000.0]
+        falso, urls = _wfs_24h(_fc(_feature_24h("Nivel 2")))
+        with mock.patch.object(fuente, "_reloj", lambda: reloj[0]), mock.patch.object(_http, "get_bytes", falso):
+            fuente.plazo_pedidos(fuente.peor_s() - 1)
+            with self.assertRaisesRegex(fuente.SinTiempo, "colgado tardaría hasta 126 s y al plazo de la corrida le "
+                                                          "quedan 125 s"):
+                fuente.aviso_24h(HOY)
+            self.assertEqual(urls, [])
+            fuente.plazo_pedidos(fuente.peor_s())   # justo cabe
+            self.assertEqual(len(fuente.aviso_24h(HOY)), 1)
+            fuente.plazo_pedidos(1)
+            fuente.nueva_corrida()                  # la corrida siguiente empieza sin plazo
+            reloj[0] += 10 ** 6
+            self.assertEqual(len(fuente.aviso_24h(HOY)), 1)
+        self.assertEqual(len(urls), 2)
+
+    def test_sin_tiempo_para_el_mapa_no_se_piden_departamentos_ni_detalle(self):
+        # Colgados, view_aviso_aux (~82 s) o el detalle de la API (~126 s) no dejarían tiempo para el
+        # primer mapa (~126 s): no se piden y el aviso sale con los polígonos.
+        reloj = [1000.0]
+        respaldo = dataclasses.replace(_aviso(529, HOY_21, date(2026, 12, 22), "PRECIPITACIONES (TÍTULO PROVISIONAL)"),
+                                       id_api=None, url=fuente.PAGINA_LISTA, mapas_vistos=(1, 2))
+        pedidos = []
+
+        def falso(url, max_bytes=None):
+            pedidos.append(url)
+            p = _params(url)
+            if p["typeName"] == fuente.CAPA_AUX:
+                raise AssertionError("no se pide view_aviso_aux")
+            mapa = int(p["viewparams"].split("_")[1])
+            dia = datetime(2026, 12, 21, 5, tzinfo=UTC) + timedelta(days=mapa - 1)
+            return _fc(_feature("Nivel 3", f"{dia:%Y-%m-%dT%H:%M:%SZ}",
+                                f"{dia + timedelta(days=1, seconds=-1):%Y-%m-%dT%H:%M:%SZ}", nro=529, mapa=mapa))
+
+        with mock.patch.object(fuente, "_reloj", lambda: reloj[0]), mock.patch.object(_http, "get_bytes", falso), \
+                self.assertLogs(fuente.log, logging.WARNING):
+            fuente.plazo_pedidos(fuente.peor_s() + 50)
+            areas, _ = fuente.areas_aviso(respaldo)
+        self.assertEqual([(a.mapa, a.departamentos_api) for a in areas], [(1, None), (2, None)])
+        self.assertEqual(len(pedidos), 2)
+        self.assertEqual(fuente.parciales(), [f"aviso 529 mapas 1-2: sin los departamentos de view_aviso_aux (SinTiempo: "
+                                              f"{fuente.SIN_TIEMPO_POLIGONOS}); salen de las estaciones"])
+        # con la API: el detalle tampoco, salvo que ya esté bajado en la corrida (textos)
+        for bajado in (False, True):
+            fuente.nueva_corrida()
+            falso_api, urls = _api(wfs=_wfs_528)
+            with mock.patch.object(fuente, "_reloj", lambda: reloj[0]), mock.patch.object(_http, "get_bytes", falso_api), \
+                    self.assertLogs(fuente.log, logging.WARNING):
+                a528 = fuente.tabla_avisos(HOY_DIC).avisos[0]
+                if bajado:
+                    fuente.textos(a528.url)
+                fuente.plazo_pedidos(fuente.peor_s() + 50)
+                areas, _ = fuente.areas_aviso(a528)
+            self.assertEqual(len(areas), 3)
+            self.assertEqual(urls.count(f"{fuente.API_AVISOS}/29471"), int(bajado))
+            self.assertEqual(any("sin el detalle de la API (SinTiempo" in p for p in fuente.parciales()), not bajado)
 
 
 class TestLenguaje(unittest.TestCase):
@@ -1188,6 +1708,8 @@ class _Cursor:
             self.conn.alertas += filas
 
     def fetchone(self):
+        if self.ultima == tarea.SQL_SIN_CONFIRMAR:   # el latido anterior (solo con el respaldo)
+            return (self.conn.sin_confirmar,) if self.conn.sin_confirmar is not None else None
         assert self.ultima == tarea.SQL_HAY_TABLA, self.ultima
         return (self.conn.hay_tabla, self.conn.hay_tabla and self.conn.hay_columnas)
 
@@ -1195,7 +1717,7 @@ class _Cursor:
         if self.ultima == tarea.SQL_PREVIOS:
             return self.conn.previos
         if self.ultima == tarea.SQL_PREVIOS_V1:   # sin las columnas de íconos
-            return [p[:4] for p in self.conn.previos]
+            return [p[:8] for p in self.conn.previos]
         if self.ultima == tarea.SQL_ESTACIONES_DEPTO:
             return list(self.conn.totales.items())
         assert self.ultima == tarea.SQL_LLUVIA_VIGENTE, self.ultima
@@ -1207,10 +1729,13 @@ class _Conexion:
     (las filas que la BD tendría después de insertar, ver _lluvia); SQL_ESTACIONES_DEPTO,
     `totales`; SQL_HAY_TABLA, `hay_tabla` y `hay_columnas` (la migración de íconos). `alertas`:
     las filas de la tabla alerta (dicts con referencia y hasta, al menos), que SQL_BORRAR_ALERTAS_AVISO
-    y SQL_ALERTA_AVISO cambian; `ahora` hace de now() (correr lo fija)."""
+    y SQL_ALERTA_AVISO cambian; `ahora` hace de now() (correr lo fija). SQL_SIN_CONFIRMAR devuelve
+    `sin_confirmar` (lo del latido anterior; None: sin latido)."""
 
-    def __init__(self, previos=(), lluvia=(), hay_tabla=True, hay_columnas=True, totales=None, alertas=()):
+    def __init__(self, previos=(), lluvia=(), hay_tabla=True, hay_columnas=True, totales=None, alertas=(),
+                 sin_confirmar=None):
         self.previos, self.lluvia, self.registro = list(previos), list(lluvia), []
+        self.sin_confirmar = sin_confirmar
         self.hay_tabla, self.hay_columnas = hay_tabla, hay_columnas
         self.totales = {"Cajamarca": 100, "Piura": 65, "Lima": 112} if totales is None else totales
         self.alertas, self.ahora = [dict(a) for a in alertas], None
@@ -1227,9 +1752,11 @@ def _area(numero=376, mapa=1, nivel=2, inicio=D23, fin=D24, tipo="meteorologico"
                        fin=fin, geometrias=[{"type": "MultiPolygon", "coordinates": [_anillo(-78.6, -7.2)]}])
 
 
-def _previo(numero, horas, general=None, dias=None, incompleto=False, ahora=AHORA):
-    """Fila de SQL_PREVIOS: guardado hace `horas`; dias como los da jsonb_object_agg."""
-    return (2026, numero, ahora - timedelta(hours=horas), general,
+def _previo(numero, horas, general=None, dias=None, incompleto=False, ahora=AHORA, titulo=None, url=None,
+            emision=None, mapas=(1,), anio=2026):
+    """Fila de SQL_PREVIOS: guardado hace `horas`; dias como los da jsonb_object_agg; mapas, los que
+    aún no terminan (array_agg)."""
+    return (anio, numero, ahora - timedelta(hours=horas), general, titulo, url, emision, list(mapas),
             {str(m): t for m, t in (dias or {}).items()}, incompleto)
 
 
@@ -1367,16 +1894,53 @@ class TestFilaArea(unittest.TestCase):
         self.assertIn("texto_dia, icono, lectura, anclas", sql)   # en la vista aviso_vigente
 
 
+# Lo que tabla_respaldo lanza por defecto en las pruebas de la tarea: la GeoServer tampoco responde.
+SIN_RESPALDO = ConnectionError("<urlopen error timed out>")
+
+
+def _reloj_de(*tiempos):
+    """Un _reloj simulado que da `tiempos` en orden y después repite el último."""
+    quedan = list(tiempos)
+    return lambda: quedan.pop(0) if len(quedan) > 1 else quedan[0]
+# Lo que da la API desde fuera del Perú (21-12-2026: la conexión agota el plazo y _http la da por caída).
+API_CAIDA = _http.ServidorCaido("servicios.senamhi.gob.pe no dejó conectar")
+
+
+def _de_respaldo(numero, inicio, fin, titulo, mapas, **extra):
+    """Un aviso como los de tabla_respaldo: sin id de la API ni emisión, con el enlace a la lista de
+    avisos y los mapas que trae la GeoServer (sus días que no terminaron)."""
+    return fuente.Aviso(numero=numero, anio=2026, titulo=titulo, estado="vigente" if inicio <= HOY else "emitido",
+                        emision=None, inicio=inicio, fin=fin, nivel=2, url=fuente.PAGINA_LISTA,
+                        mapas_vistos=tuple(mapas), **extra)
+
+
+def _tabla_respaldo(*avisos, problemas=(), sin_confirmar=(), **extra):
+    return fuente.TablaAvisos(avisos=list(avisos), filas=len(avisos), problemas=list(problemas),
+                              notas=[f"tabla armada desde la GeoServer (view_aviso): {len(avisos)} avisos sin terminar, "
+                                     "4 pedidos livianos"], sin_confirmar=list(sin_confirmar), **extra)
+
+
+R376 = _de_respaldo(376, date(2026, 9, 23), date(2026, 9, 24), f"PRECIPITACIONES {fuente.MARCA_PROVISIONAL}", (1, 2))
+R377 = _de_respaldo(377, date(2026, 9, 24), date(2026, 9, 26), f"INCREMENTO DE TEMPERATURA {fuente.MARCA_PROVISIONAL}",
+                    (1, 2, 3))
+# Un posible borrador del respaldo (TablaAvisos.sin_confirmar) y la nota que deja.
+B379 = _de_respaldo(379, date(2026, 9, 24), date(2026, 9, 25), f"PRECIPITACIONES {fuente.MARCA_PROVISIONAL}", (1, 2))
+TEXTO_379 = ("tabla de avisos: aviso 379 (PRECIPITACIONES (TÍTULO PROVISIONAL), del 24 set al 25 set) solo trae "
+             "filas sin la marca de publicado y es posterior al último publicado")
+
+
 class TestTarea(unittest.TestCase):
     def setUp(self):
         logging.disable(logging.INFO)
         self.addCleanup(logging.disable, logging.NOTSET)
 
     def correr(self, conn=None, tabla=None, error_tabla=None, areas=None, a24=None, error_24h=None,
-               textos=None, lista=None, ahora=AHORA, parciales=()):
+               textos=None, lista=None, ahora=AHORA, parciales=(), respaldo=SIN_RESPALDO, reloj=None):
         """lista: respuesta de la API (decodificada), leída con el parse_lista de verdad (en vez
         de `tabla`). textos: lo que devuelve fuente.textos, o una excepción. parciales: lo que
-        devuelve fuente.parciales (las fallas que no frenan nada)."""
+        devuelve fuente.parciales (las fallas que no frenan nada). respaldo: lo que devuelve
+        fuente.tabla_respaldo (una TablaAvisos) o la excepción que lanza (por defecto falla: ninguna
+        prueba sale a la red). reloj: el tarea._reloj simulado (para PLAZO_S)."""
         conn = conn or _Conexion(lluvia=[LLUVIA_376, LLUVIA_24H])
         conn.registro.clear()                    # una corrida más sobre la misma BD
         conn.ahora = ahora
@@ -1395,9 +1959,12 @@ class TestTarea(unittest.TestCase):
             "textos": mock.Mock(**({"side_effect": textos} if isinstance(textos, Exception) else
                                    {"return_value": textos or {(2026, 376): fuente.TextoAviso("El SENAMHI informa que...")}})),
             "parciales": mock.Mock(return_value=list(parciales)),
+            "tabla_respaldo": mock.Mock(**({"side_effect": respaldo} if isinstance(respaldo, Exception) else
+                                           {"return_value": respaldo})),
         }
         self.excepcion = None
         with mock.patch.object(tarea, "conectar", falso_conectar), \
+             mock.patch.object(tarea, "_reloj", reloj or (lambda: 0.0)), \
              mock.patch.multiple(fuente, **self.mocks):
             try:
                 devuelto = tarea.actualizar(ahora=ahora)
@@ -1491,8 +2058,11 @@ class TestTarea(unittest.TestCase):
         # caducaba a las 6 h aunque el aviso siguiera en el mapa)
         [alertas] = conn.params(tarea.SQL_ALERTA_AVISO)
         self.assertEqual({a["referencia"] for a in alertas}, {"SENAMHI aviso 376", "SENAMHI lluvia 24h"})
-        self.assertEqual((resumen["vigentes"], resumen["fallas"]), (None, ["tabla"]))
-        self.assertEqual(resumen["avisos"], ["tabla de avisos: RuntimeError: HTTP Error 503"])
+        self.assertEqual((resumen["vigentes"], resumen["fallas"], resumen["via"]), (None, ["tabla"], None))
+        # se intentó el respaldo (sin nada guardado que conocer) y también falló: las fallas de siempre
+        self.mocks["tabla_respaldo"].assert_called_once_with({}, HOY)
+        self.assertEqual(resumen["avisos"], ["tabla de avisos: RuntimeError: HTTP Error 503",
+                                             "tabla de respaldo (GeoServer): ConnectionError: <urlopen error timed out>"])
 
     def test_aviso_ilegible_solo_reemplaza_lo_rebajado(self):
         tabla = fuente.TablaAvisos(avisos=[A376], filas=10, problemas=["aviso 378: sin startDate legible"])
@@ -1730,7 +2300,9 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(resumen["avisos"][-2:], notas)
         self.mocks["parciales"].assert_called_once_with()
         self.assertEqual(list(resumen), ["vigentes", "bajados", "reusados", "areas", "lluvia24h", "alertas", "parciales",
-                                         "lectura", "fallas", "avisos"])
+                                         "lectura", "via", "sin_confirmar", "fallas", "avisos"])
+        self.assertEqual((resumen["via"], resumen["sin_confirmar"]), ("api", {}))
+        self.mocks["tabla_respaldo"].assert_not_called()   # la API respondió: no se arma el respaldo
 
     def test_departamentos_que_nombra_la_api_se_guardan(self):
         # el 376 se baja con su detalle: el mapa 1 nombra CAJAMARCA y PIURA. En la BD (después del insert)
@@ -1818,8 +2390,10 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(resumen["avisos"], ["textos oficiales: OSError: red"])
         [filas] = conn.params(tarea.SQL_AREA)
         self.assertEqual({f["descripcion"] for f in filas}, {None})
-        # sin párrafo general: gota (el rayo no se inventa), sin lectura y anotado para reintentar
-        self.assertEqual({(f["icono"], f["lectura"], f["texto_dia"]) for f in filas}, {("gota", None, None)})
+        # sin párrafo general: gota (el rayo no se inventa), en la lectura solo el fenómeno (lo que la web
+        # rotula) y anotado para reintentar
+        solo_fenomeno = json.dumps({"v": tarea.lectura_aviso.LECTURA_V, "fenomeno": "lluvia"})
+        self.assertEqual({(f["icono"], f["lectura"], f["texto_dia"]) for f in filas}, {("gota", solo_fenomeno, None)})
         self.assertEqual(resumen["lectura"]["sin_general"], [376])
 
     def test_aviso_24h_desactualizado(self):
@@ -1905,7 +2479,7 @@ class TestTarea(unittest.TestCase):
         with self.assertLogs(tarea.log, logging.WARNING):
             conn, resumen = self.correr(conn=_Conexion(hay_tabla=False))
         self.assertIsNone(self.excepcion)
-        for nombre in ("tabla_avisos", "areas_aviso", "aviso_24h", "textos"):
+        for nombre in ("tabla_avisos", "tabla_respaldo", "areas_aviso", "aviso_24h", "textos"):
             self.mocks[nombre].assert_not_called()
         self.assertEqual([s for s, _ in conn.registro], [tarea.SQL_HAY_TABLA, SQL_LATIDO])
         self.assertEqual((resumen["fallas"], resumen["avisos"]), (["migracion"], [tarea.AVISO_SIN_TABLA]))
@@ -2039,6 +2613,272 @@ class TestTarea(unittest.TestCase):
         # incompleto = sin ícono (anterior a la migración), no sin lectura: un aviso cuyo párrafo
         # no vino tiene ícono (gota) y no se vuelve a pedir al WFS en cada corrida
         self.assertIn("bool_or(tema = 'lluvia' and icono is null)", tarea.SQL_PREVIOS)
+
+    # --- Sin la API: la tabla del respaldo (fuente.tabla_respaldo) ---
+
+    def correr_sin_api(self, respaldo, **kw):
+        """Una corrida en la que la API no deja conectar (como desde Railway) y el respaldo da `respaldo`."""
+        with self.assertLogs(tarea.log, logging.WARNING):
+            return self.correr(error_tabla=API_CAIDA, respaldo=respaldo, **kw)
+
+    def test_sin_la_api_la_tabla_sale_del_respaldo_sin_falla(self):
+        # Si la tabla del respaldo salió entera, la corrida no tiene falla: la web no dice "no pudo
+        # leer los avisos". Lo dicen via y las notas.
+        conn = _Conexion(previos=[_previo(374, 1, titulo=A374.titulo, url=A374.url, emision=A374.emision)],
+                         lluvia=[LLUVIA_376, LLUVIA_24H])
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R377, R376), conn=conn)
+        self.assertEqual((resumen["via"], resumen["fallas"], resumen["sin_confirmar"]), ("geoserver", [], {}))
+        self.assertEqual(resumen["avisos"][:2], [
+            "tabla de avisos: la API no la dio (ServidorCaido: servicios.senamhi.gob.pe no dejó conectar); se usa la "
+            "armada desde la GeoServer",
+            "tabla armada desde la GeoServer (view_aviso): 2 avisos sin terminar, 4 pedidos livianos"])
+        # lo guardado pasa con su título, enlace y emisión
+        self.mocks["tabla_respaldo"].assert_called_once_with(
+            {(2026, 374): fuente.Conocido(A374.titulo, A374.url, A374.emision)}, HOY)
+        self.mocks["textos"].assert_not_called()   # nada de la API
+        # del número mayor al menor, cada uno con sus mapas de la GeoServer
+        self.assertEqual([(c.args[0].numero, c.args[0].mapas_vistos) for c in self.mocks["areas_aviso"].call_args_list],
+                         [(377, (1, 2, 3)), (376, (1, 2))])
+        self.assertEqual((resumen["vigentes"], resumen["bajados"], resumen["reusados"]), ([377, 376], [377, 376], []))
+        # la tabla del respaldo nunca cuenta como entera: el 374, que no trajo, no se borra
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [(["2026-377", "2026-376"], False, [])])
+        [filas] = conn.params(tarea.SQL_AREA)
+        [f376] = [f for f in filas if f["numero"] == 376 and f["mapa"] == 1]
+        self.assertEqual((f376["titulo"], f376["tema"], f376["url"], f376["emision"], f376["descripcion"], f376["icono"]),
+                         (R376.titulo, "lluvia", fuente.PAGINA_LISTA, None, None, "gota"))
+
+    def test_si_la_lista_de_la_api_no_trae_avisos_se_usa_el_respaldo(self):
+        r529 = _de_respaldo(529, date(2026, 12, 21), date(2026, 12, 23), "PRECIPITACIONES EN LA COSTA NORTE Y SIERRA",
+                            (1, 2, 3))
+        with self.assertLogs(tarea.log, logging.WARNING):
+            conn, resumen = self.correr(lista=_con(LISTA, data=[]), respaldo=_tabla_respaldo(r529), areas=_por_dias,
+                                        a24=[], conn=_Conexion(), ahora=AHORA_DIC)
+        self.assertEqual((resumen["via"], resumen["fallas"], resumen["vigentes"]), ("geoserver", [], [529]))
+        self.assertTrue(resumen["avisos"][0].startswith("tabla de avisos: la API no la dio (la lista de avisos vino vacía"),
+                        resumen["avisos"][0])
+
+    def test_respaldo_incompleto_es_tabla_incompleta(self):
+        tabla = _tabla_respaldo(R376, problemas=["avisos de 2026: no se pudieron leer los números 370-375"])
+        conn, resumen = self.correr_sin_api(tabla)
+        self.assertEqual((resumen["via"], resumen["fallas"]), ("geoserver", ["tabla incompleta"]))
+        self.assertIn("tabla de avisos: avisos de 2026: no se pudieron leer los números 370-375", resumen["avisos"])
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [(["2026-376"], False, [])])
+
+    def test_respaldo_reusa_lo_guardado_y_no_borra_lo_que_no_trae(self):
+        # El 376 guardado hace 1 h con sus dos mapas: se reusa. Del 377 la GeoServer no trae el mapa 1
+        # (una respuesta vacía no es una cancelación): se reusa entero.
+        previos = [_previo(376, 1, titulo=R376.titulo, mapas=(1, 2)), _previo(377, 1, titulo=A377.titulo, mapas=(1, 2, 3))]
+        r377 = dataclasses.replace(R377, titulo=A377.titulo, mapas_vistos=(2, 3))
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(r377, R376), conn=_Conexion(previos=previos, lluvia=[LLUVIA_376]))
+        self.mocks["areas_aviso"].assert_not_called()
+        self.assertEqual((resumen["fallas"], resumen["bajados"], resumen["reusados"]), ([], [], [377, 376]))
+        self.assertIn("aviso 377: la GeoServer no trae sus mapas guardados 1; se conserva lo guardado", resumen["avisos"])
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [])
+        # guardado hace más de REFRESCO_HORAS, o con un mapa nuevo: se vuelve a bajar
+        previos = [_previo(376, 7, titulo=R376.titulo, mapas=(1, 2)), _previo(377, 1, titulo=A377.titulo, mapas=(2,))]
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(r377, R376), conn=_Conexion(previos=previos, lluvia=[LLUVIA_376]))
+        self.assertEqual((resumen["bajados"], resumen["reusados"]), ([377, 376], []))
+
+    def test_cancelado_del_respaldo_se_borra(self):
+        cancelado = dataclasses.replace(_de_respaldo(375, D23.date(), D24.date(), "PRECIPITACIONES EN LA SIERRA", ()),
+                                        cancelado_api=True)
+        conn = _Conexion(previos=[_previo(375, 1, titulo=cancelado.titulo)], lluvia=[LLUVIA_376])
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, cancelado), conn=conn)
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [(["2026-376", "2026-375"], False, [])])
+        self.assertEqual((resumen["vigentes"], resumen["fallas"]), ([376], []))
+
+    def test_reemplazado_pub_5_se_retira_cuando_lo_nuevo_esta_en_el_mapa(self):
+        # El 375 (guardado) quedó con pub 5 en sus dos mapas; el 378 cubre esos días y es de lluvia.
+        r378 = _de_respaldo(378, D23.date(), D24.date(), f"PRECIPITACIONES {fuente.MARCA_PROVISIONAL}", (1, 2))
+        r375 = _de_respaldo(375, D23.date(), D24.date(), "PRECIPITACIONES EN LA SIERRA CENTRO", (),
+                            reemplazados={1: ((2026, 378),), 2: ((2026, 378),)})
+        previos = [_previo(375, 1, titulo=r375.titulo, mapas=(1, 2))]
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(r375, r378), conn=_Conexion(previos=previos, lluvia=[LLUVIA_376]))
+        self.assertEqual((resumen["vigentes"], resumen["bajados"], resumen["reusados"], resumen["fallas"]),
+                         ([378], [378], [], []))
+        self.assertIn("aviso 375: sin mapas vigentes; reemplazado (pub 5) por el aviso 378", resumen["avisos"])
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [(["2026-378", "2026-375"], False, [])])
+        # si el 378 no se pudo bajar, el 375 se queda (como el original de una actualización que falló)
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(r375, r378), conn=_Conexion(previos=previos, lluvia=[LLUVIA_376]),
+                                            areas=_por_aviso(**{"378": OSError("timed out")}))
+        self.assertEqual((resumen["bajados"], resumen["reusados"], resumen["fallas"]), ([], [375], ["aviso 378"]))
+        self.assertIn("aviso 375 mapa 1: SENAMHI lo dio por reemplazado (pub 5), pero se sigue mostrando: falta en el "
+                      "mapa el aviso 378", resumen["avisos"])
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [])
+
+    def test_posible_borrador_a_las_3_horas_se_muestra_sin_falla(self):
+        # Solo filas pub 1 y posterior al último publicado: puede ser un borrador. SENAMHI también publica
+        # avisos así (41 de 2023 a 2026): visto hace 3 horas ya no parece un borrador y se muestra, con su
+        # título provisional y sin falla (antes quedaba oculto y la tabla, incompleta).
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar={"2026-379": AHORA.isoformat()})
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[B379]), conn=conn,
+                                            ahora=AHORA + tarea.ESPERA_SIN_CONFIRMAR)
+        self.assertEqual((resumen["fallas"], resumen["vigentes"], resumen["bajados"]), ([], [376, 379], [379, 376]))
+        self.assertEqual(resumen["sin_confirmar"], {"2026-379": AHORA.isoformat()})   # por si no se pudo bajar
+        self.assertIn(f"{TEXTO_379}, pero sigue así desde las 19:48 del 22 set: se muestra (puede ser un aviso "
+                      "publicado sin la marca)", resumen["avisos"])
+        [filas] = conn.params(tarea.SQL_AREA)
+        self.assertEqual({(f["titulo"], f["url"]) for f in filas if f["numero"] == 379}, {(B379.titulo, fuente.PAGINA_LISTA)})
+        # de cualquier tema
+        calor = dataclasses.replace(B379, titulo=f"INCREMENTO DE TEMPERATURA {fuente.MARCA_PROVISIONAL}")
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar={"2026-379": (AHORA - timedelta(hours=5)).isoformat()})
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[calor]), conn=conn)
+        self.assertEqual((resumen["fallas"], resumen["vigentes"]), ([], [376, 379]))
+
+    def test_posible_borrador_cuyo_dia_ya_empezo_se_muestra(self):
+        # Como la nevada 334 de 2026 (del 23 al 24 de agosto, solo con filas pub 1): oculta hasta que saliera
+        # el 335 habrían sido 41 de sus 48 h. Si su día ya empezó se muestra al verlo, y lo que no se entendió
+        # de él es problema de la tabla.
+        hoy = dataclasses.replace(B379, inicio=HOY, fin=HOY + timedelta(days=1), estado="vigente")
+        problema = "aviso 379: la GeoServer no trae sus mapas 3"
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[hoy],
+                                                            problemas_sin_confirmar={(2026, 379): [problema]}))
+        self.assertEqual((resumen["fallas"], resumen["vigentes"], resumen["sin_confirmar"]),
+                         (["tabla incompleta"], [376, 379], {"2026-379": AHORA.isoformat()}))
+        self.assertIn(f"tabla de avisos: {problema}", resumen["avisos"])
+        self.assertIn("tabla de avisos: aviso 379 (PRECIPITACIONES (TÍTULO PROVISIONAL), del 22 set al 23 set) solo "
+                      "trae filas sin la marca de publicado y es posterior al último publicado, pero ya empezó su día: "
+                      "se muestra (puede ser un aviso publicado sin la marca)", resumen["avisos"])
+
+    def test_posible_borrador_se_anota_y_se_cuenta_desde_que_se_vio(self):
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[B379]))
+        self.assertEqual((resumen["fallas"], resumen["sin_confirmar"]), ([], {"2026-379": AHORA.isoformat()}))
+        self.assertIn(f"{TEXTO_379}: puede ser un borrador y aún no se muestra", resumen["avisos"])
+        self.assertEqual((resumen["vigentes"], resumen["bajados"]), ([376], [376]))
+        self.assertEqual(conn.params(tarea.SQL_SIN_CONFIRMAR), [None])   # la hora en que se vio, del latido anterior
+        # una hora después sigue así: se conserva la hora en que se vio primero
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar=resumen["sin_confirmar"])
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[B379]), conn=conn,
+                                            ahora=AHORA + timedelta(hours=1))
+        self.assertEqual((resumen["fallas"], resumen["sin_confirmar"], resumen["vigentes"]),
+                         ([], {"2026-379": AHORA.isoformat()}, [376]))
+        # una hora ilegible en el latido cuenta desde ahora
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar={"2026-379": "ayer"})
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[B379]), conn=conn)
+        self.assertEqual((resumen["fallas"], resumen["sin_confirmar"], resumen["vigentes"]),
+                         ([], {"2026-379": AHORA.isoformat()}, [376]))
+
+    def test_sin_el_respaldo_no_se_pierde_la_hora_del_posible_borrador(self):
+        # 21:48: la GeoServer tampoco responde. La hora en que se vio el 379 (19:48) pasa tal cual al latido:
+        # si se perdiera, a las 22:48 contaría desde cero y el aviso seguiría sin mostrarse otras 3 horas.
+        visto = {"2026-379": AHORA.isoformat()}
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar=visto)
+        conn, resumen = self.correr_sin_api(SIN_RESPALDO, conn=conn, ahora=AHORA + timedelta(hours=2))
+        self.assertEqual((resumen["via"], resumen["fallas"], resumen["sin_confirmar"]), (None, ["tabla"], visto))
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar=resumen["sin_confirmar"])
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376, sin_confirmar=[B379]), conn=conn,
+                                            ahora=AHORA + tarea.ESPERA_SIN_CONFIRMAR)
+        self.assertEqual((resumen["fallas"], resumen["vigentes"]), ([], [376, 379]))
+        # una tabla incompleta que esta vez no lo trae (su número no se leyó) también la conserva
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar=visto)
+        incompleta = _tabla_respaldo(R376, problemas=["avisos de 2026: no se pudieron leer los números 377-384"])
+        conn, resumen = self.correr_sin_api(incompleta, conn=conn, ahora=AHORA + timedelta(hours=1))
+        self.assertEqual((resumen["fallas"], resumen["sin_confirmar"]), (["tabla incompleta"], visto))
+        # con la tabla entera, solo lo que trae
+        conn = _Conexion(lluvia=[LLUVIA_376], sin_confirmar=visto)
+        conn, resumen = self.correr_sin_api(_tabla_respaldo(R376), conn=conn, ahora=AHORA + timedelta(hours=1))
+        self.assertEqual((resumen["fallas"], resumen["sin_confirmar"]), ([], {}))
+
+    def test_al_volver_la_api_se_rebajan_los_de_titulo_provisional(self):
+        # El 376 se guardó con el respaldo (título provisional) hace 1 h: con la API de vuelta se baja otra
+        # vez, con el título y el enlace oficiales (misma clave: no se duplica). El 377, oficial, se reusa.
+        previos = [_previo(376, 1, titulo=R376.titulo, url=fuente.PAGINA_LISTA, mapas=(1, 2)),
+                   _previo(377, 1, titulo=A377.titulo, url=A377.url)]
+        conn, resumen = self.correr(conn=_Conexion(previos=previos, lluvia=[LLUVIA_376]))
+        self.assertEqual((resumen["via"], resumen["fallas"]), ("api", []))
+        self.mocks["tabla_respaldo"].assert_not_called()
+        self.assertEqual((resumen["bajados"], resumen["reusados"]), ([376, 374], [377]))
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [(["2026-376", "2026-374"], True, ["2026-377"])])
+        [filas] = conn.params(tarea.SQL_AREA)
+        self.assertEqual({(f["titulo"], f["url"]) for f in filas if f["numero"] == 376}, {(TITULO_376, A376.url)})
+
+    def test_plazo_de_la_corrida(self):
+        # Pasados PLAZO_S no se empieza otro aviso: lo suyo se conserva y queda como falla del aviso. El
+        # reloj: el arranque, el plazo de los pedidos tras la lista, los avisos 377, 376 y 374, y el plazo
+        # antes del de 24 h.
+        conn = _Conexion(previos=[_previo(376, 7)], lluvia=[LLUVIA_376])
+        with self.assertLogs(tarea.log, logging.WARNING):
+            conn, resumen = self.correr(conn=conn, reloj=_reloj_de(0.0, 10.0, 10.0, tarea.PLAZO_S + 1.0,
+                                                                    tarea.PLAZO_S + 2.0))
+        self.assertEqual([c.args[0].numero for c in self.mocks["areas_aviso"].call_args_list], [377])
+        self.assertEqual(resumen["fallas"], ["aviso 376", "aviso 374"])
+        self.assertIn(f"aviso 376: no se pidió (la tarea ya lleva más de {tarea.PLAZO_S} s)", resumen["avisos"])
+        self.assertEqual(conn.params(tarea.SQL_BORRAR_METEOROLOGICO), [(["2026-377"], True, ["2026-376", "2026-374"])])
+
+    def test_plazo_cabe_en_el_soft(self):
+        # LIMITE_S es el soft de backend/tareas.py, y un aviso empezado justo en PLAZO_S aún tiene lugar
+        # para su primer mapa colgado y después para el de 24 h colgado (fuente.peor_s: 10 s para conectar
+        # y 30 para leer en cada uno de los 3 intentos, con 2 y 4 s de espera), antes de la escritura.
+        from backend import tareas
+        self.assertEqual(tarea.LIMITE_S, tareas.TAREAS["avisos"].soft_s)
+        self.assertEqual((fuente.peor_s(), fuente.peor_s(fuente.INTENTOS_LIVIANO)), (126, 82))
+        self.assertLessEqual(tarea.PLAZO_S + 2 * fuente.peor_s(), tarea.LIMITE_S - tarea.ESCRITURA_S)
+
+    def test_con_la_geoserver_colgada_la_escritura_empieza_antes_del_soft(self):
+        # Desde Railway la API no deja conectar (~22 s). Si además la GeoServer acepta la conexión y no
+        # responde (10 s para conectar y 30 para leer en cada intento) y la tabla del respaldo termina a
+        # los 239 s, el aviso 541 (view_aviso_aux y su primer mapa, ~126 s cada uno) y el de 24 h (~126 s)
+        # llevaban la escritura a los 617 s: pasado el soft de 600 s, la corrida no dejaba ni su latido.
+        from backend import tareas
+        fuente.nueva_corrida()                    # tabla_avisos, que lo hace, va simulada
+        self.addCleanup(fuente.nueva_corrida)
+        reloj, pedidos, momentos = [0.0], [], {}
+
+        def colgado(url, max_bytes=None):
+            pedidos.append(_params(url)["typeName"])
+            reloj[0] += _http.CONECTAR_S + _http.TIMEOUT
+            raise TimeoutError("timed out")
+
+        def api_caida(hoy):
+            reloj[0] += 22
+            raise API_CAIDA
+
+        def respaldo_lento(guardados, hoy):
+            reloj[0] = tarea.PLAZO_S - 1
+            return _tabla_respaldo(
+                _de_respaldo(541, date(2026, 9, 23), date(2026, 9, 25), f"PRECIPITACIONES {fuente.MARCA_PROVISIONAL}",
+                             (1, 2, 3)),
+                _de_respaldo(540, date(2026, 9, 23), date(2026, 9, 24), f"PRECIPITACIONES {fuente.MARCA_PROVISIONAL}",
+                             (1, 2)))
+
+        conn = _Conexion(lluvia=[LLUVIA_376])
+        conn.ahora = AHORA
+        ejecutar = _Cursor.execute
+
+        def execute(cur, sql, params=None):
+            if sql == tarea.SQL_CANDADO:
+                momentos["escritura"] = reloj[0]
+            return ejecutar(cur, sql, params)
+
+        @contextmanager
+        def falso_conectar():
+            yield conn
+
+        with mock.patch.object(tarea, "conectar", falso_conectar), \
+             mock.patch.object(tarea, "_reloj", lambda: reloj[0]), mock.patch.object(fuente, "_reloj", lambda: reloj[0]), \
+             mock.patch.multiple(fuente, tabla_avisos=api_caida, tabla_respaldo=respaldo_lento), \
+             mock.patch.object(_http, "get_bytes", colgado), \
+             mock.patch.object(_http.time, "sleep", lambda s: reloj.__setitem__(0, reloj[0] + s)), \
+             mock.patch.object(_Cursor, "execute", execute), self.assertLogs(tarea.log, logging.WARNING):
+            resumen = tarea.actualizar(ahora=AHORA)
+        self.assertLess(momentos["escritura"], tareas.TAREAS["avisos"].soft_s)
+        self.assertEqual(momentos["escritura"], 22 + (tarea.PLAZO_S - 1 - 22) + 2 * fuente.peor_s())   # 491 s
+        self.assertLessEqual(momentos["escritura"], tarea.LIMITE_S - tarea.ESCRITURA_S)
+        # view_aviso_aux no se pidió: colgada no dejaba tiempo para el mapa 1, que sí se pidió (3 intentos),
+        # y el de 24 h también (3 intentos)
+        self.assertEqual(pedidos, 3 * [fuente.CAPA_AVISO] + 3 * [fuente.CAPA_24H])
+        self.assertEqual(resumen["fallas"], ["aviso 541", "aviso 540", "lluvia24h"])
+        self.assertIn(f"aviso 540: no se pidió (la tarea ya lleva más de {tarea.PLAZO_S} s)", resumen["avisos"])
+        self.assertIn(f"aviso 541 mapas 1-3: sin los departamentos de view_aviso_aux (SinTiempo: "
+                      f"{fuente.SIN_TIEMPO_POLIGONOS}); salen de las estaciones", resumen["avisos"])
+        self.assertEqual(resumen["via"], "geoserver")
+        # el plazo es de esa corrida
+        self.assertIsNone(fuente._hasta)
+
+    def test_sql_de_lo_guardado_trae_lo_que_el_respaldo_conserva(self):
+        for sql in (tarea.SQL_PREVIOS, tarea.SQL_PREVIOS_V1):
+            self.assertIn("max(titulo), max(url), max(emision), array_agg(distinct mapa order by mapa)", sql)
+        self.assertEqual(tarea.SQL_SIN_CONFIRMAR, "select resumen -> 'sin_confirmar' from latido where servicio = 'avisos'")
 
 
 if __name__ == "__main__":

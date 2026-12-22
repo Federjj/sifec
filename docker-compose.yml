@@ -46,6 +46,9 @@ services:
       SIMPAC_TAREAS: ${SIMPAC_TAREAS:-todas}
       # application_name de sus conexiones a la BD: el latido de cada tarea dice qué worker la escribió.
       SIMPAC_ESCRITOR: ${SIMPAC_ESCRITOR:-sifec-local}
+      # Espera antes de la primera corrida de cada tarea (backend/tareas.py, "Arranque"). Aquí no hace
+      # falta: compose apaga el worker viejo antes de levantar el nuevo. En Railway, sin la variable, 120 s.
+      SIMPAC_ARRANQUE_S: ${SIMPAC_ARRANQUE_S:-0}
       SIMPAC_DB_STATEMENT_TIMEOUT_S: ${SIMPAC_DB_STATEMENT_TIMEOUT_S:-}   # vacío = 300 s por sentencia (backend/db.py)
       SIMPAC_DB_LOCK_TIMEOUT_S: ${SIMPAC_DB_LOCK_TIMEOUT_S:-}             # vacío = 120 s esperando un candado
     volumes:

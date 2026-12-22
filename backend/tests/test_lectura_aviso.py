@@ -123,9 +123,13 @@ class TestIcono(unittest.TestCase):
         self.assertEqual(leido["nieve"], {"menciona": True, "sobre_m": 4000})
 
     def test_sin_parrafo_general_no_se_inventa_el_rayo(self):
+        # ni descargas ni intensidad: solo el fenómeno, que dice el título
         self.assertEqual(L.icono_aviso("meteorologico", "PRECIPITACIONES EN LA SIERRA", None), "gota")
-        self.assertIsNone(L.lectura("meteorologico", "PRECIPITACIONES EN LA SIERRA", None, "El lunes 14..."))
-        self.assertIsNone(L.lectura("meteorologico", "PRECIPITACIONES EN LA SIERRA", "", None))
+        solo = {"v": L.LECTURA_V, "fenomeno": "lluvia"}
+        self.assertEqual(L.lectura("meteorologico", "PRECIPITACIONES EN LA SIERRA", None, "El lunes 14..."), solo)
+        self.assertEqual(L.lectura("meteorologico", "PRECIPITACIONES EN LA SIERRA", "", None), solo)
+        self.assertEqual(L.lectura("meteorologico", "LLOVIZNA EN LA COSTA SUR", None, None),
+                         {"v": L.LECTURA_V, "fenomeno": "llovizna"})
 
     def test_24h_y_avisos_que_no_son_de_lluvia(self):
         self.assertEqual(L.icono_aviso("lluvia24h", "AVISO DE CORTO PLAZO ANTE LLUVIAS INTENSAS", None), "gota")
@@ -379,6 +383,26 @@ class TestLectura(unittest.TestCase):
         self.assertEqual(L.donde("LLUVIA EN TUMBES Y PIURA (ACTUALIZACIÓN DEL AVISO 90)"), "Tumbes y Piura")
         self.assertEqual(L.donde("LLOVIZNA EN LA COSTA DE LIMA-ICA"), "la costa de Lima, Ica")
         self.assertIsNone(L.donde("OLEAJE ANÓMALO"))
+
+    def test_titulo_provisional_del_respaldo(self):
+        # Sin la API, el título es el tipo del aviso más la marca: el fenómeno y el ícono salen igual,
+        # el lugar no se inventa y, sin párrafo general (como con un párrafo que no vino), la lectura
+        # trae solo el fenómeno: sin ella la web rotula "Lluvias" una llovizna.
+        marca = fuente.MARCA_PROVISIONAL
+        casos = [("PRECIPITACIONES", "lluvia", "gota"), ("LLUVIA", "lluvia", "gota"), ("LLOVIZNA", "llovizna", "gota"),
+                 ("NEVADA", "nevada", "copo"), ("INCREMENTO DE TEMPERATURA", None, None),
+                 ("INCREMENTO DE VIENTO", None, None), (fuente.SIN_TIPO, None, None)]
+        for tipo, fenomeno, icono in casos:
+            titulo = f"{tipo} {marca}"
+            self.assertEqual((L.fenomeno(titulo), L.donde(titulo)), (fenomeno, None), titulo)
+            self.assertEqual(L.icono_aviso("meteorologico", titulo, None), icono, titulo)
+            self.assertEqual(L.lectura("meteorologico", titulo, None, None),
+                             fenomeno and {"v": L.LECTURA_V, "fenomeno": fenomeno}, titulo)
+        # con el párrafo guardado (un aviso que ya estaba en la BD) se lee como siempre, sin lugar del título
+        t = TEXTOS[(2026, 376)]
+        leido = L.lectura("meteorologico", f"PRECIPITACIONES {marca}", t.general, t.dias[1])
+        self.assertEqual((leido["fenomeno"], leido["donde"], leido["intensidad"]),
+                         ("lluvia", None, "de ligera a moderada intensidad"))
 
 
 class TestTextosDeLaApi(unittest.TestCase):

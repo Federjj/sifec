@@ -43,6 +43,10 @@ REPORTE_19 = _muestra("reporte_19h")          # 18-12-2026 19:00: 76 filas, 74 c
 REPORTE_00 = _muestra("reporte_00h")          # 18-12-2026 00:00: 34 con valor (las que leen a las 00:00)
 REPORTE_VACIO = _muestra("reporte_vacio")     # 20-12-2026 10:00 (futuro): las 76 filas en -999
 RESUMEN = _muestra("resumen")                 # widget del observatorio (144, 2 en amarillo)
+# Capa g_dbphisis:estaciones_monitoreo del GeoServer (respaldo), 21-12-2026 a las 14:02 de Lima: las 145 estaciones
+# (las 144 de la lista y TAMSHIYACU) con sus propiedades útiles; la última lectura es de las 13:00.
+CAPA = (MUESTRAS / "senamhi_geoserver_estaciones_20261221.json").read_bytes()
+AHORA_CAPA = datetime(2026, 12, 21, 19, 2, tzinfo=timezone.utc)   # 14:02 de Lima
 DETALLE_SAUZAL = _muestra("estacion_105136")
 DETALLE_CABO_INGA = _muestra("estacion_47E01126")
 INEXISTENTE = _muestra("estacion_inexistente")   # HTTP 404 con status false
@@ -553,8 +557,9 @@ class TestUnir(unittest.TestCase):
 class _Red:
     """Responde por URL como la API y anota cada pedido (url, max_bytes)."""
 
-    def __init__(self, lista=ESTACIONES, reportes=None, resumen=RESUMEN, detalles=None):
-        self.lista, self.resumen = lista, resumen
+    def __init__(self, lista=ESTACIONES, reportes=None, resumen=RESUMEN, detalles=None,
+                 capa=urllib.error.URLError(TimeoutError("timed out"))):
+        self.lista, self.resumen, self.capa = lista, resumen, capa   # capa: la del respaldo (caída por defecto)
         self.reportes = {("2026-12-18", "19:00"): REPORTE_19} if reportes is None else reportes
         self.detalles = detalles or {}          # codigo -> bytes | excepción (por defecto, _detalle)
         self.pedidos: list[tuple[str, int]] = []
@@ -572,6 +577,9 @@ class _Red:
         if base == fuente.URL_RESUMEN:
             self._sin_tope(max_bytes, fuente.MAX_CHICO_BYTES)
             return self._dar(self.resumen)
+        if url == fuente.url_capa(fuente.CAPA_ESTACIONES):
+            self._sin_tope(max_bytes, fuente.MAX_CAPA_BYTES)
+            return self._dar(self.capa)
         prefijo = fuente.URL_DETALLE.format(codigo="")
         if base.startswith(prefijo):
             self._sin_tope(max_bytes, fuente.MAX_CHICO_BYTES)
@@ -591,7 +599,7 @@ class _Red:
 
     def urls(self, recurso):
         base = {"lista": fuente.URL_ESTACIONES, "reporte": fuente.URL_REPORTE, "resumen": fuente.URL_RESUMEN,
-                "detalle": fuente.URL_DETALLE.format(codigo="")}[recurso]
+                "detalle": fuente.URL_DETALLE.format(codigo=""), "capa": fuente.GEOSERVER}[recurso]
         return [u for u, _ in self.pedidos if u.partition("?")[0].startswith(base)
                 and (recurso != "lista" or u.partition("?")[0] == base)]
 
@@ -698,9 +706,9 @@ class TestDetalleHttp(_SinLogs):
 # ---------------------------------------------------------------------------------------
 INICIO = "-- conectar()"   # marca de cada conexión abierta en el registro
 
-CLAVES_RESUMEN = {"estaciones", "en_reporte", "con_valor", "sin_hora", "sobre_umbral", "alertas", "reporte",
+CLAVES_RESUMEN = {"via", "estaciones", "en_reporte", "con_valor", "sin_hora", "sobre_umbral", "alertas", "reporte",
                   "reporte_anterior", "hora", "con_rio", "sin_rio", "sin_departamento", "detalles",
-                  "solo_en_reporte", "viejas", "nivel_desconocido", "escritas", "purgadas", "atribucion",
+                  "solo_en_reporte", "viejas", "nivel_desconocido", "sueltas", "escritas", "purgadas", "atribucion",
                   "fallas", "avisos"}
 
 
@@ -777,11 +785,19 @@ class _Reloj:
         return actual
 
 
-def _ya_guardado(rio_crudo=None, detalle_en=None, departamento=None) -> tarea.Guardada:
-    return tarea.Guardada(rio_crudo, detalle_en, departamento)
+def _ya_guardado(rio_crudo=None, detalle_en=None, departamento=None, lat=None, lon=None) -> tarea.Guardada:
+    return tarea.Guardada(rio_crudo, detalle_en, departamento, lat, lon)
 
 
-class TestTarea(unittest.TestCase):
+def _catalogo_de_la_api(**por_codigo) -> dict:
+    """El catálogo que dejó la API (las 144 de la muestra con su coordenada); por_codigo: Guardada distintas."""
+    estaciones, _ = fuente.parse_estaciones(ESTACIONES)
+    return {e.codigo: por_codigo.get(e.codigo) or _ya_guardado(lat=e.lat, lon=e.lon) for e in estaciones}
+
+
+class _ConTarea(unittest.TestCase):
+    """La tarea con la red y la BD simuladas (sin pruebas propias: las usan TestTarea y TestTareaConRespaldo)."""
+
     def setUp(self):
         logging.disable(logging.ERROR)   # la tarea avisa de las fallas simuladas
         self.addCleanup(logging.disable, logging.NOTSET)
@@ -833,6 +849,8 @@ class TestTarea(unittest.TestCase):
         [filas] = conn.params(tarea.SQL_ESTACION)
         return {f["codigo"]: f for f in filas}
 
+
+class TestTarea(_ConTarea):
     def test_sin_la_migracion_no_consulta_nada(self):
         conn, red, resumen = self.correr(conn=_Conexion(migrada=False))
         self.assertIsInstance(self.excepcion, RuntimeError)
@@ -871,6 +889,7 @@ class TestTarea(unittest.TestCase):
                                               "tendencia": None, "anomalia_pct": -10.2605, "nivel_alerta": "normal"})
         self.assertEqual((lecturas["105136"]["valor"], lecturas["105136"]["nivel_alerta"]), (None, "normal"))
         self.assertEqual({k: resumen[k] for k in CLAVES_RESUMEN - {"atribucion", "avisos"}}, {
+            "via": "api", "sueltas": [],
             "estaciones": 144, "en_reporte": 76, "con_valor": 74, "sin_hora": 0, "sobre_umbral": 2,
             "alertas": {"amarillo": 2, "naranja": 0, "rojo": 0}, "reporte": "2026-12-18 19:00",
             "reporte_anterior": None, "hora": "2026-12-18T19:00:00-05:00", "con_rio": 100, "sin_rio": 44,
@@ -991,15 +1010,19 @@ class TestTarea(unittest.TestCase):
         self.assertTrue(any(a.startswith("resumen: HTTPError") for a in resumen["avisos"]))
 
     def test_lista_caida_solo_deja_el_latido(self):
+        # la API y el respaldo caídos: los intentos de la lista, los dos de la capa y solo el latido
         red = _Red(lista=urllib.error.URLError(TimeoutError("timed out")))
-        conn, red, resumen = self.correr(red=red)
+        conn, red, resumen = self.correr(red=red, conn=_Conexion(catalogo=_catalogo_de_la_api()))
         self.assertIsInstance(self.excepcion, RuntimeError)
         self.assertIn("no se pudo leer la lista de monitoreo", str(self.excepcion))
-        self.assertEqual(len(red.pedidos), _http.INTENTOS)
+        self.assertIn("ni la capa g_dbphisis:estaciones_monitoreo", str(self.excepcion))
+        self.assertEqual(len(red.pedidos), _http.INTENTOS + fuente.INTENTOS_CAPA)
+        self.assertEqual(red.urls("capa"), [fuente.url_capa(fuente.CAPA_ESTACIONES)] * fuente.INTENTOS_CAPA)
         self.assertEqual(conn.sentencias(), [INICIO, tarea.SQL_HAY_TABLAS, tarea.SQL_CATALOGO,
                                              tarea.SQL_ESTACIONES_SENAMHI, INICIO, SQL_LATIDO])
-        self.assertEqual(resumen["fallas"], ["estaciones"])
+        self.assertEqual((resumen["fallas"], resumen["via"]), (["estaciones"], None))
         self.assertIsNone(resumen["estaciones"])
+        self.assertEqual([a.split(":")[0] for a in resumen["avisos"]], ["lista", "respaldo g_dbphisis"])
 
     def test_lista_con_otra_forma(self):
         conn, _, resumen = self.correr(red=_Red(lista=_sobre({"estaciones": []})))
@@ -1191,9 +1214,9 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(nombres(tarea.SQL_LECTURA), set(tarea.filas_lectura(lecturas)[0]))
         fila = tarea.filas_catalogo(estaciones, [reporte], {}, set(), AHORA)[0]
         self.assertEqual(nombres(tarea.SQL_ESTACION), set(fila))
-        self.assertEqual(tarea.SQL_CATALOGO, "select codigo, rio_crudo, detalle_en, departamento from "
+        self.assertEqual(tarea.SQL_CATALOGO, "select codigo, rio_crudo, detalle_en, departamento, lat, lon from "
                                              "hidro_senamhi_estacion")
-        self.assertEqual(tarea.Guardada._fields, ("rio_crudo", "detalle_en", "departamento"))
+        self.assertEqual(tarea.Guardada._fields, ("rio_crudo", "detalle_en", "departamento", "lat", "lon"))
 
     def test_atribucion_importada_y_no_copiada(self):
         self.assertIs(tarea.ATRIBUCION, senamhi_avisos.ATRIBUCION)
@@ -1225,6 +1248,235 @@ def _vocabularios(sql: str) -> dict:
 
 
 @unittest.skipUnless(SUPABASE.is_dir(), "sin la carpeta supabase/")
+# ---------------------------------------------------------------------------------------
+# Respaldo: la capa de estaciones del GeoServer cuando la API no responde
+# ---------------------------------------------------------------------------------------
+def _capa(cambios: dict | None = None, quitar=(), ids: dict | None = None) -> bytes:
+    """La capa real con cambios de propiedades por código del id ({codigo: {campo: valor}}) y ids cambiados. Sin
+    las de `quitar`, como una capa que de verdad las perdió (su totalFeatures, el de las que quedan)."""
+    fc = json.loads(CAPA)
+    feats = []
+    for f in fc["features"]:
+        codigo = f["id"].split(".", 1)[1]
+        if codigo in quitar:
+            continue
+        f["properties"].update((cambios or {}).get(codigo, {}))
+        f["id"] = "estaciones_monitoreo." + (ids or {}).get(codigo, codigo)
+        feats.append(f)
+    return json.dumps({**fc, "features": feats, "totalFeatures": len(feats)}).encode("utf-8")
+
+
+PUNTOS = {c: (g.lat, g.lon) for c, g in _catalogo_de_la_api().items()}
+
+
+class TestCapaEstaciones(unittest.TestCase):
+    def test_la_muestra_real(self):
+        estaciones, avisos, sueltas = fuente.parse_capa_estaciones(CAPA, AHORA_CAPA, PUNTOS)
+        por = {e.codigo: e for e in estaciones}
+        # las 144 del catálogo calzan por coordenada y por id; TAMSHIYACU (240103) no está: suelta, sin aviso
+        self.assertEqual((sorted(por), avisos), (CODIGOS_LISTA, []))
+        self.assertEqual(sueltas, ["240103 TAMSHIYACU (-4.0032, -73.1614): no está en el catálogo"])
+        self.assertEqual(Counter(e.nivel_alerta for e in estaciones), {"normal": 141, "amarillo": 2, "naranja": 1})
+        self.assertEqual(Counter(e.variable for e in estaciones), {"FLOW": 79, "LEVEL": 46, "BOTH": 19})
+        # HUALLAPE: 7,23 m a las 13:00 con el amarillo en 7,2 (la API decía NORMAL); fecha_hora en UTC -> Lima
+        h = por["472A571A"]
+        self.assertEqual((h.nombre, h.nivel_alerta, h.ultima), ("HUALLAPE", "amarillo", _peru(2026, 12, 21, 13)))
+        self.assertEqual((por["231101"].nivel_alerta, por["250101"].nivel_alerta), ("naranja", "amarillo"))
+        e = por["105136"]
+        self.assertEqual((e.nombre, e.zona, e.variable, e.departamento, e.cuenca, e.nivel_desconocido),
+                         ("SAUZAL", "01", "LEVEL", "CAJAMARCA", "Cuenca Chamaya", None))
+        self.assertEqual((e.lat, e.lon), PUNTOS["105136"])   # la coordenada del catálogo
+        self.assertEqual(fuente.al_dia([x.ultima for x in estaciones], AHORA_CAPA), (75, 138))
+
+    def test_el_id_y_el_punto_se_contradicen(self):
+        # dos ids cruzados: el punto dice una estación y el id otra; ninguna de las dos se usa
+        cuerpo = _capa(ids={"105136": "47E01126", "47E01126": "105136"})
+        estaciones, avisos, sueltas = fuente.parse_capa_estaciones(cuerpo, AHORA_CAPA, PUNTOS)
+        self.assertEqual(len(estaciones), 142)
+        self.assertNotIn("105136", {e.codigo for e in estaciones})
+        self.assertIn("SAUZAL (-5.7717, -79.3977): su punto es el de 105136 en el catálogo y su id dice 47E01126; "
+                      "no se usa", avisos)
+        self.assertEqual(len(sueltas), 3)
+
+    def test_codigo_nuevo_con_el_punto_de_siempre(self):
+        # SENAMHI cambió el código de 6 estaciones con su web nueva: si pasa con otra, la capa trae el id nuevo en
+        # el punto de siempre. Antes se descartaba y PUERTO INCA (231101, en naranja) salía del cálculo.
+        cuerpo = _capa(ids={"231101": "47A1B2C3"})
+        estaciones, avisos, sueltas = fuente.parse_capa_estaciones(cuerpo, AHORA_CAPA, PUNTOS)
+        por = {e.codigo: e for e in estaciones}
+        self.assertEqual(len(estaciones), 144)
+        self.assertEqual((por["231101"].nivel_alerta, (por["231101"].lat, por["231101"].lon)), ("naranja", PUNTOS["231101"]))
+        self.assertEqual(avisos, ["231101 (PUERTO INCA): su id dice 47A1B2C3, que no está en el catálogo (¿cambió de "
+                                  "código?); se toma por el punto"])
+        self.assertEqual(sueltas, ["240103 TAMSHIYACU (-4.0032, -73.1614): no está en el catálogo"])
+
+    def test_sin_el_punto_exacto_vale_el_id_cercano(self):
+        lat, lon = PUNTOS["105136"]
+        cerca, lejos = _capa({"105136": {"latitud": lat + 0.005}, "47E01126": {"longitud": -80.0}}), None
+        estaciones, avisos, sueltas = fuente.parse_capa_estaciones(cerca, AHORA_CAPA, PUNTOS)
+        e = next(x for x in estaciones if x.codigo == "105136")
+        self.assertEqual((e.lat, e.lon), (lat, lon))
+        self.assertTrue(any(a.startswith("105136 (SAUZAL): su punto está a 0.56 km del guardado") for a in avisos))
+        self.assertTrue(any("47E01126" in s and "km en el catálogo" in s for s in sueltas))   # a ~20 km: no
+
+    def test_capa_rara_o_vacia(self):
+        xml = b'<?xml version="1.0" ?><ServiceExceptionReport version="1.2.0"></ServiceExceptionReport>'
+        for cuerpo in (xml, b'{"type": "Feature"}', json.dumps({"type": "FeatureCollection", "features": []}).encode()):
+            with self.assertRaises(ValueError, msg=cuerpo[:30]):
+                fuente.parse_capa_estaciones(cuerpo, AHORA_CAPA, PUNTOS)
+        with self.assertRaisesRegex(ValueError, "sin catálogo"):
+            fuente.parse_capa_estaciones(CAPA, AHORA_CAPA, {})
+
+    def test_niveles_desconocidos(self):
+        estaciones, avisos, _ = fuente.parse_capa_estaciones(_capa({"105136": {"nivel": 7}}), AHORA_CAPA, PUNTOS)
+        e = next(x for x in estaciones if x.codigo == "105136")
+        self.assertEqual((e.nivel_alerta, e.nivel_desconocido), (None, "7"))
+        self.assertIn("105136 (SAUZAL): nivel desconocido (7); queda sin nivel", avisos)
+        todas = {c: {"nivel": "ROJO"} for c in CODIGOS_LISTA[:40]}
+        with self.assertRaisesRegex(ValueError, "nivel desconocido en 40 de 145"):
+            fuente.parse_capa_estaciones(_capa(todas), AHORA_CAPA, PUNTOS)
+        self.assertEqual([fuente.nivel_capa(v) for v in (0, 1, "2", 3.0, None)],
+                         ["normal", "amarillo", "naranja", "rojo", None])
+        for raro in (True, 4, -1, "1.5", "x"):
+            with self.assertRaises(ValueError, msg=raro):
+                fuente.nivel_capa(raro)
+
+    def test_hora_en_el_futuro_queda_sin_lectura(self):
+        cuerpo = _capa({"105136": {"fecha_hora": "2026-12-21T22:00:00Z"}, "47E01126": {"fecha_hora": "ayer"}})
+        estaciones, avisos, _ = fuente.parse_capa_estaciones(cuerpo, AHORA_CAPA, PUNTOS)
+        por = {e.codigo: e for e in estaciones}
+        self.assertEqual((por["105136"].ultima, por["47E01126"].ultima), (None, None))
+        self.assertEqual(len(avisos), 2)
+
+    def test_capa_vieja(self):
+        # la misma capa 3 h más tarde: la más nueva (13:00) ya tiene 4 h; 15 h más tarde, ninguna es de hoy
+        for horas in (3, 15):
+            with self.assertRaisesRegex(fuente.CapaVieja, "no es un dato de hoy"):
+                fuente.parse_capa_estaciones(CAPA, AHORA_CAPA + timedelta(hours=horas), PUNTOS)
+        # el criterio: al menos la cuarta parte con una lectura de 3 h o menos y más de la mitad con una de 14 h
+        hora = lambda h: AHORA_CAPA - timedelta(hours=h)   # noqa: E731
+        self.assertEqual(fuente.al_dia([hora(1)] * 25 + [hora(10)] * 26 + [hora(20)] * 49, AHORA_CAPA), (25, 51))
+        for horas in ([hora(1)] * 24 + [hora(10)] * 76,          # 24 % frescas
+                      [hora(1)] * 30 + [hora(10)] * 20 + [None] * 50):   # 50 % de hoy: no más de la mitad
+            with self.assertRaises(fuente.CapaVieja):
+                fuente.al_dia(horas, AHORA_CAPA)
+
+    def test_control_de_la_red_sin_catalogo(self):
+        self.assertEqual(fuente.parse_red_al_dia(CAPA, AHORA_CAPA), "145 estaciones, 75 con una lectura de 3 h o menos")
+        with self.assertRaises(fuente.CapaVieja):
+            fuente.parse_red_al_dia(CAPA, AHORA_CAPA + timedelta(hours=4))
+        with self.assertRaisesRegex(ValueError, "solo 45 estaciones"):
+            fuente.parse_red_al_dia(_capa(quitar=CODIGOS_LISTA[:100]), AHORA_CAPA)
+
+    def test_respuesta_recortada(self):
+        # Un tope de la GeoServer corta la respuesta sin error: totalFeatures dice cuántas encontró la consulta.
+        # Con 135 de 145 pasaba (el mínimo es MIN_ESTACIONES) y las que faltan quedaban sin la lectura de hoy.
+        recortada = json.loads(_capa(quitar=CODIGOS_LISTA[:10]))
+        recortada["totalFeatures"] = 145
+        cuerpo = json.dumps(recortada).encode("utf-8")
+        with self.assertRaisesRegex(ValueError, "trajo 135 de 145 elementos; la respuesta vino recortada"):
+            fuente.parse_capa_estaciones(cuerpo, AHORA_CAPA, PUNTOS)
+        with self.assertRaisesRegex(ValueError, "trajo 135 de 145 elementos; la respuesta vino recortada"):
+            fuente.parse_red_al_dia(cuerpo, AHORA_CAPA)
+
+    def test_url_de_la_capa(self):
+        self.assertEqual(fuente.url_capa(fuente.CAPA_ESTACIONES),
+                         "https://idesep.senamhi.gob.pe/geoserver/ows?service=WFS&version=1.0.0&request=GetFeature"
+                         "&typeName=g_dbphisis%3Aestaciones_monitoreo&outputFormat=application%2Fjson")
+
+
+class TestTareaConRespaldo(_ConTarea):
+    """La tarea con la lista de la API caída (como desde Railway) y la capa del GeoServer respondiendo."""
+
+    def correr_respaldo(self, capa=CAPA, catalogo=None, ahora=AHORA_CAPA):
+        red = _Red(lista=urllib.error.URLError(TimeoutError("timed out")), capa=capa)
+        return self.correr(red=red, conn=_Conexion(catalogo=catalogo or _catalogo_de_la_api()), ahora=ahora)
+
+    def test_niveles_sin_valores_y_sin_falla(self):
+        hace = AHORA_CAPA - timedelta(days=3)
+        catalogo = _catalogo_de_la_api(**{"231101": _ya_guardado("RÍO PACHITEA", hace, "Huánuco", *PUNTOS["231101"])})
+        conn, red, resumen = self.correr_respaldo(catalogo=catalogo)
+        self.assertIsNone(self.excepcion)
+        self.assertEscribio(conn)
+        # la lista con sus intentos y una sola petición a la capa: sin reportes, resumen ni detalles
+        self.assertEqual(len(red.urls("lista")), _http.INTENTOS)
+        self.assertEqual(red.urls("capa"), [fuente.url_capa(fuente.CAPA_ESTACIONES)])
+        self.assertEqual(red.urls("reporte") + red.urls("resumen") + red.urls("detalle"), [])
+        self.assertEqual(self.pausas, 0)
+        lecturas, catalogo_filas = self.lecturas(conn), self.catalogo(conn)
+        self.assertEqual((len(lecturas), len(catalogo_filas)), (144, 144))
+        self.assertTrue(all(f["valor"] is None and f["unidad"] is None for f in lecturas.values()))
+        self.assertEqual(lecturas["472A571A"]["nivel_alerta"], "amarillo")
+        self.assertEqual(lecturas["472A571A"]["fecha_hora"], _peru(2026, 12, 21, 13))
+        # el catálogo no pierde nada: el departamento guardado se queda (None), el de la capa entra si no hay
+        # ninguno (sin la tabla estacion en esta prueba) y la cuenca es la de la capa
+        self.assertEqual((catalogo_filas["231101"]["departamento"], catalogo_filas["231101"]["rio_crudo"]), (None, None))
+        self.assertEqual((catalogo_filas["105136"]["departamento"], catalogo_filas["105136"]["cuenca"]),
+                         ("Cajamarca", "Cuenca Chamaya"))
+        self.assertEqual({k: resumen[k] for k in CLAVES_RESUMEN - {"atribucion", "avisos"}}, {
+            "via": "geoserver", "estaciones": 144, "en_reporte": None, "con_valor": 0, "sin_hora": 0,
+            "sobre_umbral": 3, "alertas": {"amarillo": 2, "naranja": 1, "rojo": 0}, "reporte": None,
+            "reporte_anterior": None, "hora": "2026-12-21T14:00:00-05:00", "con_rio": 1, "sin_rio": 143,
+            "sin_departamento": 0, "detalles": [], "solo_en_reporte": [], "viejas": [], "nivel_desconocido": [],
+            "sueltas": ["240103 TAMSHIYACU (-4.0032, -73.1614): no está en el catálogo"], "escritas": 144,
+            "purgadas": 3, "fallas": []})
+        self.assertEqual(len(resumen["avisos"]), 1)
+        self.assertTrue(resumen["avisos"][0].startswith("lista: la API no respondió (URLError: <urlopen error timed "
+                                                        "out>); se usó la capa g_dbphisis:estaciones_monitoreo"))
+
+    def test_capa_vieja_es_falla(self):
+        conn, red, resumen = self.correr_respaldo(ahora=AHORA_CAPA + timedelta(hours=5))
+        self.assertIsInstance(self.excepcion, RuntimeError)
+        self.assertEqual((resumen["fallas"], resumen["via"], resumen["estaciones"]), (["estaciones"], None, None))
+        self.assertIn("CapaVieja", resumen["avisos"][1])
+        self.assertEqual(conn.transaccion_de_escritura(), [])
+
+    def test_sin_catalogo_no_hay_respaldo(self):
+        conn, _, resumen = self.correr_respaldo(catalogo={"X": _ya_guardado()})
+        self.assertEqual(resumen["fallas"], ["estaciones"])
+        self.assertIn("sin catálogo guardado", resumen["avisos"][1])
+
+    def test_nivel_desconocido_en_la_capa(self):
+        conn, _, resumen = self.correr_respaldo(capa=_capa({"105136": {"nivel": 9}}))
+        self.assertIsInstance(self.excepcion, RuntimeError)
+        self.assertEqual((resumen["fallas"], resumen["nivel_desconocido"], resumen["via"]),
+                         (["nivel"], ["105136"], "geoserver"))
+        self.assertIsNone(self.lecturas(conn)["105136"]["nivel_alerta"])
+
+    @unittest.skipUnless(sqlite3.sqlite_version_info >= (3, 39), "sqlite sin IS DISTINCT FROM")
+    def test_una_lectura_sin_valor_no_pisa_el_valor(self):
+        # SQL_LECTURA tal cual en sqlite: la API guardó 7,23 m (normal) a las 13:00; el respaldo trae la misma
+        # hora sin valor y en amarillo: el valor se queda y el nivel cambia. Cuando la API vuelve, su valor
+        # completa la fila.
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.create_function("now", 0, lambda: "ahora")
+        conn.execute("create table hidro_senamhi_lectura (codigo text, fecha_hora text, valor real, unidad text, "
+                     "umbral_rojo real, tendencia text, anomalia_pct real, nivel_alerta text, ts_captura text, "
+                     "primary key (codigo, fecha_hora))")
+        sql = re.sub(r"%\((\w+)\)s", r":\1", tarea.SQL_LECTURA)
+        api = dict(codigo="472A571A", fecha_hora="2026-12-21 13:00", valor=7.23, unidad="m", umbral_rojo=8.6,
+                   tendencia=None, anomalia_pct=None, nivel_alerta="normal")
+        capa = {**api, "valor": None, "unidad": None, "umbral_rojo": None, "nivel_alerta": "amarillo"}
+        leer = lambda: conn.execute("select valor, unidad, umbral_rojo, nivel_alerta "   # noqa: E731
+                                    "from hidro_senamhi_lectura").fetchall()
+        conn.execute(sql, api)
+        self.assertEqual(conn.execute(sql, capa).rowcount, 1)
+        self.assertEqual(leer(), [(7.23, "m", 8.6, "amarillo")])
+        self.assertEqual(conn.execute(sql, capa).rowcount, 0)     # nada cambió: no cuenta como escrita
+        conn.execute(sql, {**capa, "fecha_hora": "2026-12-21 14:00"})
+        conn.execute(sql, {**api, "fecha_hora": "2026-12-21 14:00", "valor": 7.21})
+        self.assertEqual(leer()[1], (7.21, "m", 8.6, "normal"))
+
+    def test_detalles_se_cortan_con_el_servidor_caido(self):
+        red = _Red(detalles={c: _http.ServidorCaido("servicios.senamhi.gob.pe no responde")
+                             for c in FUERA_DEL_REPORTE})
+        _, red, resumen = self.correr(red=red)
+        self.assertEqual(len(red.urls("detalle")), 1)
+        self.assertEqual(resumen["via"], "api")
+        self.assertTrue(any("y los 24 que faltaban quedan para la próxima corrida" in a for a in resumen["avisos"]))
+
+
 class TestMigracion(unittest.TestCase):
     def setUp(self):
         [self.archivo] = (SUPABASE / "migrations").glob("*_hidrometria_senamhi.sql")
@@ -1368,7 +1620,9 @@ class TestCelery(unittest.TestCase):
         # después de PLAZO_S no empieza ninguno más.
         self.assertEqual(fuente.reportes_a_pedir(MEDIANOCHE), [(D18, 0), (D17, 23)])   # nunca más de dos
         pedido = _http.INTENTOS * _http.TIMEOUT + sum(2 ** i for i in range(1, _http.INTENTOS))
-        peor = max(3 * pedido, tarea.PLAZO_S + fuente.PAUSA_S + pedido)
+        # o la lista colgada y después el respaldo colgado (INTENTOS_CAPA intentos)
+        capa = fuente.INTENTOS_CAPA * _http.TIMEOUT + sum(2 ** i for i in range(1, fuente.INTENTOS_CAPA))
+        peor = max(3 * pedido, tarea.PLAZO_S + fuente.PAUSA_S + pedido, pedido + capa)
         soft = tareas.TAREAS["hidrometria"].soft_s
         self.assertGreaterEqual(soft, peor + 30, (soft, peor))
 

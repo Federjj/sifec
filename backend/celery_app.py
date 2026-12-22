@@ -12,7 +12,8 @@ razones: backend/tareas.py):
   - pronostico: pronóstico oficial de SENAMHI por localidad, ~277 localidades con 3 a 5 días
     (cada hora: SENAMHI lo renueva una vez por día hábil, de noche).
   - nowcast: nowcasting de lluvia de SENAMHI para ahora, +1 h y +2 h, EXPERIMENTAL (cada
-    10 min, como sale el producto; una corrida atrasada más de 9 min se descarta).
+    5 min, aunque el producto sale cada 10: así se baja poco después de salir; una corrida
+    atrasada más de 4,5 min se descarta).
   - rios: avisos hidrológicos de SENAMHI (lista del país; el detalle solo para los ríos vigilados,
     hoy el Mashcón) para las señales de la zona que un río podría afectar (cada hora).
   - titular: titular en lenguaje claro por departamento (titular_zona) a partir de los datos
@@ -33,9 +34,11 @@ Qué programa beat en este worker: SIMPAC_TAREAS (sintaxis en backend/tareas.py;
 Todas las tareas quedan registradas igual: cualquiera se puede pedir a mano, programada o no:
   celery -A backend.celery_app call backend.celery_app.ana
 
-Arranque: beat usa Programador (abajo), en memoria. Cada tarea programada corre una vez al arrancar
-(titular a los 300 s, push a los 420 s, las demás enseguida) y después una por intervalo, también tras
-un 'docker compose restart' o un redespliegue.
+Arranque: beat usa Programador (abajo), en memoria. Cada tarea programada corre una vez pasados
+SIMPAC_ARRANQUE_S segundos (120 si no se pone; docker-compose.yml pone 0), titular 300 s y push 420 s
+más tarde, y después una por intervalo, también tras un 'docker compose restart' o un redespliegue. La
+espera es para los despliegues de Railway: el contenedor viejo sigue un rato conectado al mismo Redis y
+se llevaba, con el código anterior, las primeras corridas que encolaba el nuevo (backend/tareas.py).
 
 Los nombres de las tareas son fijos a propósito: beat las encola por nombre, así
 que moverlas de módulo no rompe lo programado.
@@ -93,27 +96,31 @@ celery.conf.beat_schedule = tareas.programacion(ACTIVAS)
 class Programador(Scheduler):
     """
     Programador de beat en memoria: cada arranque empieza de cero (no hay archivo que sobreviva a un
-    reinicio). La primera corrida de cada tarea programada sale arranque_s segundos después de arrancar
-    (backend/tareas.py: titular 300, push 420, las demás 0) y después una por intervalo, contado desde la
-    corrida anterior. Así cada tarea corre exactamente una vez al arrancar sin encolar nada aparte (antes
-    tres ganchos beat_init encolaban titular y push con countdown, y beat además mandaba push a los 300 s,
-    antes del titular), y las corridas del arranque llevan su expires como las demás.
+    reinicio). La primera corrida de cada tarea programada sale SIMPAC_ARRANQUE_S más arranque_s segundos
+    después de arrancar (backend/tareas.py: titular 300, push 420, las demás 0) y después una por
+    intervalo, contado desde la corrida anterior. Así cada tarea corre exactamente una vez al arrancar, y
+    ninguna antes de la espera, sin encolar nada aparte (antes tres ganchos beat_init encolaban titular y
+    push con countdown, y beat además mandaba push a los 300 s, antes del titular), y las corridas del
+    arranque llevan su expires como las demás.
     """
 
     def setup_schedule(self):
         super().setup_schedule()
+        espera = ajustes_worker().arranque_s
         programadas = []
         for nombre, entrada in self.schedule.items():
             tarea = tareas.TAREAS.get(nombre)
             if tarea is not None:
-                # beat la encola cuando pasó un intervalo desde last_run_at: la primera, a los arranque_s
-                entrada.last_run_at = entrada.default_now() - timedelta(seconds=tarea.intervalo_s - tarea.arranque_s)
+                # beat la encola cuando pasó un intervalo desde last_run_at: la primera, a los primera_s
+                # (last_run_at queda en el futuro si eso pasa el intervalo, como push)
+                entrada.last_run_at = entrada.default_now() - timedelta(
+                    seconds=tarea.intervalo_s - tareas.primera_s(tarea, espera))
                 programadas.append(nombre)
         for parte in DESCONOCIDAS:
             log.warning("SIMPAC_TAREAS: '%s' no es una tarea, se ignora (tareas: %s)", parte, ", ".join(tareas.TAREAS))
         if programadas:
             log.info("beat (SIMPAC_TAREAS=%s): %s", ajustes_worker().tareas,
-                     tareas.describir(n for n in tareas.TAREAS if n in programadas))
+                     tareas.describir((n for n in tareas.TAREAS if n in programadas), espera))
         else:
             log.warning("beat (SIMPAC_TAREAS=%s): ninguna tarea programada; este worker solo corre las que "
                         "se pidan a mano", ajustes_worker().tareas)

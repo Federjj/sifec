@@ -1,10 +1,29 @@
 """
-Recolección: una pasada por todas las fuentes, sin tocar la BD.
+Recolección: una pasada por todas las fuentes. De la BD solo lee, antes de salir a la red, el
+inventario de SENAMHI ya guardado (guardadas(), una consulta corta en su propia conexión); lo que se
+bajó lo escribe guardar().
 
-Las descargas son I/O, por eso van en paralelo (ThreadPoolExecutor): bajar 24
-departamentos en serie tardaría mucho. Cada fuente se protege por separado: si
-una se cae, la pasada sigue y queda anotado en Pasada.fallas, para que guardar()
-no borre como "resuelto" lo que en realidad no se pudo volver a consultar.
+El inventario de SENAMHI (una página de www.senamhi.gob.pe por departamento) casi no cambia: el
+21-12-2026 las 24 páginas traían 991 estaciones, todas guardadas menos una, y ninguna en dos páginas.
+Por eso no se baja entero en cada corrida (por_pedir): solo los departamentos de SIMPAC_LLUVIA_DEPTS (sus
+automáticas son las series que se piden después), los que no tienen nada guardado y el del turno (uno
+por hora: los 24 en un día). La serie de una estación guardada se pide sin cod_old (la tabla no lo
+tiene): ninguna de las 226 automáticas de tipo M del país lo usa y, con o sin él, SENAMHI devolvió la
+misma serie de las 18 de Cajamarca (21-12-2026).
+  - Una página que no responde (senamhi.sin_respuesta) no es falla si el departamento ya tiene
+    estaciones guardadas: se sigue con ellas y queda una sola nota en avisos, no una por departamento.
+  - Si no respondió ninguna, SENAMHI no responde (desde Railway no deja ni conectar): tampoco se piden
+    las series, que fallarían igual, y quedan como falla 'senamhi:series:N/N'.
+  - Una página que responde con otra forma (sin el array, vacía teniendo estaciones guardadas, o con
+    más estaciones guardadas en otros departamentos que en el suyo: con un slug que no reconoce,
+    SENAMHI devuelve las del país entero) es falla 'senamhi:inventario:<dp>', con el motivo en avisos;
+    también se sigue con lo guardado. Sin nada guardado, cualquier falla de su página lo es.
+  - Si el inventario guardado no se puede leer, se piden los 24 departamentos, como antes.
+El latido dice en 'estaciones' cuántas estaciones del inventario se actualizaron en la corrida.
+
+Las descargas son I/O, por eso van en paralelo (ThreadPoolExecutor). Cada fuente se protege por
+separado: si una se cae, la pasada sigue y queda anotado en Pasada.fallas, para que guardar() no borre
+como "resuelto" lo que en realidad no se pudo volver a consultar.
 
 ANA cuenta como respondida solo si alguna de las fechas pedidas trae el reporte completo
 (MIN_ESTACIONES_ANA estaciones con dato o más) y el pedido de hoy no falló. Si todas fallan o vienen
@@ -33,6 +52,7 @@ from datetime import date, datetime, timedelta
 from backend import alerts
 from backend.config import ajustes
 from backend.connectors import ana, igp, noaa, senamhi
+from backend.db import conectar
 from backend.ingesta.departamentos import DEPARTAMENTOS, nombre_departamento
 
 log = logging.getLogger(__name__)
@@ -44,6 +64,9 @@ HILOS = 8   # descargas simultáneas (no golpear de más a SENAMHI)
 MIN_ESTACIONES_ANA = 50
 MESES_SERIE_IGP = 36   # meses del ICEN.txt que van a icen_serie (el gráfico muestra ~24)
 MAX_ICEN = 10.0        # |ICEN| mayor que esto es una fila dañada (el récord ronda +4)
+# El inventario que ya escribió guardar.SQL_ESTACION: ~1000 filas, se lee entero.
+SQL_GUARDADAS = ("select cod, nombre, tipo, categoria, estado, departamento, lat, lon from estacion "
+                 "where fuente = 'SENAMHI'")
 
 
 @dataclass
@@ -68,24 +91,128 @@ class Pasada:
     avisos: list[str] = field(default_factory=list)            # datos raros que se descartaron
 
 
-def _inventario(pasada: Pasada) -> None:
+@dataclass
+class Guardadas:
+    """El inventario de SENAMHI que ya está en la BD: estaciones por departamento y el de cada código."""
+    por_dp: dict[str, list[senamhi.Estacion]] = field(default_factory=dict)   # slug -> estaciones
+    dp_de: dict[str, str] = field(default_factory=dict)                       # cod -> slug
+
+    def de(self, dp: str) -> list[senamhi.Estacion]:
+        return self.por_dp.get(dp, [])
+
+
+def guardadas() -> Guardadas:
+    """
+    El inventario guardado (tabla estacion), en su propia conexión. Las estaciones cuyo departamento no
+    está en DEPARTAMENTOS no cuentan.
+    """
+    slug_de = {nombre: dp for dp, nombre in DEPARTAMENTOS.items()}
+    with conectar() as conn, conn.cursor() as cur:
+        cur.execute(SQL_GUARDADAS)
+        filas = cur.fetchall()
+    g = Guardadas()
+    for cod, nombre, tipo, categoria, estado, departamento, lat, lon in filas:
+        dp = slug_de.get(departamento)
+        if dp is None:
+            continue
+        g.dp_de[cod] = dp
+        g.por_dp.setdefault(dp, []).append(senamhi.Estacion(
+            cod=cod, nombre=nombre, lat=lat, lon=lon, tipo=tipo or "", categoria=categoria or "",
+            estado=estado or ""))
+    return g
+
+
+def turno(ahora: datetime | None = None) -> str:
+    """
+    El departamento que actualiza su inventario en esta corrida aunque no le toque por otra razón: uno
+    por hora de Lima, los 24 en un día; al día siguiente, a cada uno le toca una hora antes (si SENAMHI
+    falla siempre a la misma hora, no es siempre el mismo el que se queda sin actualizar).
+    """
+    t = (ahora or datetime.now(senamhi.HORA_PERU)).astimezone(senamhi.HORA_PERU)
+    slugs = list(DEPARTAMENTOS)
+    return slugs[(t.toordinal() + t.hour) % len(slugs)]
+
+
+def por_pedir(g: Guardadas | None, ahora: datetime | None = None) -> list[str]:
+    """
+    Departamentos cuyo inventario se pide en esta corrida, en el orden de DEPARTAMENTOS: los de
+    SIMPAC_LLUVIA_DEPTS, los que no tienen nada guardado y el del turno. Sin lo guardado (None), los 24.
+    """
+    if g is None:
+        return list(DEPARTAMENTOS)
+    lluvia, toca = set(ajustes().lluvia_deptos), turno(ahora)
+    return [dp for dp in DEPARTAMENTOS if dp == toca or dp in lluvia or not g.de(dp)]
+
+
+def _forma_rara(dp: str, filas: list[senamhi.Estacion], g: Guardadas | None) -> str | None:
+    """Por qué no se usa la página de `dp` que sí respondió, comparada con lo guardado (None: se usa)."""
+    if g is None:
+        return None
+    if not filas:
+        return "vino vacía" if g.de(dp) else None
+    ajenas = sum(1 for e in filas if g.dp_de.get(e.cod, dp) != dp)
+    propias = sum(1 for e in filas if g.dp_de.get(e.cod) == dp)
+    if ajenas > propias:
+        return f"trae {ajenas} estaciones guardadas en otros departamentos y {propias} del suyo"
+    return None
+
+
+def _motivo(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"[:150]
+
+
+def _inventario(pasada: Pasada, g: Guardadas | None) -> tuple[dict[str, list[senamhi.Estacion]], bool]:
+    """
+    Baja el inventario de por_pedir(g) y deja en pasada.estaciones lo que guardar() escribe. Devuelve
+    ({departamento: estaciones de su página} de las páginas que se usan, si SENAMHI respondió alguna).
+    Las reglas, en el docstring del módulo.
+    """
     def bajar(dp):
         try:
-            return dp, senamhi.inventario_estaciones(dp)
+            return dp, senamhi.inventario_estaciones(dp), None
         except Exception as e:   # un departamento caído no frena a los demás
-            log.warning("SENAMHI inventario %s: %s", dp, e)
-            return dp, None
+            log.warning("SENAMHI inventario %s: %s", dp, _motivo(e))
+            return dp, None, e
 
+    pedidos = por_pedir(g)
+    frescas: dict[str, list[senamhi.Estacion]] = {}
+    callados: list[str] = []                  # no respondieron y siguen con lo guardado
+    sin_respuesta: list[Exception] = []
     vistos: set[str] = set()
     with ThreadPoolExecutor(max_workers=HILOS) as ex:
-        for dp, filas in ex.map(bajar, DEPARTAMENTOS):
-            if filas is None:
-                pasada.fallas.append(f"senamhi:inventario:{dp}")
+        for dp, filas, error in ex.map(bajar, pedidos):
+            guardadas_dp = len(g.de(dp)) if g is not None else 0
+            if error is not None and senamhi.sin_respuesta(error):
+                sin_respuesta.append(error)
+                if guardadas_dp:
+                    callados.append(dp)
+                else:
+                    pasada.fallas.append(f"senamhi:inventario:{dp}")
                 continue
+            # respondió: un error que no es de red (403, una página sin el array) o una forma rara
+            rara = _motivo(error) if error is not None else _forma_rara(dp, filas, g)
+            if rara:
+                if error is None:
+                    log.warning("SENAMHI inventario %s: %s", dp, rara)
+                pasada.fallas.append(f"senamhi:inventario:{dp}")
+                pasada.avisos.append(f"senamhi inventario {dp}: {rara}"
+                                     + (f"; se usan sus estaciones guardadas ({guardadas_dp})" if guardadas_dp else ""))
+                continue
+            frescas[dp] = filas
             for e in filas:
                 if e.cod not in vistos:
                     vistos.add(e.cod)
                     pasada.estaciones.append((dp, e))
+    responde = len(sin_respuesta) < len(pedidos) or not pedidos
+    if not responde:
+        log.warning("SENAMHI no responde (%d páginas del inventario): se sigue con el inventario guardado "
+                    "y no se piden las series", len(pedidos))
+        pasada.avisos.append(f"senamhi: {senamhi.SERVIDOR} no responde ({_motivo(sin_respuesta[0])}): el "
+                             "inventario sigue con las estaciones guardadas y las series de lluvia no se piden")
+    elif callados:
+        pasada.avisos.append(f"senamhi: no respondió el inventario de {', '.join(callados)} "
+                             f"({_motivo(sin_respuesta[0])}); siguen sus estaciones guardadas")
+    return frescas, responde
 
 
 def filas_lluvia(cod: str, serie: senamhi.SerieHoraria) -> list[tuple]:
@@ -101,10 +228,25 @@ def filas_lluvia(cod: str, serie: senamhi.SerieHoraria) -> list[tuple]:
     return [f for f in filas if f[2] is not None]
 
 
-def _lluvia(pasada: Pasada) -> None:
-    deptos = set(ajustes().lluvia_deptos)
-    autos = [(dp, e) for dp, e in pasada.estaciones
-             if dp in deptos and e.es_automatica and e.tipo == "M"]
+def _lluvia(pasada: Pasada, frescas: dict[str, list[senamhi.Estacion]], g: Guardadas | None,
+            responde: bool = True) -> None:
+    """
+    Series horarias de las automáticas de tipo M de SIMPAC_LLUVIA_DEPTS: las de la página recién bajada
+    o, si no se pudo usar, las guardadas. Si SENAMHI no respondió el inventario (responde=False) no se
+    piden: fallarían igual y, con SENAMHI colgado, cada tanda de HILOS costaría hasta ~40 s.
+    """
+    autos: list[tuple[str, senamhi.Estacion]] = []
+    vistos: set[str] = set()
+    for dp in ajustes().lluvia_deptos:
+        lista = frescas[dp] if dp in frescas else (g.de(dp) if g is not None else [])
+        for e in lista:
+            if e.es_automatica and e.tipo == "M" and e.cod not in vistos:
+                vistos.add(e.cod)
+                autos.append((dp, e))
+    if not responde:
+        if autos:
+            pasada.fallas.append(f"senamhi:series:{len(autos)}/{len(autos)}")
+        return
 
     def bajar(item):
         dp, e = item
@@ -243,8 +385,16 @@ def recolectar(relevo: dict | None = None) -> Pasada:
     con él no se consulta a ANA (ver el docstring del módulo).
     """
     pasada = Pasada()
-    _inventario(pasada)
-    _lluvia(pasada)
+    try:
+        g = guardadas()
+    except Exception as e:   # sin lo guardado se pide todo, como antes
+        log.warning("SENAMHI: no se pudo leer el inventario guardado (%s): se piden los %d departamentos",
+                    _motivo(e), len(DEPARTAMENTOS))
+        pasada.avisos.append(f"senamhi: no se pudo leer el inventario guardado ({type(e).__name__}); "
+                             f"se pidieron los {len(DEPARTAMENTOS)} departamentos")
+        g = None
+    frescas, responde = _inventario(pasada, g)
+    _lluvia(pasada, frescas, g, responde)
     if relevo is None:
         _caudal(pasada)
     else:

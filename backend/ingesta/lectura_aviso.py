@@ -365,13 +365,17 @@ def montos(texto: str | None) -> list[dict] | None:
 def lectura(tipo: str, titulo: str, general: str | None, texto_dia: str | None) -> dict | None:
     """
     Lo que se guarda en aviso_senamhi.lectura. None si el aviso no es de lluvia, llovizna ni
-    nevada, o si es de lluvia pero no se leyó su párrafo general (la tarea lo vuelve a
-    intentar en la próxima corrida). El aviso de 24 h no tiene párrafo propio.
+    nevada. Sin su párrafo general (no vino, o el aviso salió del respaldo sin la API), solo el
+    fenómeno: la web, sin lectura, rotula "Lluvias" también una llovizna; el resto se lee cuando
+    llega el párrafo (los textos se reintentan con los polígonos). El aviso de 24 h no tiene
+    párrafo propio.
     """
     if tipo == "lluvia24h":
         return {"v": LECTURA_V, "fenomeno": "lluvia"}
     f = fenomeno(titulo)
-    if f is None or not general:
+    if f is None:
         return None
+    if not general:
+        return {"v": LECTURA_V, "fenomeno": f}
     return {"v": LECTURA_V, "fenomeno": f, "donde": donde(titulo), **leer_general(titulo, general),
             "montos": montos(texto_dia)}

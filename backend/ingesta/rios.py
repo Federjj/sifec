@@ -12,6 +12,25 @@ La tarea 'rios' (cada hora) llama a actualizar(), que:
      si la descarga tardó más de PLAZO_LISTA_S, tampoco (no quedaría tiempo seguro para escribir).
      Un aviso de la lista de vigentes que no se entiende no se guarda y, como puede seguir en curso,
      en esa corrida no se apaga ningún aviso.
+     RESPALDO: la API no responde desde fuera del Perú (21-12-2026: la conexión agota el plazo desde
+     Railway y desde AWS São Paulo). Si la lista falla o viene rara, y la tarea lleva PLAZO_RESPALDO_S o
+     menos, en la misma corrida se leen los avisos VIGENTES de la capa del GeoServer de SENAMHI
+     (fuente.bajar_capa, _respaldo). La capa no trae la fecha de fin: un aviso ya guardado conserva la
+     suya mientras no haya pasado; uno nuevo, o uno cuyo fin guardado ya pasó y que la capa sigue
+     listando (SENAMHI lo extendió: el 71148 de Requena tenía guardado el fin del 20-12 17:00 y la API
+     ya decía 23-12 12:00), queda sin fin (fin null) y rige mientras la capa lo liste: el que sale de la
+     capa se apaga en esa corrida, salvo que un vigente con su fin de la API aún por venir no esté en la
+     capa (SQL_SIGUEN): entonces no se apaga ninguno y sus alertas siguen hasta ese fin, porque la capa
+     puede venir incompleta y un río en rojo no se pasa a calma sin la API. Un fin null no se lee como
+     eterno: la vista aviso_hidrologico_vigente lo muestra solo 3 h desde visto_en, la alerta sin hasta
+     caduca 7 h después de escrita y la web y titular.py avisan del latido viejo (3 h y 2 h). Antes de
+     usarla se comprueba que la base de SENAMHI
+     esté al día con la capa de estaciones (red_hidro.red_al_dia; vieja: no sirve) y se coteja cada
+     estación con la red guardada (hidro_senamhi_estacion): a más de 1 km, el código no es de fiar y el
+     aviso no se guarda. Una capa vacía es una falla, no "ningún aviso": sin la API no se distingue.
+     Con el respaldo no se piden detalles, historial ni purga, y emision queda null: cuando la API
+     vuelve, el detalle de esos avisos se pide (SQL_CON_DETALLE) y sus datos completos reemplazan a los
+     del respaldo en la misma fila.
   3. Baja el detalle (hora, caudal, áreas que podrían verse afectadas, umbral rojo, la leyenda
      que dice si el aviso es de crecida o de vaciante y la tendencia que marca SENAMHI) de TODOS
      los avisos vigentes del país que aún no lo tienen, o cuyo fin o nivel cambió en la lista
@@ -77,10 +96,12 @@ rio_cauce no tiene ningún aviso en los 12 meses de la lista (¿SENAMHI cambió 
 rio_vigilado usa el código nuevo de una de esas seis, se anota en el latido (sin_avisos).
 
 Resumen del latido 'rios':
-  filas       avisos legibles de la lista (None si no se pudo bajar)
+  via         'api' (la lista de la API), 'geoserver' (el respaldo: solo los vigentes, sin fin) o None (no se
+              pudo leer ninguna)
+  filas       avisos legibles de la lista, o de la capa del respaldo (None si no se pudo bajar)
   vigentes    de ellos, cuántos están vigentes (de todo el país)
   vigilados   [{ce, numero, nivel, vigente, fin_dia}] de las estaciones vigiladas: los vigentes
-              y el último de cada estación
+              y el último de cada estación (con el respaldo, solo los vigentes, y fin_dia null: no se sabe)
   detalles    ca de los avisos cuyo detalle se leyó y guardó en esta corrida
   indeterminados  ca de los avisos vigentes que siguen sin sentido conocido tras esta corrida
               (sin detalle todavía, o con una leyenda que no lo aclara): no encienden ningún río
@@ -88,8 +109,9 @@ Resumen del latido 'rios':
   alertas     filas 'aviso_hidro' escritas en alerta (None si no se escribió nada: sin las tablas, o
               lista caída, rara o lenta)
   fallas      'migracion' (faltan las tablas), 'lista' (caída o demasiado lenta, o una respuesta
-              que no es la de la API: no es JSON, status false, data de otro tipo), 'lista_rara'
-              (menos de MIN_FILAS avisos: no se escribe), 'vigente_ambiguo' (las dos señales de
+              que no es la de la API: no es JSON, status false, data de otro tipo; y el respaldo
+              tampoco sirvió), 'lista_rara' (menos de MIN_FILAS avisos y sin respaldo: no se escribe),
+              'vigente_ambiguo' (las dos señales de
               vigencia no coinciden: no se apagó ningún aviso), 'vigentes_ilegibles' (la lista de
               vigentes trae avisos que no se entienden: no se guardaron y no se apagó ningún
               aviso), 'detalle:<ca>' (ese detalle no se pudo leer)
@@ -99,8 +121,10 @@ Resumen del latido 'rios':
               curso sin departamento (sin alerta)...
   atribucion  leyenda literal que exigen los términos de uso de SENAMHI
 
-Si falla la lista, el latido lo registra y la tarea termina con excepción (Celery la marca
-como fallida); si falla un detalle, sigue con los demás.
+Si falla la lista y el respaldo también, el latido lo registra y la tarea termina con la excepción de
+la lista (Celery la marca como fallida); si el respaldo sirvió, no es falla (resumen.via 'geoserver' y
+una nota en avisos). Si falla un detalle, sigue con los demás; si el servidor quedó caído
+(_http.ServidorCaido), no pide los que faltan.
 
 Corrida suelta, dentro del contenedor worker:
     docker compose run --rm worker python -m backend.ingesta.rios
@@ -111,9 +135,12 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from datetime import datetime, time as hora, timedelta, timezone
 
+from backend.connectors import _http
 from backend.connectors import senamhi_avisos_hidro as fuente
+from backend.connectors import senamhi_hidrometria as red_hidro
 from backend.connectors.senamhi import HORA_PERU
 from backend.connectors.senamhi_avisos import ATRIBUCION, NIVEL_COLOR
 from backend.db import conectar
@@ -134,15 +161,22 @@ DIAS_PURGA = 400        # la lista trae 12 meses: lo que terminó hace más ya n
 MAX_AVISOS = 20
 MAX_CODIGOS_NOTA = 10   # códigos de rio_cauce sin avisos que se nombran en el latido (sin_avisos)
 # Con SENAMHI colgado un pedido tarda hasta ~96 s (3 intentos de 30 s y esperas de 2 y 4 s,
-# _http.con_reintentos) y la tarea tiene 240 s (celery_app). La lista son tres pedidos en serie
-# (vigentes y los historiales de dos años): ~290 s en el peor caso, aunque lo normal es ~2 s.
+# _http.con_reintentos; ~126 s si además cada conexión tarda sus 10 s) y la tarea tiene 240 s
+# (backend/tareas.py). La lista son tres pedidos en serie (vigentes y los historiales de dos años):
+# ~290 s en el peor caso, aunque lo normal es ~2 s.
 #   PLAZO_LISTA_S  si la lista terminó después de esto no se abre la transacción de escritura (el
 #                  límite podría cortarla y llevarse el latido): solo el latido, falla 'lista'. Si
 #                  el límite llega durante la descarga, el except escribe ese mismo latido.
-#   PLAZO_S        no se pide otro detalle pasado esto: el último termina antes de ~200 s.
-# Así la escritura nunca empieza después de ~200 s y el latido se escribe siempre.
+#   PLAZO_S        no se pide otro detalle pasado esto: el último termina antes de ~200 s (~230 s).
+#   PLAZO_RESPALDO_S  si la lista falló antes de esto, se prueba el respaldo: la capa de avisos (2
+#                  intentos: hasta ~62 s) y la de estaciones (1 intento: hasta 30 s) terminan antes de
+#                  ~205 s (~235 s si además cada conexión tarda sus 10 s: si el límite llega bajando la
+#                  capa de estaciones, no se apaga ningún aviso y se escribe igual; bajando la de avisos,
+#                  queda el latido con la falla 'lista'). Después, solo el latido.
+# Así la escritura nunca empieza después de ~205 s (~235 s) y el latido se escribe siempre.
 PLAZO_LISTA_S = 180
 PLAZO_S = 100
+PLAZO_RESPALDO_S = 110
 # Sin estos campos el detalle no se entendió (no se guarda); sin alguno, se guarda con un aviso.
 CAMPOS_DETALLE = ("inicio", "fin", "valor", "umbral_rojo")
 # Un valor registrado más de estas veces el umbral rojo es un error de lectura (coma decimal,
@@ -167,9 +201,11 @@ SQL_VIGILADAS = "select distinct estacion_senamhi from rio_vigilado where estaci
 SQL_HAY_CAUCES = "select to_regclass('public.rio_cauce') is not null"
 SQL_CAUCES = "select distinct unnest(estaciones_senamhi) from rio_cauce"
 # Avisos con detalle: su fin (día de Lima) y su nivel, para volver a leerlo si la lista los cambia,
-# y su sentido (el que fijó el detalle), para contar los que siguen indeterminados.
+# y su sentido (el que fijó el detalle), para contar los que siguen indeterminados. emision es la marca
+# del detalle leído (la traen los 106 detalles de 2026): el respaldo guarda inicio sin emision, y así
+# el detalle de esos avisos se pide en cuanto la API vuelve.
 SQL_CON_DETALLE = ("select ca, (fin at time zone 'America/Lima')::date, nivel, sentido from aviso_hidrologico "
-                   "where inicio is not null")
+                   "where inicio is not null and emision is not null")
 # Primera sentencia de la transacción de escritura: pone en serie el beat y una corrida suelta.
 SQL_CANDADO = "select pg_advisory_xact_lock(hashtext('rios'))"
 # Solo las columnas de la lista: el detalle (emision ... significado_rojo) no se pisa. Una fila
@@ -190,6 +226,34 @@ on conflict (ca) do update set
 """
 # Los que ya no figuran como vigentes (también los que salieron de la lista de 12 meses).
 SQL_NO_VIGENTES = "update aviso_hidrologico set vigente = false where vigente and not (ca = any(%s::int[]))"
+# Respaldo: los vigentes que la capa no trae y cuyo fin (el de la API) aún no pasa. Si hay alguno no
+# se apaga ningún aviso: la capa puede venir incompleta y su fin oficial dice que siguen.
+SQL_SIGUEN = ("select ca, numero, fin from aviso_hidrologico where vigente and fin > now() "
+              "and not (ca = any(%s::int[])) order by fin, ca")
+# Respaldo (la capa del GeoServer, sin fin, emisión, valor ni áreas). Uno nuevo entra con su inicio, la
+# leyenda roja de su juego y fin null. Uno guardado conserva lo de la API (número, título, url, inicio,
+# valor, áreas...) y, si su fin aún no pasó, también el fin, fin_dia, duracion_h y emision (emision null
+# si cambió el nivel: el detalle se vuelve a pedir cuando la API vuelva). Si su fin ya pasó y la capa lo
+# sigue listando, SENAMHI lo extendió: queda sin fin (y sin emision, para releer el detalle) y su fin_dia
+# no retrocede. El sentido lo fija el trigger con el título y la leyenda.
+SQL_AVISO_CAPA = """
+insert into aviso_hidrologico as a (ca, ce, numero, titulo, nivel, sentido, inicio_dia, fin_dia, duracion_h,
+                                    vigente, url, visto_en, inicio, significado_rojo)
+values (%(ca)s, %(ce)s, %(numero)s, %(titulo)s, %(nivel)s, %(sentido)s, %(inicio_dia)s, %(fin_dia)s,
+        %(duracion_h)s, %(vigente)s, %(url)s, now(), %(inicio)s, %(significado_rojo)s)
+on conflict (ca) do update set
+  nivel = excluded.nivel,
+  fin_dia = case when a.fin > now() then a.fin_dia else greatest(a.fin_dia, excluded.fin_dia) end,
+  fin = case when a.fin > now() then a.fin end,
+  duracion_h = case when a.fin > now() then a.duracion_h end,
+  emision = case when a.fin > now() and a.nivel is not distinct from excluded.nivel then a.emision end,
+  inicio = coalesce(a.inicio, excluded.inicio),
+  significado_rojo = coalesce(a.significado_rojo, excluded.significado_rojo),
+  vigente = true, visto_en = now(), ts_captura = now()
+"""
+# La red hidrométrica guardada (otra migración: puede faltar), para cotejar las estaciones del respaldo.
+SQL_HAY_RED = "select to_regclass('public.hidro_senamhi_estacion') is not null"
+SQL_RED = "select codigo, rio, lat, lon from hidro_senamhi_estacion"
 # El nivel del detalle ("Aviso N°1169 ROJO") solo completa el de la lista si esta no lo trae. El
 # sentido (título explícito o leyenda del detalle; _sentido) se escribe si se conoce.
 SQL_DETALLE = """
@@ -252,8 +316,8 @@ def _recortar(lista: list[str], maximo: int) -> list[str]:
 
 
 def _resumen(fallas: list[str], avisos: list[str], **datos) -> dict:
-    base = {"filas": None, "vigentes": None, "vigilados": [], "detalles": [], "indeterminados": [], "purgados": None,
-            "alertas": None}
+    base = {"via": None, "filas": None, "vigentes": None, "vigilados": [], "detalles": [], "indeterminados": [],
+            "purgados": None, "alertas": None}
     return {**base, **datos, "fallas": fallas, "avisos": _recortar(avisos, MAX_AVISOS), "atribucion": ATRIBUCION}
 
 
@@ -300,7 +364,8 @@ def vigilados(filas: list[fuente.FilaAviso], vigiladas: set[str]) -> list[dict]:
     for ce in sorted(vigiladas):
         suyas = sorted((f for f in filas if f.ce == ce), key=lambda f: (f.fin_dia, f.ca), reverse=True)
         out += [{"ce": f.ce, "numero": f.numero, "nivel": f.nivel, "vigente": f.vigente,
-                 "fin_dia": f.fin_dia.isoformat()} for i, f in enumerate(suyas) if f.vigente or i == 0]
+                 "fin_dia": None if f.sin_fin else f.fin_dia.isoformat()}
+                for i, f in enumerate(suyas) if f.vigente or i == 0]
     return out
 
 
@@ -429,6 +494,9 @@ def _bajar_detalles(filas: list[fuente.FilaAviso], vigiladas: set[str], con_deta
             log.warning("Avisos hidrológicos SENAMHI: detalle %s: %s", f.ca, _error(e))
             fallas.append(f"detalle:{f.ca}")
             avisos.append(f"detalle {f.ca} (aviso {f.numero}): {_error(e)}")
+            if isinstance(e, _http.ServidorCaido):   # cada pedido fallaría al instante: quedan para la próxima
+                avisos.append("los detalles que faltaban quedan para la próxima corrida (SENAMHI no deja conectar)")
+                break
             continue
         if d.get("numero") is not None and d["numero"] != f.numero:
             fallas.append(f"detalle:{f.ca}")
@@ -444,7 +512,7 @@ def _bajar_detalles(filas: list[fuente.FilaAviso], vigiladas: set[str], con_deta
             avisos.append(f"detalle {f.ca} (aviso {f.numero}): no se encontró {', '.join(faltan)}{otra_vez}")
         _cuadrar(f, d, avisos)
         detalles[f.ca] = {"ca": f.ca, "nivel": d.get("nivel"), "sentido": _sentido(f, d, avisos),
-                          "emision": d.get("emision"), "inicio": d.get("inicio"), "fin": d.get("fin"),
+                          "emision": d.get("emision") or f.emision, "inicio": d.get("inicio"), "fin": d.get("fin"),
                           "valor": d.get("valor"), "unidad": d.get("unidad"), "umbral_rojo": d.get("umbral_rojo"),
                           "areas": d.get("areas"), "significado_rojo": d.get("significado_rojo")}
     return detalles
@@ -472,11 +540,15 @@ def departamento(texto: str | None) -> str | None:
     return nombre if nombre in CIUDAD_REFERENCIA else None
 
 
-def fin_oficial(f: fuente.FilaAviso, fin_detalle: datetime | None = None) -> datetime:
+def fin_oficial(f: fuente.FilaAviso, fin_detalle: datetime | None = None) -> datetime | None:
     """
     Hasta cuándo rige el aviso: el endDate de la lista (se lee en cada corrida: si SENAMHI lo extiende,
-    se nota enseguida); sin él, el fin del detalle; sin ninguno, el final de su fin_dia en Lima.
+    se nota enseguida); sin él, el fin del detalle; sin ninguno, el final de su fin_dia en Lima. Un aviso
+    del respaldo (sin_fin): el fin guardado, que SQL_AVISO_CAPA solo conserva si aún no pasó; si no hay,
+    None: no se sabe y no se inventa (rige mientras la capa lo liste).
     """
+    if f.sin_fin:
+        return fin_detalle
     return f.fin or fin_detalle or datetime.combine(f.fin_dia + timedelta(days=1), hora(0, 0), HORA_PERU)
 
 
@@ -537,7 +609,8 @@ def _con_alerta(filas: list[fuente.FilaAviso], bd: dict[int, dict],
     out = []
     for f in filas:
         b = bd.get(f.ca)
-        if b is None or not f.vigente or fin_oficial(f, b.get("fin")) <= ahora:
+        fin = fin_oficial(f, b.get("fin")) if b is not None else None
+        if b is None or not f.vigente or (fin is not None and fin <= ahora):
             continue
         nivel = b.get("nivel") if b.get("nivel") is not None else f.nivel
         sentido = b.get("sentido")
@@ -640,6 +713,140 @@ def _escribir_alertas(cur, filas: list[fuente.FilaAviso], ahora: datetime, hay_c
     return len(alertas)
 
 
+# ---------------------------------------------------------------------------------------
+# Respaldo: los avisos vigentes desde la capa del GeoServer (ver el docstring)
+# ---------------------------------------------------------------------------------------
+def _red_guardada() -> dict[str, tuple] | None:
+    """{codigo: (rio, lat, lon)} de hidro_senamhi_estacion; None si falta la tabla."""
+    with conectar() as conn, conn.cursor() as cur:
+        cur.execute(SQL_HAY_RED)
+        fila = cur.fetchone()
+        if not (fila and fila[0]):
+            return None
+        cur.execute(SQL_RED)
+        return {str(codigo): (rio, lat, lon) for codigo, rio, lat, lon in cur.fetchall()}
+
+
+def cotejar(filas: list[fuente.FilaAviso], red: dict[str, tuple] | None,
+            avisos: list[str]) -> tuple[list[fuente.FilaAviso], list[str]]:
+    """
+    (filas que se guardan, motivos de las que no) de los avisos de la capa frente a la red guardada ({codigo:
+    (rio, lat, lon)}): si la estación del aviso está ahí y su punto queda a más de red_hidro.CERCA_KM, el
+    código no es de fiar y el aviso no se guarda; si no está (6 de las 104 estaciones con avisos en 2026
+    no son de la red de monitoreo), se guarda con una nota. El río es el del título (en 2026 coincidió con
+    el waterBody de la API en 1936 de 1943 avisos, y lo traen todos) y, si el título no lo trae, el de la red.
+    """
+    if not red:
+        avisos.append("respaldo: no hay red hidrométrica guardada (hidro_senamhi_estacion) para cotejar las estaciones "
+                      "de los avisos")
+        return list(filas), []
+    ok, malas, sueltas = [], [], []
+    for f in filas:
+        codigo = f.ce_api if f.ce_api in red else f.ce if f.ce in red else None
+        if codigo is None:
+            sueltas.append(f.ce_api)
+            ok.append(f)
+            continue
+        rio, lat, lon = red[codigo]
+        if f.lat is not None and lat is not None:
+            km = red_hidro.distancia_km(f.lat, f.lon, float(lat), float(lon))
+            if km > red_hidro.CERCA_KM:
+                malas.append(f"id {f.ca} (N.º {f.numero}): la estación {f.ce_api} del aviso está a {km:.1f} km de la "
+                             "guardada con ese código")
+                continue
+        ok.append(f if _RIO_DEL_TITULO.search(f.titulo) or not rio else replace(f, rio=rio))
+    if sueltas:
+        avisos.append(f"respaldo: estaciones de avisos que no están en la red hidrométrica guardada (no se cotejaron): "
+                      f"{', '.join(sorted(set(sueltas)))}")
+    return ok, malas
+
+
+def _params_capa(f: fuente.FilaAviso) -> dict:
+    return {**_params(f), "inicio": f.inicio, "significado_rojo": f.significado_rojo}
+
+
+class _SinRespaldo(Exception):
+    """El respaldo no sirvió (el motivo va en el latido)."""
+
+
+def _respaldo(ahora: datetime, inicio: float, previos: tuple, motivo: str, avisos: list[str]) -> dict:
+    """
+    Los avisos vigentes desde la capa del GeoServer cuando la lista de la API no sirvió (`motivo`, para el
+    latido). Escribe en una transacción (con el candado) los de la capa (SQL_AVISO_CAPA), apaga los que no
+    están (si la capa se pudo comprobar y se entendió entera, y no falta ninguno cuyo fin de la API aún no
+    pasa: SQL_SIGUEN), reescribe las alertas y deja el latido con
+    via 'geoserver'. _SinRespaldo (sin escribir nada) si no hay tiempo, si la capa no responde, viene vacía
+    o con otra forma, o si la capa de estaciones dice que la base de SENAMHI no está al día.
+    """
+    vigiladas, _, con_detalle, hay_cauces = previos
+    tardo = time.monotonic() - inicio
+    if tardo > PLAZO_RESPALDO_S:
+        raise _SinRespaldo(f"no se intentó: la tarea ya lleva {tardo:.0f} s (máximo {PLAZO_RESPALDO_S} s)")
+    try:
+        leida = fuente.bajar_capa(ahora)
+    except Exception as e:
+        raise _SinRespaldo(f"capa {fuente.CAPA_AVISOS}: {_error(e)}") from e
+    if not leida.filas and not leida.vigentes_ilegibles:
+        raise _SinRespaldo(f"la capa {fuente.CAPA_AVISOS} vino vacía: sin la API no se puede saber si de verdad no hay "
+                           "ningún aviso vigente")
+    notas = [f"{motivo}; se usó la capa {fuente.CAPA_AVISOS} del GeoServer: solo los avisos vigentes, sin fecha de fin, "
+             "valor medido ni áreas (rigen mientras la capa los liste)"]
+    try:
+        notas.append(f"respaldo: la red hidrométrica del GeoServer está al día ({red_hidro.red_al_dia(ahora)})")
+        comprobada = True
+    except red_hidro.CapaVieja as e:
+        raise _SinRespaldo(f"{_error(e)}; los avisos salen de la misma base y pueden estar igual de atrasados") from e
+    except Exception as e:
+        comprobada = False
+        notas.append(f"respaldo: no se pudo comprobar que la base de SENAMHI esté al día ({_error(e)}): no se apagó "
+                     "ningún aviso")
+    avisos += notas
+    filas, malas = cotejar(leida.filas, _red_guardada(), avisos)
+    ilegibles = leida.vigentes_ilegibles + malas
+    fallas: list[str] = []
+    if ilegibles:
+        fallas.append("vigentes_ilegibles")
+        avisos.append(f"la capa trae {len(ilegibles)} avisos que no se entienden o no cuadran ({'; '.join(ilegibles[:5])}"
+                      f"{'; ...' if len(ilegibles) > 5 else ''}): no se guardaron, no se apagó ningún aviso y las alertas "
+                      "que no son de un vigente legible se quedan hasta su fin")
+    apagar = comprobada and not ilegibles
+    indeterminados = sorted(f.ca for f in filas if ((con_detalle.get(f.ca) or (None, None, None))[2]
+                                                     or fuente.sentido_del_aviso(f.titulo, f.significado_rojo))
+                            == "indeterminado")
+    with conectar() as conn, conn.cursor() as cur:
+        cur.execute(SQL_CANDADO)
+        if filas:
+            cur.executemany(SQL_AVISO_CAPA, [_params_capa(f) for f in filas])
+        if apagar:
+            cur.execute(SQL_SIGUEN, ([f.ca for f in filas],))
+            siguen = cur.fetchall()
+            if siguen:
+                apagar = False
+                cuales = "; ".join(f"N.º {numero} hasta el {fin.astimezone(HORA_PERU):%d-%m %H:%M}"
+                                   for _, numero, fin in siguen[:5]) + ("; ..." if len(siguen) > 5 else "")
+                avisos.append(f"respaldo: la capa no trae {len(siguen)} avisos que según la API siguen vigentes "
+                              f"({cuales}): no se apagó ningún aviso y sus alertas siguen hasta su fin")
+        if apagar:
+            cur.execute(SQL_NO_VIGENTES, ([f.ca for f in filas],))
+        alertas = _escribir_alertas(cur, filas, ahora, hay_cauces, avisos, todas=apagar)
+        resumen = _resumen(fallas, avisos, via="geoserver", filas=len(filas), vigentes=len(filas),
+                           vigilados=vigilados(filas, vigiladas), indeterminados=indeterminados, alertas=alertas)
+        cur.execute(SQL_LATIDO, (SERVICIO, json.dumps(resumen)))
+    log.warning("Avisos hidrológicos SENAMHI por el respaldo (la API no sirvió): %s", resumen)
+    return resumen
+
+
+def _lista_o_respaldo(ahora: datetime, inicio: float, previos: tuple, falla: str, motivo: str, error: Exception,
+                      avisos: list[str], **datos) -> dict:
+    """El respaldo (_respaldo); si tampoco sirve, el latido con `falla` y los dos motivos, y la excepción de la lista."""
+    try:
+        return _respaldo(ahora, inicio, previos, motivo, list(avisos))
+    except _SinRespaldo as e:
+        log.error("Avisos hidrológicos SENAMHI: tampoco sirvió el respaldo: %s", e)
+        _latido(_resumen([falla], avisos + [motivo, f"respaldo: {e}"], **datos))
+    raise error
+
+
 def actualizar(ahora: datetime | None = None) -> dict:
     """Tarea 'rios' (Celery la llama sin argumentos; `ahora` (UTC) es para las pruebas)."""
     ahora = ahora or datetime.now(timezone.utc)
@@ -657,13 +864,16 @@ def actualizar(ahora: datetime | None = None) -> dict:
     if not vigiladas:
         avisos.append("rio_vigilado no tiene estaciones SENAMHI: ningún aviso tiene prioridad para el detalle")
 
-    # 1) Lista (descargas antes de abrir la transacción: no se deja una transacción esperando la red).
+    # 1) Lista (descargas antes de abrir la transacción: no se deja una transacción esperando la red). Si
+    #    no responde o viene rara, el respaldo (la capa del GeoServer).
+    caida = None
     try:
         lista = fuente.bajar_lista(hoy)
     except Exception as e:
         log.error("Avisos hidrológicos SENAMHI: no se pudo bajar la lista: %s", _error(e))
-        _latido(_resumen(["lista"], avisos + [f"lista: {_error(e)}"]))
-        raise
+        caida = e
+    if caida is not None:
+        return _lista_o_respaldo(ahora, inicio, previos, "lista", f"lista: {_error(caida)}", caida, avisos)
     tardo = time.monotonic() - inicio
     if tardo > PLAZO_LISTA_S:
         motivo = (f"la lista tardó {tardo:.0f} s (SENAMHI responde lento; máximo {PLAZO_LISTA_S} s): no se guardó "
@@ -676,8 +886,8 @@ def actualizar(ahora: datetime | None = None) -> dict:
     if len(filas) < MIN_FILAS:
         motivo = (f"la lista de 12 meses trae {len(filas)} avisos legibles (se esperan ~1700 a 2200, mínimo "
                   f"{MIN_FILAS}): la API cambió o vino incompleta; no se guardó nada")
-        _latido(_resumen(["lista_rara"], avisos + [f"lista: {motivo}"], filas=len(filas)))
-        raise ValueError(f"Avisos hidrológicos SENAMHI: {motivo}")
+        return _lista_o_respaldo(ahora, inicio, previos, "lista_rara", f"lista: {motivo}",
+                                 ValueError(f"Avisos hidrológicos SENAMHI: {motivo}"), avisos, filas=len(filas))
     avisos += sin_avisos(filas, vigiladas, cauces)
 
     # Si las dos señales de vigencia no coinciden (SENAMHI cambió la API, o un aviso salió en la lista
@@ -720,7 +930,7 @@ def actualizar(ahora: datetime | None = None) -> dict:
         alertas = _escribir_alertas(cur, filas, ahora, hay_cauces, avisos, todas=not ilegibles)
         cur.execute(SQL_PURGA, (hoy - timedelta(days=DIAS_PURGA),))
         purgados = cur.rowcount
-        resumen = _resumen(fallas, avisos, filas=len(filas), vigentes=sum(f.vigente for f in filas),
+        resumen = _resumen(fallas, avisos, via="api", filas=len(filas), vigentes=sum(f.vigente for f in filas),
                            vigilados=vigilados(filas, vigiladas), detalles=list(detalles),
                            indeterminados=indeterminados, purgados=purgados, alertas=alertas)
         cur.execute(SQL_LATIDO, (SERVICIO, json.dumps(resumen)))

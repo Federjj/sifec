@@ -3,7 +3,7 @@ Conector SENAMHI — nowcasting de lluvia: manchas de lluvia para ahora, +1 h y 
 
 Producto (verificado en vivo el 22-09-2026; SENAMHI no lo documenta):
   - Visor oficial URL_VISOR: trae el último fichero en `var fichero = "nowcasting_20260922-
-    2040_forecast_20260922-2140_web"` y los del día en enlaces data-fichero="...". El nombre va
+    2040_forecast_20260922-2140_web"` y los 48 últimos en enlaces data-fichero="...". El nombre va
     en HORA DE LIMA (2040 = 20:40 de Lima = 01:40Z). La emisión T es la más nueva de los dos.
   - GeoServer de IDESEP, capa CAPA (WFS). Es una vista SQL que exige viewparams=fichero:<nombre>
     (sin él devuelve 0 elementos). Tres ficheros por emisión T (ver ficheros()):
@@ -17,9 +17,19 @@ Producto (verificado en vivo el 22-09-2026; SENAMHI no lo documenta):
   - Polígonos de celdas de ~2 km para el Perú y los países vecinos (x de -90 a -60, y de -20
     a 5): el recorte al Perú se hace en SQL (backend/ingesta/nowcast.py).
 
+La última emisión sin el visor (verificado el 21-12-2026). www.senamhi.gob.pe no deja conectar desde
+fuera del Perú (Railway, São Paulo) y la GeoServer sí, pero ninguna de sus capas dice cuál es la
+última: las de g_nowcasting_desc_electrica no traen fecha, g_nowcasting:descargas_electricas quedó en
+mayo y el GetCapabilities no declara tiempos. Se pregunta fichero por fichero, de la hora más nueva a
+la más vieja (candidatas y existe): las emisiones van en minutos múltiplos de 10, y uno que no existe
+responde una colección vacía de 71 bytes, no un error. Cada pregunta tarda ~0,2 s. SENAMHI carga los
+tres ficheros seguidos (análisis, +1 h, +2 h) y cada uno entero (el mismo conteo recién publicado que
+9 min después), ~16 min después de T y a la vez que cambia el visor; guarda al menos 20 días.
+
 Trampas verificadas:
   - Sale cada 10 min, pero con huecos: el 22-09 hubo 90 emisiones de 124 posibles hasta las
-    20:40 y ninguna más hasta pasadas las 23:25. La tarea mide la edad de la emisión.
+    20:40 y ninguna más hasta pasadas las 23:25; el 19 y el 20-12, 143 de 144. La tarea mide la edad
+    de la emisión.
   - En WFS 2.0 el BBOX del CQL va en orden lat,lon, y en el orden inverso devuelve 0 elementos
     sin error: no se usa BBOX (se recorta en SQL) y se controla el orden de ejes del primer
     vértice (con los ejes invertidos cae fuera del dominio).
@@ -51,11 +61,16 @@ URL_VISOR = "https://www.senamhi.gob.pe/mapas/mapa-nowcasting/nowcasting-pronost
 WFS = "https://idesep.senamhi.gob.pe/geoserver/ows"
 CAPA = "g_nowcasting:view_nowcasting"
 PERU = (-81.4, -18.4, -68.6, 0.1)           # lon_min, lat_min, lon_max, lat_max (recorte y conteo)
-# El visor pesa ~48 KB; una respuesta filtrada, de 0,1 a 0,7 MB (256 elementos el 22-09 20:40).
+# El visor pesa ~58 KB; una respuesta filtrada, de 0,1 a 0,7 MB (256 elementos el 22-09 20:40).
 MAX_VISOR_BYTES, MAX_WFS_BYTES, MAX_FEATURES, PAUSA_S = 1 << 20, 10 << 20, 3000, 1.5
-# Intentos por pedido al WFS: el producto se renueva cada 10 min y la tarea tiene 240 s, así
-# que un pedido colgado no se reintenta tanto como en las demás fuentes (~1 min como máximo).
+# Intentos por pedido al WFS: el producto se renueva cada 10 min y la tarea tiene 240 s, así que un
+# pedido colgado no se reintenta tanto como en las demás fuentes. El visor se pide una sola vez: si no
+# responde, la emisión se busca en la GeoServer.
 INTENTOS_WFS = 2
+# Búsqueda sin el visor: cada cuántos minutos puede haber una emisión y hasta dónde se mira hacia atrás.
+# La más nueva publicada tiene de 16 a 28 min (sale de 16 a 17,5 min después de su hora, 21-12-2026): una
+# hora alcanza aunque falten tres seguidas.
+PASO_MIN, BUSCAR_MIN = 10, 60
 
 _VAR = re.compile(r'var\s+fichero\s*=\s*"nowcasting_(\d{8}-\d{4})_(?:analysis|forecast)_\d{8}-\d{4}_web"')
 _DATA = re.compile(r'data-fichero="nowcasting_(\d{8}-\d{4})_forecast_')
@@ -106,9 +121,18 @@ def ultima_emision(html: str) -> datetime:
 
 
 def emision_visor() -> datetime:
-    """Última emisión publicada (una petición al visor, ~48 KB)."""
-    datos = _http.con_reintentos(_http.get_bytes, URL_VISOR, MAX_VISOR_BYTES)
-    return ultima_emision(datos.decode("utf-8", "replace"))
+    """Última emisión publicada según el visor (una petición, ~58 KB, sin reintentos)."""
+    return ultima_emision(_http.get_bytes(URL_VISOR, MAX_VISOR_BYTES).decode("utf-8", "replace"))
+
+
+def candidatas(ahora: datetime) -> list[datetime]:
+    """
+    Horas de las que puede haber una emisión: cada PASO_MIN desde `ahora` hasta BUSCAR_MIN atrás, de la
+    más nueva a la más vieja (hora de Lima). Es una suposición sobre los nombres: existe() la comprueba.
+    """
+    t = ahora.astimezone(HORA_PERU).replace(second=0, microsecond=0)
+    t -= timedelta(minutes=t.minute % PASO_MIN)
+    return [t - timedelta(minutes=m) for m in range(0, BUSCAR_MIN + 1, PASO_MIN)]
 
 
 def ficheros(T: datetime) -> dict[int, str]:
@@ -140,8 +164,8 @@ def url_wfs(fichero: str, filtrado: bool = True) -> str:
     return WFS + "?" + urllib.parse.urlencode(params)
 
 
-def _coleccion(url: str) -> dict:
-    datos = _http.con_reintentos(_http.get_bytes, url, MAX_WFS_BYTES, intentos=INTENTOS_WFS)
+def _coleccion(url: str, intentos: int = INTENTOS_WFS) -> dict:
+    datos = _http.con_reintentos(_http.get_bytes, url, MAX_WFS_BYTES, intentos=intentos)
     try:
         return json.loads(datos.decode("utf-8", "replace"))
     except ValueError as e:   # excepción XML de GeoServer (llega con HTTP 200)
@@ -247,6 +271,22 @@ def parse_features(fc: dict, fichero: str) -> tuple[dict[int, list[dict]], datet
     return por_nivel, desde, hasta, descartados
 
 
+def _primer_elemento(fichero: str, intentos: int = INTENTOS_WFS) -> tuple[bool, datetime | None, datetime | None]:
+    """
+    (el fichero existe, fecha1, fecha2) con la consulta sin filtro: un elemento, sin geometría. Una
+    colección vacía es "no existe"; una respuesta que no es una colección, ValueError.
+    """
+    fc = _coleccion(url_wfs(fichero, filtrado=False), intentos)
+    _, desde, hasta, _ = parse_features(fc, fichero)
+    hay = any(isinstance(f, dict) and (f.get("properties") or {}).get("fichero") == fichero for f in fc["features"])
+    return hay, desde, hasta
+
+
+def existe(T: datetime) -> bool:
+    """¿La GeoServer ya tiene la emisión T? Pregunta por el +1 h, el que el mapa muestra por defecto."""
+    return _primer_elemento(ficheros(T)[60])[0]
+
+
 def producto(T: datetime, h: int) -> Producto:
     """
     Manchas de nivel 1 a 3 del horizonte h (0, 60 o 120 min) de la emisión T. Una o dos
@@ -254,14 +294,20 @@ def producto(T: datetime, h: int) -> Producto:
     respuesta no se entiende o faltan fecha1 / fecha2 (en h=60 se usa [T, T+60]).
     """
     fichero = ficheros(T)[h]
-    por_nivel, desde, hasta, descartados = parse_features(_coleccion(url_wfs(fichero)), fichero)
+    fc = _coleccion(url_wfs(fichero))
+    # totalFeatures es lo que la consulta encontró (176 de 176 en el +1 h de las 22:40 del 21-12-2026): con
+    # menos elementos vino recortada y faltarían manchas. La consulta sin filtro pide uno (count) a propósito.
+    total = fc.get("totalFeatures") if isinstance(fc, dict) else None
+    if type(total) is int and isinstance(fc.get("features"), list) and total > len(fc["features"]):
+        raise ValueError(f"{fichero}: el WFS trajo {len(fc['features'])} de {total} elementos; la respuesta vino "
+                         "recortada")
+    por_nivel, desde, hasta, descartados = parse_features(fc, fichero)
     if not por_nivel:
-        # Vacía con filtro: sin lluvia moderada o más fuerte, o el fichero aún no existe.
+        # Vacía con filtro: sin lluvia moderada o más fuerte, o el fichero aún no existe. Un solo intento:
+        # la GeoServer acaba de responder y así un producto no pasa de ~2 min (ingesta/nowcast.py).
         pausa()
-        fc = _coleccion(url_wfs(fichero, filtrado=False))
-        _, desde, hasta, _ = parse_features(fc, fichero)
-        if not any(isinstance(f, dict) and (f.get("properties") or {}).get("fichero") == fichero
-                   for f in fc["features"]):
+        hay, desde, hasta = _primer_elemento(fichero, intentos=1)
+        if not hay:
             raise ProductoNoPublicado(f"SENAMHI aún no publica {fichero}")
     if desde is None or hasta is None:
         if h != 60:

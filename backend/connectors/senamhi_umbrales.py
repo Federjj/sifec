@@ -10,9 +10,10 @@ Tres productos:
                                     relativas monitoreo_meteorologico:prec_1 (ayer) y
                                     prec_1_ac07d.
   3. huella_prec_1()             -> huella de los valores de la capa WFS
-                                    monitoreo_meteorologico:prec_1_all_points (las 546
-                                    estaciones con que se interpola prec_1; ~60 KB pidiendo solo
-                                    estacion y prec). Sirve para saber si prec_1 cambió de día.
+                                    monitoreo_meteorologico:prec_1_all_points (las
+                                    estaciones con que se interpola prec_1: 546 en 09-2026 y ~60 KB,
+                                    320 el 21-12-2026 y 36 KB, pidiendo solo estacion y prec).
+                                    Sirve para saber si prec_1 cambió de día.
 
 Campos de la capa (no hay documentación publicada: el GetCapabilities solo dice "UMBRALES DE
 PRECIPITRACION - PERU" y el DescribeFeatureType da nombres y tipos; verificados en vivo el

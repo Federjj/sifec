@@ -4,14 +4,20 @@ Avisos oficiales de SENAMHI: áreas sombreadas en el mapa y alertas por departam
 La tarea 'avisos' (cada hora) llama a actualizar(), que:
   1. Lee la tabla de avisos meteorológicos y se queda con los emitidos o vigentes (sin los
      cancelados, los terminados ni los originales de una actualización vigente: "(ACTUALIZACIÓN
-     DEL AVISO 373)" reemplaza al 373, que puede seguir listado a la vez).
-  2. Baja por WFS los polígonos de cada aviso nuevo, guardado hace más de REFRESCO_HORAS o
-     de lluvia sin ícono (guardado antes de la migración de íconos): el polígono de un aviso
-     no cambia una vez emitido (las correcciones salen con otro número) y la GeoServer es
-     lenta (un aviso de temperatura pesa 1,3 MB por día). Si a alguno de esos le falta el
-     párrafo general o, si es de lluvia, el de algún día, lee la página de avisos vigentes
-     (una vez, opcional; si cae se usan los textos guardados). Un texto que falta se reintenta
-     así cada REFRESCO_HORAS, no en cada corrida.
+     DEL AVISO 373)" reemplaza al 373, que puede seguir listado a la vez). La tabla es la lista de
+     la API; si la API no responde (desde fuera del Perú no deja conectar) o su lista no trae ningún
+     aviso sin terminar, la arma la GeoServer en la misma corrida (fuente.tabla_respaldo, ver
+     "Respaldo" abajo).
+  2. Baja por WFS los polígonos de cada aviso nuevo, guardado hace más de REFRESCO_HORAS, de
+     lluvia sin ícono (guardado antes de la migración de íconos) o, con la API, guardado con un
+     título provisional del respaldo: el polígono de un aviso no cambia una vez emitido (las
+     correcciones salen con otro número) y la GeoServer es lenta (un aviso de temperatura pesa
+     1,3 MB por día). Pasados PLAZO_S desde el inicio de la corrida no se empieza otro aviso, ni
+     un pedido que colgado no dejaría escribir antes del soft limit de la tarea (LIMITE_S): lo
+     suyo se conserva y queda como falla 'aviso N'. Con
+     la API, si a alguno de esos le falta el párrafo general o, si es de lluvia, el de algún día,
+     lee la página de avisos vigentes (una vez, opcional; si cae se usan los textos guardados). Un
+     texto que falta se reintenta así cada REFRESCO_HORAS, no en cada corrida.
   3. Baja el aviso de lluvia de 24 h (siempre, cambia cada día).
   4. En una transacción (con un candado para que dos corridas no se pisen): reemplaza en
      aviso_senamhi lo de las fuentes que respondieron (la geometría se une por nivel y se
@@ -45,7 +51,8 @@ original se queda hasta que se pueda). Si la actualización empieza otro día, d
 SENAMHI sigue listando) se borran solo los mapas que terminan después de ese inicio: el de hoy
 sigue siendo el aviso oficial hasta su fin (en 2024 y 2025, 3 de las 13 actualizaciones salieron
 así, con el original de nivel naranja en curso y la actualización para el día siguiente). Un aviso
-que la tabla da por cancelado se borra aunque la tabla no se haya leído entera. Las alertas viven
+que la tabla da por cancelado se borra aunque la tabla no se haya leído entera. La tabla del respaldo
+nunca cuenta como entera: lo guardado que la GeoServer no trae se queda hasta su fin. Las alertas viven
 lo mismo que sus polígonos: en cada corrida se borran todas las de la tarea y se vuelven a escribir
 desde las áreas de lluvia que quedaron en aviso_senamhi (fin > now(), lo mismo que muestra
 aviso_vigente). Con la tabla caída se quedan las de los avisos que se quedan; las de un aviso
@@ -65,6 +72,26 @@ tabla estacion con departamento y punto; None si no tiene, como el Callao) y en_
 contiene su ciudad de referencia o pasa a RADIO_CAPITAL_M o menos. El detalle dice el día y el
 nivel ("Lluvias de nivel rojo el domingo 20 dic.") y el texto general del aviso.
 
+Respaldo (via 'geoserver'; ver tabla_respaldo en backend/connectors/senamhi_avisos.py). Si la tabla
+de la GeoServer se armó entera, la corrida no tiene falla: la nota va a 'avisos' (la web lee las
+fallas y avisaría "SIFEC no pudo leer los avisos" sin motivo); si también falla, las fallas de
+siempre ('tabla', o 'tabla incompleta' si la API trajo algo). Lo que cambia con el respaldo:
+  - Los avisos nuevos llevan un título provisional con su tipo ("PRECIPITACIONES (TÍTULO
+    PROVISIONAL)") y el enlace a la lista de avisos del observatorio, sin textos oficiales; los ya
+    guardados conservan los suyos. Cuando la API vuelve, los de título provisional se vuelven a
+    bajar enteros: misma clave en aviso_senamhi, así que no se duplica nada.
+  - No se piden textos ni detalles a la API. Los departamentos de cada mapa de lluvia salen de
+    view_aviso_aux (los mismos que nombra el detalle de la API).
+  - Lo guardado no se borra porque la GeoServer no lo traiga (tabla nunca entera); un aviso
+    cancelado (pub 4) sí se borra. Un mapa que SENAMHI dio por reemplazado (pub 5) se deja de
+    mostrar cuando los avisos que pueden reemplazarlo ya están en el mapa, como el original de una
+    actualización (_decidir_respaldo); los avisos se recorren del número mayor al menor para saberlo.
+  - Un aviso que puede ser un borrador (solo filas pub 1, posterior al último publicado) se muestra
+    cuando empieza su día o si sigue así ESPERA_SIN_CONFIRMAR (puede ser un aviso publicado sin la
+    marca: 41 de 2023 a 2026, y ningún borrador quedó sin publicarse); antes, solo una nota. La hora
+    en que se vio primero se guarda en el latido (sin_confirmar) y se lee en la corrida siguiente
+    (SQL_SIN_CONFIRMAR); una corrida sin el respaldo la conserva.
+
 Resumen del latido 'avisos':
   vigentes      números emitidos o vigentes según la tabla (None si la tabla no respondió)
   bajados       avisos cuyos polígonos se bajaron en esta corrida
@@ -73,9 +100,13 @@ Resumen del latido 'avisos':
   lluvia24h     fecha del aviso de 24 h vigente (None si no hay o si no respondió)
   alertas       alertas escritas (una por aviso, mapa, departamento y nivel)
   parciales     fallas que no frenan nada (fuente.parciales(): detalles de otros avisos para los
-                textos, mapas armados porque el detalle no respondió); el detalle va en 'avisos'
-  fallas        'tabla', 'tabla incompleta', 'aviso N' (WFS caído o sin polígonos), 'lluvia24h',
-                'migracion' (falta la tabla)
+                textos, mapas armados porque el detalle no respondió, departamentos de
+                view_aviso_aux); el detalle va en 'avisos'
+  via           de dónde salió la tabla: 'api', 'geoserver' (respaldo) o None (de ninguna)
+  sin_confirmar {"2026-532": hora ISO en que se vio primero} de los avisos que pueden ser
+                borradores, también los que ya se muestran (solo con el respaldo; {} con la API)
+  fallas        'tabla', 'tabla incompleta', 'aviso N' (WFS caído o sin polígonos, o no se pidió
+                por el PLAZO_S o el plazo de los pedidos), 'lluvia24h', 'migracion' (falta la tabla)
   avisos        detalle: errores, polígonos descartados, actualizaciones, aviso de 24 h
                 desactualizado o que aún no empieza, página de textos caída, migración de íconos
                 pendiente, las fallas parciales, departamentos con estaciones en un área que el
@@ -91,10 +122,12 @@ Corrida suelta, dentro del contenedor worker:
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from time import monotonic
 from typing import NamedTuple
 
 from backend.connectors import senamhi_avisos as fuente
@@ -109,6 +142,22 @@ log = logging.getLogger(__name__)
 
 TOLERANCIA_GRADOS = 0.005     # simplificación de los polígonos (~550 m)
 REFRESCO_HORAS = 6            # un aviso ya guardado se vuelve a bajar pasado este tiempo
+# No se empieza a bajar otro aviso pasado este tiempo desde el inicio de la corrida (una normal tarda
+# menos de un minuto; sin la API, ~30 s más: ~22 s de la API que no deja conectar y la tabla del
+# respaldo, de 6 a 11 s el 21-12-2026).
+PLAZO_S = 240
+# Y ningún pedido se empieza si colgado (fuente.peor_s: hasta ~126 s, cada intento con 10 s para
+# conectar y 30 para leer) terminaría después de LIMITE_S - ESCRITURA_S desde el arranque; hasta el
+# último aviso, además, se le guarda su lugar al de 24 h (fuente.plazo_pedidos). Así la escritura
+# empieza a lo sumo a los 530 s y cabe antes del soft limit de backend/tareas.py (LIMITE_S). Sin ese
+# plazo, con la GeoServer colgada, el último aviso (view_aviso_aux y su primer mapa, ~252 s) y el de
+# 24 h (~126 s) llevaban la escritura a los ~617 s: pasado el soft, la corrida no dejaba ni su latido.
+LIMITE_S = 600
+ESCRITURA_S = 70              # la transacción de escritura, con el candado
+_reloj = monotonic            # las pruebas lo reemplazan
+# Un posible borrador (solo filas pub 1) que sigue así este tiempo ya no parece uno y se muestra: los
+# del 21-12-2026 salieron a los 50 a 110 min (ver el respaldo en el docstring del conector).
+ESPERA_SIN_CONFIRMAR = timedelta(hours=3)
 REF_24H = "SENAMHI lluvia 24h"
 NIVEL_ALERTA = {2: "aviso", 3: "alerta", 4: "emergencia"}
 RADIO_CAPITAL_M = 2_000       # el área llega a la ciudad de referencia: la contiene o pasa a 2 km o menos
@@ -142,22 +191,28 @@ SQL_HAY_TABLA = (
 )
 AVISO_SIN_TABLA = "aviso_senamhi: falta la tabla (migración pendiente); no se consultó ni se guardó nada"
 AVISO_SIN_ICONOS = "aviso_senamhi: falta la migración de íconos; se guardan sin íconos"
-# Avisos guardados (para no volver a bajarlos): año, número, captura, párrafo general,
-# párrafos por día ({"1": "El miércoles 23..."}) y si es de lluvia y no tiene ícono (se guardó
-# antes de la migración de íconos): ese se vuelve a bajar aunque sea reciente. Uno guardado
-# después siempre tiene ícono (gota, si no se leyó su párrafo general): no se mira la lectura,
-# porque un aviso cuyo párrafo no está en la página se volvería a pedir al WFS cada hora durante
-# toda su vigencia; sus textos se reintentan cada REFRESCO_HORAS, con los polígonos.
+# Avisos guardados (para no volver a bajarlos): año, número, captura, párrafo general, título,
+# enlace, emisión y mapas (lo que el respaldo conserva), párrafos por día ({"1": "El miércoles
+# 23..."}) y si es de lluvia y no tiene ícono (se guardó antes de la migración de íconos): ese se
+# vuelve a bajar aunque sea reciente. Uno guardado después siempre tiene ícono (gota, si no se leyó
+# su párrafo general): no se mira la lectura, porque un aviso cuyo párrafo no está en la página se
+# volvería a pedir al WFS cada hora durante toda su vigencia; sus textos se reintentan cada
+# REFRESCO_HORAS, con los polígonos.
 SQL_PREVIOS = (
-    "select anio, numero, min(ts_captura), max(descripcion), "
+    "select anio, numero, min(ts_captura), max(descripcion), max(titulo), max(url), max(emision), "
+    "array_agg(distinct mapa order by mapa), "
     "coalesce(jsonb_object_agg(mapa, texto_dia) filter (where texto_dia is not null), '{}'::jsonb), "
     "bool_or(tema = 'lluvia' and icono is null) "
     "from aviso_senamhi where tipo = 'meteorologico' and fin > now() group by anio, numero"
 )
 SQL_PREVIOS_V1 = (   # sin la migración de íconos
-    "select anio, numero, min(ts_captura), max(descripcion) from aviso_senamhi "
+    "select anio, numero, min(ts_captura), max(descripcion), max(titulo), max(url), max(emision), "
+    "array_agg(distinct mapa order by mapa) from aviso_senamhi "
     "where tipo = 'meteorologico' and fin > now() group by anio, numero"
 )
+# Con el respaldo: cuándo se vio primero cada aviso que puede ser un borrador (lo guardó el latido
+# anterior; ver ESPERA_SIN_CONFIRMAR).
+SQL_SIN_CONFIRMAR = "select resumen -> 'sin_confirmar' from latido where servicio = 'avisos'"
 # Candado de la transacción de escritura: la tabla alerta no tiene clave única, así que dos
 # corridas a la vez (beat + una corrida suelta) duplicarían las alertas. Se suelta al commit.
 SQL_CANDADO = "select pg_advisory_xact_lock(hashtext('avisos'))"
@@ -529,6 +584,14 @@ class Guardado(NamedTuple):
     general: str | None          # párrafo general
     dias: dict[int, str]         # mapa -> párrafo de ese día
     incompleto: bool             # de lluvia y sin ícono (anterior a la migración): se vuelve a bajar
+    titulo: str | None = None    # el oficial, o el provisional del respaldo
+    url: str | None = None
+    emision: date | None = None
+    mapas: tuple[int, ...] = ()  # mapas que aún no terminan
+
+    @property
+    def provisional(self) -> bool:
+        return fuente.MARCA_PROVISIONAL in (self.titulo or "")
 
 
 def _previos() -> tuple[dict[tuple[int, int], Guardado], bool] | None:
@@ -542,17 +605,121 @@ def _previos() -> tuple[dict[tuple[int, int], Guardado], bool] | None:
         con_iconos = bool(fila[1])
         cur.execute(SQL_PREVIOS if con_iconos else SQL_PREVIOS_V1)
         previos = {}
-        for anio, numero, ts, general, *resto in cur.fetchall():
+        for anio, numero, ts, general, titulo, url, emision, mapas, *resto in cur.fetchall():
             dias, incompleto = resto or ({}, False)
             previos[(anio, numero)] = Guardado(ts, general, {int(m): t for m, t in (dias or {}).items()},
-                                               bool(incompleto))
+                                               bool(incompleto), titulo, url, emision, tuple(mapas or ()))
         return previos, con_iconos
 
 
 def _resumen(fallas: list[str], avisos: list[str], **datos) -> dict:
     base = {"vigentes": None, "bajados": [], "reusados": [], "areas": 0, "lluvia24h": None, "alertas": 0,
-            "parciales": 0, "lectura": None}
+            "parciales": 0, "lectura": None, "via": None, "sin_confirmar": {}}
     return {**base, **datos, "fallas": fallas, "avisos": avisos}
+
+
+def _reciente(g: Guardado | None, ahora: datetime) -> bool:
+    """Con la API: lo guardado sirve si es de hace menos de REFRESCO_HORAS, tiene ícono (si es de
+    lluvia) y su título es el oficial (uno provisional del respaldo se vuelve a bajar con lo de la API)."""
+    return (g is not None and ahora - g.ts < timedelta(hours=REFRESCO_HORAS) and not g.incompleto
+            and not g.provisional)
+
+
+def _vistos_antes() -> dict[str, str]:
+    """{"2026-532": hora ISO} del latido anterior (sin_confirmar); {} si no hay o no se pudo leer."""
+    try:
+        with conectar() as conn, conn.cursor() as cur:
+            cur.execute(SQL_SIN_CONFIRMAR)
+            fila = cur.fetchone()
+    except Exception as e:
+        log.warning("Avisos SENAMHI: sin el latido anterior: %s", _error(e))
+        return {}
+    vistos = fila[0] if fila and isinstance(fila[0], dict) else {}
+    return {k: v for k, v in vistos.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _sin_confirmar(tabla: fuente.TablaAvisos, ahora: datetime, avisos: list[str]) -> dict[str, str]:
+    """
+    {"2026-532": hora ISO en que se vio primero} de los avisos del respaldo que pueden ser borradores
+    (TablaAvisos.sin_confirmar), para el latido. Uno se muestra (pasa a tabla.avisos, y lo que no se
+    entendió de él a tabla.problemas) cuando empieza su día o si sigue así ESPERA_SIN_CONFIRMAR: de 2023
+    a 2026 SENAMHI publicó 41 avisos solo con filas pub 1 (7 en 2026; el 334, una nevada del 23 al 24 de
+    agosto, habría quedado oculto 41 de sus 48 h esperando al 335, emitido el 24 a las 16:34) y ningún
+    borrador quedó sin publicarse (los números de la API no tienen huecos). Antes de eso es solo una
+    nota en `avisos`. Con la tabla incompleta, los del latido anterior que esta vez no se vieron
+    conservan su hora: pueden estar entre los números que no se leyeron.
+    """
+    incompleta = bool(tabla.problemas)
+    if not (tabla.sin_confirmar or incompleta):
+        return {}
+    antes = _vistos_antes()
+    out: dict[str, str] = dict(antes) if incompleta else {}
+    for a in tabla.sin_confirmar:
+        clave = f"{a.anio}-{a.numero}"
+        try:
+            desde = min(datetime.fromisoformat(antes[clave]), ahora)
+        except (KeyError, TypeError, ValueError):
+            desde = ahora
+        if desde.tzinfo is None:
+            desde = ahora
+        out[clave] = desde.isoformat()
+        texto = (f"aviso {a.numero} ({a.titulo}, del {_dia(a.inicio)} al {_dia(a.fin)}) solo trae filas sin la marca "
+                 "de publicado y es posterior al último publicado")
+        empezo = a.inicio_utc <= ahora
+        if empezo or ahora - desde >= ESPERA_SIN_CONFIRMAR:
+            visto = desde.astimezone(HORA_PERU)
+            por = "ya empezó su día" if empezo else f"sigue así desde las {visto:%H:%M} del {_dia(visto)}"
+            tabla.avisos.append(a)
+            tabla.problemas += tabla.problemas_sin_confirmar.get((a.anio, a.numero), [])
+            avisos.append(f"tabla de avisos: {texto}, pero {por}: se muestra (puede ser un aviso publicado sin la "
+                          "marca)")
+        else:
+            avisos.append(f"tabla de avisos: {texto}: puede ser un borrador y aún no se muestra")
+    return out
+
+
+def _decidir_respaldo(a: fuente.Aviso, g: Guardado | None, listos: set[tuple[int, int]], ahora: datetime,
+                      avisos: list[str]) -> tuple[str, fuente.Aviso]:
+    """
+    Con el respaldo, qué hacer con un aviso de la tabla: 'bajar' (los mapas que se muestran, en
+    mapas_vistos), 'reusar' (lo guardado sirve), 'retirar' (todos sus mapas que siguen fueron
+    reemplazados o cancelados: se borra, como el original de una actualización) o 'nada' (sin mapas que
+    mostrar ni nada guardado). Un mapa reemplazado (pub 5) se sigue mostrando mientras alguno de los
+    avisos que pueden reemplazarlo no esté en el mapa (`listos`: guardados o bajados en esta corrida) o
+    si ninguno lo cubre. Un mapa guardado que la GeoServer no trae no se borra: lo guardado se reusa.
+    Los mapas del respaldo son los de los días que no terminaron, como los guardados (fin > now()).
+    """
+    quedan = []
+    for m, candidatos in sorted(a.reemplazados.items()):
+        faltan = [n for anio, n in candidatos if (anio, n) not in listos]
+        if candidatos and not faltan:
+            continue
+        quedan.append(m)
+        por = (f"falta en el mapa el aviso {', '.join(map(str, faltan))}" if faltan else
+               "ningún aviso posterior del mismo tema cubre ese día")
+        avisos.append(f"aviso {a.numero} mapa {m}: SENAMHI lo dio por reemplazado (pub 5), pero se sigue mostrando: {por}")
+    mostrar = tuple(sorted({*(a.mapas_vistos or ()), *quedan}))
+    if not mostrar:
+        if a.reemplazados or a.mapas_cancelados:
+            nuevos = sorted({n for candidatos in a.reemplazados.values() for _, n in candidatos})
+            avisos.append(f"aviso {a.numero}: sin mapas vigentes" + (
+                f"; reemplazado (pub 5) por el aviso {', '.join(map(str, nuevos))}" if nuevos else "") + (
+                f"; mapas {', '.join(map(str, a.mapas_cancelados))} cancelados (pub 4)" if a.mapas_cancelados else ""))
+            return "retirar", a
+        avisos.append(f"aviso {a.numero}: sin mapas que mostrar" + ("; se conserva lo guardado" if g else ""))
+        return ("reusar" if g else "nada"), a
+    a = dataclasses.replace(a, mapas_vistos=mostrar)
+    if g is None:
+        return "bajar", a
+    guardados = set(g.mapas)
+    ausentes = guardados - {*mostrar, *a.reemplazados, *a.mapas_cancelados}
+    if ausentes:
+        avisos.append(f"aviso {a.numero}: la GeoServer no trae sus mapas guardados {', '.join(map(str, sorted(ausentes)))}; "
+                      "se conserva lo guardado")
+        return "reusar", a
+    if ahora - g.ts < timedelta(hours=REFRESCO_HORAS) and not g.incompleto and guardados == set(mostrar):
+        return "reusar", a
+    return "bajar", a
 
 
 def notas_lectura() -> dict:
@@ -605,8 +772,21 @@ def _fila_area(area: fuente.Area, aviso: fuente.Aviso | None, texto: fuente.Text
             "lectura": json.dumps(leido, ensure_ascii=False) if leido else None}
 
 
+def _plazo(arranque: float, reserva: float = 0.0) -> None:
+    """El plazo de los pedidos del conector: que terminen ESCRITURA_S antes de LIMITE_S, y `reserva` s antes."""
+    fuente.plazo_pedidos(LIMITE_S - ESCRITURA_S - reserva - (_reloj() - arranque))
+
+
 def actualizar(ahora: datetime | None = None) -> dict:
     """La tarea Celery la llama sin argumentos; `ahora` (UTC) es para las pruebas."""
+    try:
+        return _actualizar(ahora)
+    finally:
+        fuente.plazo_pedidos(None)   # el plazo es de esta corrida (tabla_avisos también lo borra)
+
+
+def _actualizar(ahora: datetime | None) -> dict:
+    arranque = _reloj()
     ahora = ahora or datetime.now(timezone.utc)
     hoy = ahora.astimezone(HORA_PERU).date()
     fallas: list[str] = []
@@ -623,32 +803,58 @@ def actualizar(ahora: datetime | None = None) -> dict:
         avisos.append(AVISO_SIN_ICONOS)
         log.warning("Avisos SENAMHI: %s", AVISO_SIN_ICONOS)
 
-    # 1) Qué avisos meteorológicos están emitidos o vigentes.
-    tabla = None
+    # 1) Qué avisos meteorológicos están emitidos o vigentes: la lista de la API o, si no responde (o
+    # no trae ningún aviso sin terminar), la tabla armada desde la GeoServer.
+    tabla, via, error_api = None, None, None
     try:
-        tabla = fuente.tabla_avisos(hoy)
-        if tabla.problemas:   # una fila activa ilegible o sin etiqueta: no se sabe si ese aviso sigue
-            fallas.append("tabla incompleta")
-            avisos += [f"tabla de avisos: {p}" for p in tabla.problemas]
+        tabla, via = fuente.tabla_avisos(hoy), "api"
     except Exception as e:
-        log.error("Avisos SENAMHI: no se pudo leer la tabla: %s", _error(e))
-        fallas.append("tabla")
-        avisos.append(f"tabla de avisos: {_error(e)}")
+        error_api = e
+        log.warning("Avisos SENAMHI: la API no dio la lista (%s); se arma desde la GeoServer", _error(e))
+    _plazo(arranque, reserva=fuente.peor_s())   # desde aquí, con el lugar del aviso de 24 h guardado
+    sin_confirmar: dict[str, str] = {}
+    if tabla is None or (tabla.problemas and not any(a.fin >= hoy for a in tabla.avisos)):
+        motivo = _error(error_api) if error_api else (
+            tabla.problemas[0] + (f" (y {len(tabla.problemas) - 1} más)" if len(tabla.problemas) > 1 else ""))
+        if error_api is None:
+            log.warning("Avisos SENAMHI: la lista de la API no trae avisos sin terminar (%s); se arma desde la GeoServer",
+                        motivo)
+        try:
+            respaldo = fuente.tabla_respaldo({k: fuente.Conocido(g.titulo, g.url, g.emision)
+                                              for k, g in previos.items() if g.titulo}, hoy)
+        except Exception as e:
+            log.error("Avisos SENAMHI: no se pudo leer la tabla (%s) ni armarla desde la GeoServer: %s", motivo, _error(e))
+            if tabla is None:
+                fallas.append("tabla")
+                avisos.append(f"tabla de avisos: {motivo}")
+            avisos.append(f"tabla de respaldo (GeoServer): {_error(e)}")
+            sin_confirmar = _vistos_antes()   # una corrida sin el respaldo no reinicia la hora en que se vio cada uno
+        else:
+            tabla, via = respaldo, "geoserver"
+            avisos.append(f"tabla de avisos: la API no la dio ({motivo}); se usa la armada desde la GeoServer")
+            avisos += respaldo.notas
+            sin_confirmar = _sin_confirmar(respaldo, ahora, avisos)
+    if tabla is not None and tabla.problemas:   # un aviso activo ilegible o sin etiqueta: no se sabe si sigue
+        fallas.append("tabla incompleta")
+        avisos += [f"tabla de avisos: {p}" for p in tabla.problemas]
     listados = [a for a in (tabla.avisos if tabla else []) if not a.cancelado and a.fin_utc > ahora]
     # Una actualización reemplaza a su original, que puede seguir listado como vigente: si se
     # quedara, habría polígonos y alertas duplicados, y los del original con el nivel viejo.
     reemplazos = {a.actualiza: a for a in listados if a.actualiza}
     activos = [a for a in listados if (a.anio, a.numero) not in reemplazos]
-    # Un aviso de lluvia guardado sin ícono se vuelve a bajar aunque sea reciente: así los
-    # guardados antes de la migración de íconos se completan solos.
-    reusar = [a for a in activos if (a.anio, a.numero) in previos
-              and ahora - previos[(a.anio, a.numero)].ts < timedelta(hours=REFRESCO_HORAS)
-              and not previos[(a.anio, a.numero)].incompleto]
-    bajar = [a for a in activos if a not in reusar]
+    if via == "geoserver":
+        # Lo que se reusa se decide aviso por aviso (_decidir_respaldo), del número mayor al menor: así,
+        # al llegar a un aviso con mapas reemplazados ya se sabe si se bajaron los que lo reemplazan.
+        reusar, bajar = [], sorted(activos, key=lambda a: (a.anio, a.numero), reverse=True)
+    else:
+        # Un aviso de lluvia guardado sin ícono se vuelve a bajar aunque sea reciente: así los
+        # guardados antes de la migración de íconos se completan solos.
+        reusar = [a for a in activos if _reciente(previos.get((a.anio, a.numero)), ahora)]
+        bajar = [a for a in activos if a not in reusar]
 
-    # 2) Textos oficiales (opcionales): la página de vigentes trae los de todos los avisos y se
-    # baja una sola vez, si a algún aviso que se va a bajar le falta el párrafo general o, si es
-    # de lluvia, el de alguno de sus días. Lo nuevo se suma a lo guardado; si la página cae,
+    # 2) Textos oficiales (opcionales, solo con la API): la página de vigentes trae los de todos los
+    # avisos y se baja una sola vez, si a algún aviso que se va a bajar le falta el párrafo general o,
+    # si es de lluvia, el de alguno de sus días. Lo nuevo se suma a lo guardado; si la página cae,
     # queda lo guardado.
     textos = {k: fuente.TextoAviso(g.general, dict(g.dias)) for k, g in previos.items()}
 
@@ -658,7 +864,7 @@ def actualizar(ahora: datetime | None = None) -> dict:
             return True
         return con_iconos and a.tema == "lluvia" and any(m not in t.dias for m in range(1, a.mapas + 1))
 
-    faltan = [a for a in bajar if a.url and falta_texto(a)]
+    faltan = [a for a in bajar if a.url and falta_texto(a)] if via == "api" else []
     if faltan:
         try:
             for clave, nuevo in fuente.textos(faltan[0].url).items():
@@ -674,8 +880,25 @@ def actualizar(ahora: datetime | None = None) -> dict:
     filas: list[dict] = []
     api: dict[tuple, tuple[str, ...] | None] = {}
     fallidos: list[fuente.Aviso] = []
+    bajados: list[fuente.Aviso] = []
+    retirados: list[fuente.Aviso] = []
+    listos = set(previos)   # respaldo: avisos que están en el mapa (guardados o bajados en esta corrida)
     notas = notas_lectura()
     for a in bajar:
+        if via == "geoserver":
+            decision, a = _decidir_respaldo(a, previos.get((a.anio, a.numero)), listos, ahora, avisos)
+            if decision == "retirar":   # se borra: ya no cubre a uno anterior que reemplace
+                retirados.append(a)
+                listos.discard((a.anio, a.numero))
+            if decision == "reusar":
+                reusar.append(a)
+            if decision != "bajar":
+                continue
+        if _reloj() - arranque > PLAZO_S:
+            fallidos.append(a)
+            fallas.append(f"aviso {a.numero}")
+            avisos.append(f"aviso {a.numero}: no se pidió (la tarea ya lleva más de {PLAZO_S} s)")
+            continue
         try:
             areas, descartados = fuente.areas_aviso(a)
             if not areas:   # areas_aviso ya falla con un mapa vacío; esto es por si acaso
@@ -686,6 +909,8 @@ def actualizar(ahora: datetime | None = None) -> dict:
             fallas.append(f"aviso {a.numero}")
             avisos.append(f"aviso {a.numero}: {_error(e)}")
             continue
+        bajados.append(a)
+        listos.add((a.anio, a.numero))
         if descartados:
             avisos.append(f"aviso {a.numero}: {descartados} polígonos descartados "
                           "(fechas fuera de la vigencia de la tabla o datos incompletos)")
@@ -704,8 +929,9 @@ def actualizar(ahora: datetime | None = None) -> dict:
     conservar_originales: list[tuple[int, int]] = []
     recortar_originales: list[dict] = []
     en_tabla = {(a.anio, a.numero) for a in listados}
+    fallidas = {(a.anio, a.numero) for a in fallidos}   # por clave: el respaldo pide una copia del aviso
     for clave, nueva in sorted(reemplazos.items()):
-        if nueva in fallidos and (nueva.anio, nueva.numero) not in previos:
+        if (nueva.anio, nueva.numero) in fallidas and (nueva.anio, nueva.numero) not in previos:
             conservar_originales.append(clave)
             if clave in previos:
                 avisos.append(f"aviso {clave[1]}: se conserva hasta que se pueda bajar su "
@@ -725,6 +951,7 @@ def actualizar(ahora: datetime | None = None) -> dict:
 
     # 4) Aviso de lluvia de 24 h.
     areas_24 = None
+    _plazo(arranque)
     try:
         areas_24 = fuente.aviso_24h(hoy)
     except Exception as e:
@@ -741,11 +968,12 @@ def actualizar(ahora: datetime | None = None) -> dict:
     parciales = fuente.parciales()
     avisos += parciales
 
-    # 5) Escritura, en una sola transacción. Con la tabla entera se sabe qué avisos ya no
-    # siguen; si no respondió (o una fila activa no se entendió), solo se reemplaza lo re-bajado
-    # y se borran los cancelados.
-    tabla_entera = tabla is not None and not tabla.problemas
-    borrar = [f"{a.anio}-{a.numero}" for a in bajar if a not in fallidos]
+    # 5) Escritura, en una sola transacción. Con la tabla entera de la API se sabe qué avisos ya
+    # no siguen; si no respondió (o una fila activa no se entendió), solo se reemplaza lo
+    # re-bajado y se borran los cancelados y los retirados. La del respaldo nunca cuenta como
+    # entera: un aviso que la GeoServer no trajo puede ser una respuesta vacía, no un fin.
+    tabla_entera = via == "api" and not tabla.problemas
+    borrar = [f"{a.anio}-{a.numero}" for a in bajados + retirados]
     borrar += [f"{anio}-{n}" for anio, n in borrar_originales + cancelados]
     conservar = [f"{a.anio}-{a.numero}" for a in fallidos + reusar]
     conservar += [f"{anio}-{n}" for anio, n in conservar_originales]
@@ -785,16 +1013,20 @@ def actualizar(ahora: datetime | None = None) -> dict:
         cur.execute(SQL_BORRAR_ALERTAS_AVISO, {"ref_24h": REF_24H, "conservar_24h": hasta_24})
         if alertas:
             cur.executemany(SQL_ALERTA_AVISO, alertas)
+        retirados_claves = {(a.anio, a.numero) for a in retirados}
         resumen = _resumen(
             fallas, avisos,
-            vigentes=[a.numero for a in activos] if tabla is not None else None,
-            bajados=[a.numero for a in bajar if a not in fallidos],
+            vigentes=([a.numero for a in activos if (a.anio, a.numero) not in retirados_claves]
+                      if tabla is not None else None),
+            bajados=[a.numero for a in bajados],
             reusados=[a.numero for a in reusar],
             areas=len(filas),
             lluvia24h=vigentes_24[0].inicio.astimezone(HORA_PERU).date().isoformat() if vigentes_24 else None,
             alertas=len(alertas),
             parciales=len(parciales),
             lectura=notas if con_iconos else None,
+            via=via,
+            sin_confirmar=sin_confirmar,
         )
         cur.execute(SQL_LATIDO, ("avisos", json.dumps(resumen)))
 
