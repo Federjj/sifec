@@ -29,7 +29,7 @@ const fila = (extra = {}) => ({
 });
 // dentro de una zona naranja (-77.2018, -10.8571, distrito Ambar)
 const AMBAR = { nivel: 3, color: "naranja", distancia_m: 0, departamento: "Lima", provincia: "Huaura", distrito: "Ambar" };
-const DATOS_355 = "Aviso N.° 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima).";
+const DATOS_355 = "Aviso N.º 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima).";
 const opciones = (extra = {}) => ({ ahora: AHORA, ...extra });
 
 test("dentro de una zona, con GPS: arriba, con el color del aviso, qué hacer, el distrito y que es aparte", () => {
@@ -154,7 +154,7 @@ test("sin zonas: 'de hoy' solo si el aviso es de hoy; antes de las 13:00 rige el
     { ahora: tarde, porGps: true }
   );
   assert.equal(hoy.frase, "El aviso de huaicos de SENAMHI de hoy no marca zonas.");
-  assert.equal(hoy.datos, "Aviso N.° 356, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).");
+  assert.equal(hoy.datos, "Aviso N.º 356, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).");
   assert.equal(hoy.lectura, "Leído a las 15:05.");
 });
 
@@ -256,13 +256,13 @@ test("fechas de otro día: hoy, ayer, mañana, otra fecha y otro año", () => {
     { ...fila({ estado: "sin_zonas" }), fecha: "2026-12-31", numero: 365, inicio: "2026-12-31T18:00:00Z", fin: "2027-01-01T18:00:00Z", leido_en: "2026-12-31T19:00:00Z" },
     { ahora: Date.parse("2026-12-31T20:00:00Z") }
   );
-  assert.equal(t.datos, "Aviso N.° 365, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).");
+  assert.equal(t.datos, "Aviso N.º 365, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).");
 });
 
 test("datos del aviso con lo que falte", () => {
   assert.equal(textoQuebrada(fila({ numero: null }), opciones()).datos, "Aviso de SENAMHI, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima).");
-  assert.equal(textoQuebrada(fila({ inicio: null }), opciones()).datos, "Aviso N.° 355, vigente hasta hoy a las 13:00 (hora de Lima).");
-  assert.equal(textoQuebrada(fila({ inicio: null, fin: null }), opciones()).datos, "Aviso N.° 355.");
+  assert.equal(textoQuebrada(fila({ inicio: null }), opciones()).datos, "Aviso N.º 355, vigente hasta hoy a las 13:00 (hora de Lima).");
+  assert.equal(textoQuebrada(fila({ inicio: null, fin: null }), opciones()).datos, "Aviso N.º 355.");
   assert.equal(textoQuebrada(fila({ numero: null, inicio: null, fin: null }), opciones()).datos, null);
   assert.equal(textoQuebrada(fila({ leido_en: null }), opciones()).lectura, null);
   assert.equal(textoQuebrada(fila({ leido_en: null }), opciones()).lecturaVieja, false);

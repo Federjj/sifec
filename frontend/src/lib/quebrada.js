@@ -110,11 +110,11 @@ function momentoLeido(fecha, hoy) {
   return m?.startsWith("hoy ") ? m.slice(4) : m;
 }
 
-// "Aviso N.° 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima)."
+// "Aviso N.º 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima)."
 function datosAviso(f, hoy) {
   const desde = momentoAviso(f.inicio, hoy);
   const hasta = momentoAviso(f.fin, hoy);
-  const nombre = f.numero != null ? `Aviso N.° ${f.numero}` : "Aviso de SENAMHI";
+  const nombre = f.numero != null ? `Aviso N.º ${f.numero}` : "Aviso de SENAMHI";
   if (desde && hasta) return `${nombre}, vigente desde ${desde} hasta ${hasta} (hora de Lima).`;
   if (hasta) return `${nombre}, vigente hasta ${hasta} (hora de Lima).`;
   return f.numero != null ? `${nombre}.` : null;

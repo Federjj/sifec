@@ -273,16 +273,16 @@ function porQue(estado, caudal, senamhi = null) {
   }
   if (tonoZona(estado, senamhi) === "sin_dato") {
     const deSenamhi = lineaSenamhiGris(senamhi);
-    return `<p>${esc(motivoGris({ zona: estado, caudal }).texto)}${deSenamhi ? ` ${esc(deSenamhi)}` : ""} No hay avisos de lluvia fuerte en su cuenca.</p>`;
+    return `<p>${esc(motivoGris({ zona: estado, caudal }).texto)}${deSenamhi ? ` ${esc(deSenamhi)}` : ""} No rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`;
   }
   if (azulPorSenamhi(estado, senamhi))
-    return `<p>${esc(lineaSenamhiAzul({ zona: estado, caudal, senamhi }).texto)} No hay avisos de lluvia fuerte en su cuenca.</p>`;
+    return `<p>${esc(lineaSenamhiAzul({ zona: estado, caudal, senamhi }).texto)} No rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`;
   const t = estado.t;
   const cuando = (lecturaRio(caudal) ?? "").replace(/\s*\(ANA\)$/, "");
   const medida = `${num(caudal.valor)} ${caudal.unidad}${cuando ? `, ${cuando}` : ""}`;
   return t && !t.bajo && t.estado === "normal"
-    ? `<p>El río estaba tranquilo en la última medición de ANA (${esc(medida)}) y no hay avisos de lluvia fuerte en su cuenca.</p>`
-    : `<p>En la última medición de ANA el río llevaba ${esc(medida)}, sin señales de crecida, y no hay avisos de lluvia fuerte en su cuenca.</p>`;
+    ? `<p>El río estaba tranquilo en la última medición de ANA (${esc(medida)}) y no rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`
+    : `<p>En la última medición de ANA el río llevaba ${esc(medida)}, sin señales de crecida, y no rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`;
 }
 
 // "a 850 m" o "a 4,8 km" (lib/formato.js km: el mismo redondeo que "Tu zona ahora")
