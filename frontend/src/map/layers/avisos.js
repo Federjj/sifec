@@ -1,5 +1,5 @@
 import L from "leaflet";
-import { Megaphone } from "lucide-react";
+import { Megaphone, Thermometer } from "lucide-react";
 import { getAvisosVigentes, getLatido } from "@/lib/queries";
 import { fechaPeru } from "@/lib/tiempo";
 import { dentroDe } from "@/lib/geo";
@@ -11,19 +11,25 @@ import { AVISO_ARO } from "../palette";
 import { FUENTE_SENAMHI } from "../senamhi";
 import { avisosSinConfirmar, fallasCapa, notaCapa, notaConFallas, notaSinAvisos } from "../saludCapas";
 
-// Avisos oficiales de SENAMHI como áreas sombreadas: los meteorológicos (lluvia, heladas,
-// viento...) y el de lluvia acumulada en 24 h. Los trae el worker (tarea 'avisos') a la tabla
-// aviso_senamhi; los polígonos van simplificados, así que se rotulan como "basado en el
-// aviso de SENAMHI" y enlazan al aviso original (lo piden sus términos de uso).
+// Avisos oficiales de SENAMHI como áreas sombreadas, en dos capas con la misma carga y el mismo dibujo:
+//   avisos       los de lluvia (también el de lluvia acumulada en 24 h) y los de tipo desconocido;
+//                encendida de entrada
+//   avisosClima  los de calor, frío (heladas, friaje) y viento; apagada de entrada, para que sus
+//                áreas no tapen las de lluvia. El nivel de tu zona no los mira: de los avisos, solo
+//                cuentan los de lluvia (lib/zonaAhora.js).
+// Los trae el worker (tarea 'avisos') a la tabla aviso_senamhi; los polígonos van simplificados, así
+// que se rotulan como "basado en el aviso de SENAMHI" y enlazan al aviso original (lo piden sus
+// términos de uso).
 //
 // El relleno va en un pane por nivel (aviso2, aviso3, aviso4) con la transparencia en el pane y
-// no en cada área: dos avisos amarillos que se superponen no se ven naranja. Encima, por cada
-// parte grande de cada aviso, una insignia (disco blanco con aro del color del nivel y el glifo
-// del fenómeno) que acomoda map/acomodo.js; sin la migración de íconos (anclas) no hay insignias.
+// no en cada área: dos avisos amarillos que se superponen no se ven naranja. Encima, el borde de
+// 1,5 px del color del nivel y, por cada parte grande de cada aviso, una insignia (cuadrado del color
+// del nivel con el glifo del fenómeno) que acomoda map/acomodo.js; sin la migración de íconos
+// (anclas) no hay insignias. Los colores son los de la paleta (map/palette.js AVISO_ARO).
 const NIVELES = {
-  2: { color: "#EBEB3B", nombre: "amarillo", label: "Amarillo (nivel 2 de 4)" },
-  3: { color: "#F58E27", nombre: "naranja", label: "Naranja (nivel 3 de 4)" },
-  4: { color: "#DB0404", nombre: "rojo", label: "Rojo (nivel 4 de 4, el más grave)" },
+  2: { nombre: "amarillo", label: "Amarillo (nivel 2 de 4)" },
+  3: { nombre: "naranja", label: "Naranja (nivel 3 de 4)" },
+  4: { nombre: "rojo", label: "Rojo (nivel 4 de 4, el más grave)" },
 };
 
 // Selector de día compartido con el pronóstico (vinculo "dia": elegir uno cambia los dos).
@@ -48,11 +54,15 @@ function ventana(opcion, ahora = Date.now()) {
 
 const TEMAS = { lluvia: "de lluvia", calor: "de calor", frio: "de frío", viento: "de viento", otro: "de otro tipo" };
 
-// Qué insignia gana un lugar: el nivel más alto; en el mismo nivel, la del aviso meteorológico
-// antes que la de 24 h y la parte más grande primero.
-const BASE_PRIORIDAD = { 4: 900, 3: 850, 2: 800 };
+// Qué insignia gana un lugar: el nivel más alto; en el mismo nivel, la de lluvia antes que las de
+// temperatura y viento (con las dos capas encendidas la lluvia no queda tapada), el aviso
+// meteorológico antes que el de 24 h y la parte más grande primero.
+const BASE_PRIORIDAD = { 4: 1000, 3: 900, 2: 800 };
 const prioridad = (a, ancla) =>
-  BASE_PRIORIDAD[a.nivel] + (a.tipo === "lluvia24h" ? 0 : 25) + Math.min(24, Math.log10(1 + (ancla.km2 ?? 0)) * 4);
+  BASE_PRIORIDAD[a.nivel] +
+  (temaAviso(a) === "lluvia" ? 50 : 0) +
+  (a.tipo === "lluvia24h" ? 0 : 25) +
+  Math.min(24, Math.log10(1 + (ancla.km2 ?? 0)) * 4);
 
 // Borde exterior de la parte `parte` (desde 1) del MultiPolygon, en el mismo orden que las anclas.
 function anilloDe(g, parte) {
@@ -74,36 +84,30 @@ function unoPorAviso(filas) {
   return [...porClave.values()].sort((x, y) => y.nivel - x.nivel || noEsLluvia(x) - noEsLluvia(y) || es24h(x) - es24h(y));
 }
 
-export default {
-  id: "avisos",
-  grupo: "Alertas y avisos",
-  label: "Avisos de SENAMHI (lluvia, calor, frío, viento)",
-  Icon: Megaphone,
-  insignia: "Oficial",
-  defaultVisible: true,
-  refreshMs: 15 * 60_000,
-  opciones: OPCIONES_DIA,
-  legend: [
-    ...Object.values(NIVELES).map(({ color, label }) => ({ color, label, zona: true })),
-    { forma: "insignia", glifo: "gota", color: AVISO_ARO[2], label: "Lluvia: puede llover en algún momento en la zona" },
-    { forma: "insignia", glifo: "gota_rayo", color: AVISO_ARO[2], label: "Lluvia con rayos en toda la zona (habitual en sierra y selva)" },
-    { forma: "insignia", glifo: "copo", color: AVISO_ARO[2], label: "Nevada en las partes altas" },
-    { forma: "insignia", glifo: "termometro", color: AVISO_ARO[2], label: "Calor o frío" },
-    { forma: "insignia", glifo: "viento", color: AVISO_ARO[2], label: "Viento" },
-  ],
-  fuente:
-    "Áreas basadas en los avisos oficiales de SENAMHI (simplificadas). El ícono marca la zona del aviso, no el lugar " +
-    "exacto donde lloverá; si solo ves la gota, abre el aviso: puede mencionar rayos para una parte.",
-  // con el latido del worker: si el lector de avisos falló, la nota no dice "No hay avisos" (las
-  // fallas son textos cortos: la huella de MapView cambia solo si cambia lo que dicen); sin latido
-  // de los avisos (no se pudo pedir o la tarea no corrió), tampoco lo afirma
-  load: () =>
-    Promise.all([getAvisosVigentes(), getLatido().catch(() => null)]).then(([avisos, latido]) => ({
-      avisos: avisos ?? [],
-      fallas: fallasCapa(latido, "avisos"),
-      sinConfirmar: avisosSinConfirmar(latido),
-    })),
-  render(group, { avisos, fallas = [], sinConfirmar = false }, { opcion, map, acomodo }) {
+// Lo que dejó dibujado cada capa de avisos, por mapa: al tocar un área se listan los avisos de las
+// dos capas encendidas que cubren ese punto (como cuando eran una sola), con sus días.
+const dibujado = new WeakMap(); // map -> Map(id de la capa -> { group, lista, mapas })
+function aLaVista(map) {
+  const capas = [...(dibujado.get(map)?.values() ?? [])].filter((d) => map.hasLayer(d.group));
+  return { lista: capas.flatMap((d) => d.lista), mapas: new Map(capas.flatMap((d) => [...d.mapas])) };
+}
+
+// Una sola consulta para las dos capas (lib/queries.js la guarda: la segunda recibe la misma
+// promesa), y cada capa se queda con sus temas: así la huella de MapView no cambia por los avisos de
+// la otra. Con el latido del worker: si el lector de avisos falló, la nota no dice "No hay avisos"
+// (las fallas son textos cortos: la huella cambia solo si cambia lo que dicen); sin latido de los
+// avisos (no se pudo pedir o la tarea no corrió), tampoco lo afirma. `fuentes`: la clave de
+// map/saludCapas.js (la capa de temperatura y viento no repite la falla del aviso de 24 h).
+const cargar = (fuentes, temas) => () =>
+  Promise.all([getAvisosVigentes(), getLatido().catch(() => null)]).then(([avisos, latido]) => ({
+    avisos: (avisos ?? []).filter((a) => temas.includes(temaAviso(a))),
+    fallas: fallasCapa(latido, fuentes),
+    sinConfirmar: avisosSinConfirmar(latido),
+  }));
+
+// El dibujo de una capa de avisos; `de` dice de qué son en la nota sin avisos ("de lluvia").
+const dibujar = (id, { temas, de }) =>
+  function render(group, { avisos, fallas = [], sinConfirmar = false }, { opcion, map, acomodo }) {
     const hoy = fechaPeru();
     const { desde, hasta } = ventana(opcion);
     const lista = avisos.filter(
@@ -112,27 +116,31 @@ export default {
     // cuántos días (mapas) tiene cada aviso, para "(día 1 de 2)"
     const mapas = new Map();
     for (const a of avisos) mapas.set(claveAviso(a), Math.max(mapas.get(claveAviso(a)) ?? 0, a.mapa ?? 1));
-    const ctx = { hoy, mapasDe: (a) => mapas.get(claveAviso(a)) ?? 1 };
-    const abrir = (latlng, filas, offset) =>
+    if (!dibujado.has(map)) dibujado.set(map, new Map());
+    dibujado.get(map).set(id, { group, lista, mapas });
+    const abrir = (latlng, filas, offset) => {
+      const todos = aLaVista(map).mapas;
+      const ctx = { hoy, mapasDe: (a) => todos.get(claveAviso(a)) ?? mapas.get(claveAviso(a)) ?? 1 };
       L.popup({ ...opcionesPopup(map, { acento: filas[0].nivel }), ...(offset ? { offset } : {}) })
         .setLatLng(latlng)
         .setContent(popupAvisos(filas, ctx))
         .openOn(map);
+    };
 
     for (const a of lista) {
-      const n = NIVELES[a.nivel];
+      const color = AVISO_ARO[a.nivel];
       L.geoJSON(a.geojson, {
         pane: `aviso${a.nivel}`,
         attribution: FUENTE_SENAMHI,
-        style: { stroke: false, fillColor: n.color, fillOpacity: 1 },
+        style: { stroke: false, fillColor: color, fillOpacity: 1 },
       })
-        // en el punto tocado: todos los avisos a la vista que lo cubren
+        // en el punto tocado: todos los avisos a la vista (de las dos capas) que lo cubren
         .on("click", (e) => {
-          const aqui = unoPorAviso(lista.filter((x) => dentroDe(e.latlng.lng, e.latlng.lat, x.geojson)));
+          const aqui = unoPorAviso(aLaVista(map).lista.filter((x) => dentroDe(e.latlng.lng, e.latlng.lat, x.geojson)));
           abrir(e.latlng, aqui.length ? aqui : [a]);
         })
         .addTo(group);
-      L.geoJSON(a.geojson, { pane: "avisoBorde", interactive: false, style: { color: n.color, weight: 1.2, fill: false } }).addTo(group);
+      L.geoJSON(a.geojson, { pane: "avisoBorde", interactive: false, style: { color, weight: 1.5, opacity: 1, fill: false } }).addTo(group);
     }
 
     for (const a of lista) {
@@ -174,16 +182,70 @@ export default {
       }
     }
 
-    if (!lista.length) return notaCapa(notaSinAvisos(PARA[opcion] ?? "hoy", fallas, { sinConfirmar }), fallas);
+    const para = PARA[opcion] ?? "hoy";
+    if (!lista.length) return notaCapa(notaSinAvisos(para, fallas, { sinConfirmar, de }), fallas);
     // por tema: el rojo de la costa puede ser de temperatura y no de lluvia
-    const partes = Object.entries(TEMAS).flatMap(([clave, texto]) => {
+    const partes = temas.flatMap((clave) => {
       const deTema = lista.filter((a) => temaAviso(a) === clave);
       if (!deTema.length) return [];
       const n = new Set(deTema.map(claveAviso)).size;
       const peor = NIVELES[Math.max(...deTema.map((a) => a.nivel))].nombre;
-      return [`${n} ${texto} (el más alto, ${peor})`];
+      return [`${n} ${TEMAS[clave]} (el más alto, ${peor})`];
     });
-    const temas = partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}` : partes[0];
-    return notaCapa(notaConFallas(`Avisos para ${PARA[opcion] ?? "hoy"}: ${temas}. Toca un área o un ícono para ver de qué trata.`, fallas), fallas);
-  },
+    const enTemas = partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}` : partes[0];
+    return notaCapa(notaConFallas(`Avisos para ${para}: ${enTemas}. Toca un área o un ícono para ver de qué trata.`, fallas), fallas);
+  };
+
+// Leyenda: el área por nivel (con el borde de 1,5 px del mapa) y la insignia de cada fenómeno (de
+// muestra, en amarillo).
+const AREAS = [2, 3, 4].map((n) => ({ color: AVISO_ARO[n], label: NIVELES[n].label, zona: true, ancho: 1.5 }));
+const muestraInsignia = (glifo, label) => ({ forma: "insignia", glifo, color: AVISO_ARO[2], label });
+
+const TEMAS_LLUVIA = ["lluvia", "otro"];
+const TEMAS_CLIMA = ["calor", "frio", "viento"];
+
+export default {
+  id: "avisos",
+  grupo: "Alertas y avisos",
+  label: "Avisos de lluvia de SENAMHI",
+  Icon: Megaphone,
+  insignia: "Oficial",
+  defaultVisible: true,
+  refreshMs: 15 * 60_000,
+  opciones: OPCIONES_DIA,
+  legend: [
+    ...AREAS,
+    muestraInsignia("gota", "Lluvia: puede llover en algún momento en la zona"),
+    muestraInsignia("gota_rayo", "Lluvia con rayos en toda la zona (habitual en sierra y selva)"),
+    muestraInsignia("copo", "Nevada en las partes altas"),
+  ],
+  fuente:
+    "Áreas basadas en los avisos oficiales de SENAMHI (simplificadas). El ícono marca la zona del aviso, no el lugar " +
+    "exacto donde lloverá; si solo ves la gota, abre el aviso: puede mencionar rayos para una parte. Los avisos de " +
+    "calor, frío y viento están en «Avisos de temperatura y viento».",
+  load: cargar("avisos", TEMAS_LLUVIA),
+  render: dibujar("avisos", { temas: TEMAS_LLUVIA, de: "de lluvia" }),
+};
+
+export const avisosClima = {
+  id: "avisosClima",
+  grupo: "Alertas y avisos",
+  label: "Avisos de temperatura y viento",
+  Icon: Thermometer,
+  insignia: "Oficial",
+  defaultVisible: false,
+  refreshMs: 15 * 60_000,
+  opciones: OPCIONES_DIA,
+  legend: [
+    ...AREAS,
+    muestraInsignia("termometro", "Calor"),
+    muestraInsignia("termometro_frio", "Frío o heladas"),
+    muestraInsignia("viento", "Viento"),
+  ],
+  fuente:
+    "Áreas basadas en los avisos oficiales de SENAMHI de calor, frío (heladas o friaje) y viento (simplificadas). " +
+    "El ícono marca la zona del aviso. No cambian el nivel de tu zona: de los avisos de SENAMHI, ese nivel solo usa " +
+    "los de lluvia.",
+  load: cargar("avisosClima", TEMAS_CLIMA),
+  render: dibujar("avisosClima", { temas: TEMAS_CLIMA, de: "de calor, frío ni viento" }),
 };

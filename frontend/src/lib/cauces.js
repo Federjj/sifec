@@ -273,8 +273,8 @@ export const anchoFranja = (km) => (km < 50 ? 60 : km < 200 ? 120 : 250);
 export const conFranja = (estado) => Boolean(estado) && esFuerte(estado);
 
 // Filas de rio_cauce_zona_mapa con la forma de las zonas del Mashcón (rio_zona_mapa): `rio` es el
-// rio_ana, `tipo` siempre "estimada" (bajo_2m rayada, bajo_3m lisa), así layers/zonasRio.js y
-// lib/zonaAhora.js distancias() las tratan igual.
+// rio_ana, `tipo` siempre "estimada" (bajo_2m con relleno más intenso, bajo_3m más tenue; las dos con
+// línea punteada de 1 px), así layers/zonasRio.js y lib/zonaAhora.js distancias() las tratan igual.
 export function zonasDeCauce(filas = []) {
   return (filas ?? [])
     .filter((z) => z?.geojson && (z.subtipo === "bajo_2m" || z.subtipo === "bajo_3m"))
@@ -289,14 +289,17 @@ export function riosParaZonas(rios, caja, zoom) {
   return enVista(rios, caja).map((r) => r.fila.rio_ana);
 }
 
-// Nota de la capa `zona` por los ríos del país: cuántos tienen zonas estimadas (y cuáles, hasta 3)
-// y cuántos llevan franja de atención (en alerta o emergencia). "" si no hay nada que decir.
+// Nota de la capa `zona` por los ríos con trazo (sin el Mashcón): cuáles de los que están a la vista
+// tienen zonas estimadas dibujadas (hasta 3) y cuáles llevan franja de atención (en alerta o
+// emergencia). Con el mapa lejos (sinVista: antes de ZONAS_DESDE) las zonas no se piden: se dice que
+// se ven de cerca. "" si no hay nada que decir.
 export function notaZonasPais({ conZonas = [], franjas = [], sinVista = false } = {}) {
   const partes = [];
   if (conZonas.length) {
     const n = conZonas.length;
-    partes.push(`${n} ${n === 1 ? "río del país con zonas estimadas" : "ríos del país con zonas estimadas"} con el relieve (${lista(conZonas, 3)}; desde zoom ${ZONAS_DESDE})`);
-  } else if (!sinVista) partes.push("Ningún río del país a la vista tiene zonas estimadas todavía");
+    partes.push(`Zonas estimadas con el relieve en ${n === 1 ? "1 río a la vista" : `${n} ríos a la vista`}: ${lista(conZonas, 3)}`);
+  } else if (sinVista) partes.push("Las zonas estimadas de los ríos se ven al acercar el mapa");
+  else partes.push("Los ríos a la vista no tienen zonas estimadas");
   if (franjas.length) {
     const n = franjas.length;
     partes.push(`franja de atención referencial en ${n} ${n === 1 ? "río" : "ríos"} en alerta o emergencia: ${lista(franjas, 3)}`);

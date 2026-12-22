@@ -11,9 +11,10 @@ import { ENLACES_SENAMHI } from "../enlacesSenamhi";
 // Nowcasting de lluvia de SENAMHI (vistas nowcast_estado y nowcast_vigente, tarea 'nowcast' del
 // worker): manchas de ~2 km donde SENAMHI estima lluvia moderada, fuerte o extrema en la próxima
 // hora, en 2 horas o ahora. EXPERIMENTAL ("referencial y aún en etapa de calibración"): azules y
-// violeta con borde punteado para no confundirlo con los avisos, y sin rayos (el algoritmo no los
-// mide). Si SENAMHI deja de publicar, las vistas dejan de entregar manchas a los 30 min (el umbral
-// vive en la base: aquí se usan `vigente` y `vence_en`) y la capa lo dice.
+// violeta de la lluvia (map/palette.js NOWCAST_HEX) con borde punteado de 1 px para no confundirlo
+// con los avisos, y sin rayos (el algoritmo no los mide). Si SENAMHI deja de publicar, las vistas
+// dejan de entregar manchas a los 30 min (el umbral vive en la base: aquí se usan `vigente` y
+// `vence_en`) y la capa lo dice.
 // la página del nowcasting en el observatorio de SENAMHI (el visor del sitio anterior se mudó en diciembre de 2026)
 export const URL_VISOR = ENLACES_SENAMHI.nowcasting;
 
@@ -136,7 +137,7 @@ export default {
         L.geoJSON(m.geojson, {
           pane: "nowcast",
           attribution: FUENTE_SENAMHI,
-          style: { color: c, weight: 1.5, dashArray: "4 3", fillColor: c, fillOpacity: OPACIDAD[nivel] },
+          style: { color: c, weight: 1, dashArray: "4 3", fillColor: c, fillOpacity: OPACIDAD[nivel] },
         })
           .on("click", (ev) => {
             const cerca = cercaDe(ev.latlng, localidades ?? []);

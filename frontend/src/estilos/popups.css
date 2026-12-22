@@ -1,0 +1,480 @@
+/* Popups del mapa (map/popups.js, map/markers.js popupHtml y layers/*). La escala de la guía: 14/20 el
+   título (600), 13/20 lo que se lee, 12/16 lo que acompaña (gris). Sin cajas dentro del popup: lo que
+   antes iba en una caja gris va como texto, separado por el espacio o por una raya fina a la izquierda
+   (las citas). El color de un nivel va solo en la franja de arriba (.acento-*), en la insignia (.pop-ins)
+   y en el cuadradito del nivel de la zona (.nivel-zona i); el azul es solo agua. El espacio va siempre
+   arriba de cada bloque (8 px; 12 antes de una sección), así un bloque que falta no deja huecos. */
+
+/* ---------- la tarjeta: como un popover (rounded-xl, borde fino, shadow-panel) ---------- */
+.leaflet-popup-content-wrapper {
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: 14px;
+  box-shadow: theme("boxShadow.panel");
+}
+.leaflet-popup-tip {
+  background: hsl(var(--popover));
+  border: 1px solid hsl(var(--border));
+  box-shadow: none;
+}
+.leaflet-popup-content {
+  margin: 16px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  width: 250px !important;
+}
+/* la cruz de cerrar (Leaflet): gris, oscura al pasar */
+.leaflet-container a.leaflet-popup-close-button {
+  color: hsl(var(--muted-foreground));
+  transition: color var(--dur-rapida) var(--ease);
+}
+.leaflet-container a.leaflet-popup-close-button:hover {
+  color: hsl(var(--foreground));
+}
+
+/* en pantallas angostas, con un popup abierto los chips de arriba se apartan (MapView) */
+[data-tapa-mapa="arriba"] {
+  transition: opacity var(--dur-rapida) var(--ease);
+}
+@media (max-width: 1023px) {
+  html[data-popup] [data-tapa-mapa="arriba"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.pop-ancho .leaflet-popup-content {
+  width: 300px !important;
+}
+@media (max-width: 400px) {
+  .pop-ancho .leaflet-popup-content {
+    width: calc(100vw - 72px) !important;
+  }
+}
+
+/* franja del color del nivel en el borde de arriba (sigue a la vista al desplazar) */
+.pop-ancho.acento-2 .leaflet-popup-content-wrapper { --franja: theme("colors.nivel.aviso"); }
+.pop-ancho.acento-3 .leaflet-popup-content-wrapper { --franja: theme("colors.nivel.alerta"); }
+.pop-ancho.acento-4 .leaflet-popup-content-wrapper { --franja: theme("colors.nivel.emergencia"); }
+.pop-ancho[class*="acento-"] .leaflet-popup-content-wrapper {
+  box-shadow: inset 0 3px 0 var(--franja), theme("boxShadow.panel");
+}
+
+/* ---------- lo de todos (map/markers.js popupHtml: título, meta, resumen, filas, notas) ---------- */
+.pop h4 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.pop .meta {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+.pop p {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+.pop .resumen {
+  font-weight: 500;
+}
+.pop .filas {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+.pop .filas dt {
+  color: hsl(var(--muted-foreground));
+}
+.pop .filas dd {
+  margin: 0;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Enlaces: los de .enlace (index.css). Van también para los <a> que llegan sin la clase desde otras
+   capas; Leaflet los pinta de azul (.leaflet-container a), aquí van en el color del texto. */
+.pop a {
+  color: hsl(var(--foreground));
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: hsl(var(--foreground) / 0.25);
+  text-underline-offset: 2px;
+  transition: text-decoration-color var(--dur-rapida) var(--ease);
+}
+.pop a:hover {
+  text-decoration-color: hsl(var(--foreground));
+}
+/* un teléfono que se copia al tocarlo (layers/acudir.js): punteado, como TelefonoCopiable */
+.pop a[data-copiar] {
+  text-decoration-style: dotted;
+}
+/* el enlace que cierra un popup ("Ver el aviso oficial", "Ver histórico") */
+.pop .enl {
+  margin-top: 12px;
+}
+
+/* ---------- cabecera con insignia (avisos y nowcasting) ---------- */
+.pop .cab {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.pop .cab-txt {
+  min-width: 0;
+}
+/* la misma insignia que en el mapa: cuadrado del color del nivel, con el glifo del fenómeno */
+.pop .pop-ins {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--c);
+  color: var(--sobre);
+}
+.pop .pop-ins .glifo-img {
+  width: 22px;
+  height: 22px;
+}
+
+/* ---------- avisos de SENAMHI (popupAvisos) ---------- */
+.pop .tit {
+  margin-top: 12px;
+  font-weight: 500;
+}
+.pop .donde {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+/* la línea principal del aviso: texto medio, sin caja (el nivel ya va en la franja y en la insignia) */
+.pop .caja {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.pop .caja .aclara {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+}
+/* rótulo de una sección ("Por qué", "Pasó antes en el…"): 12/16, 500, gris, sin mayúsculas */
+.pop .sub {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+/* montos de lluvia por subregión: filas de 12/16 con su barra; la escala, debajo */
+.pop .mm {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 4px 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  align-items: center;
+}
+.pop .mm .v {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+}
+.pop .mm .barra {
+  position: relative;
+  height: 6px;
+  background: hsl(var(--border));
+  border-radius: 3px;
+}
+.pop .mm .barra span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: theme("colors.agua.DEFAULT");
+}
+/* "más de N mm": tramo abierto, en un azul claro liso (sin degradé); el texto dice "más de" */
+.pop .mm .barra span.mas {
+  background: theme("colors.agua.suave");
+}
+.pop .mm .barra span.punto {
+  top: -1px;
+  bottom: auto;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px #fff;
+}
+.pop .mm .esc {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+}
+.pop .mm-nota {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+/* filas del aviso (Rayos, Viento, Granizo, Puede causar…): etiqueta de 64 px */
+.pop .filas-suave {
+  margin-top: 12px;
+  grid-template-columns: 64px 1fr;
+  gap: 4px 12px;
+}
+.pop .filas-suave dd .cita {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+/* texto citado de SENAMHI: recto, entre comillas («…»), con una raya gris a la izquierda */
+.pop .cita {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid hsl(var(--border));
+  font-style: normal;
+  font-size: 13px;
+  line-height: 20px;
+  color: hsl(var(--muted-foreground));
+}
+.pop details {
+  margin-top: 8px;
+}
+.pop details summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 20px;
+  color: hsl(var(--muted-foreground));
+  transition: color var(--dur-rapida) var(--ease);
+}
+.pop details summary:hover {
+  color: hsl(var(--foreground));
+}
+/* el texto oficial desplegado: citado como los demás (raya a la izquierda), sin caja */
+.pop details blockquote {
+  margin: 8px 0 0;
+  padding-left: 8px;
+  border-left: 2px solid hsl(var(--border));
+  font-size: 13px;
+  line-height: 20px;
+}
+.pop .pie-det {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+.pop .firma,
+.pop .aclara {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+/* separador entre avisos ("También rige aquí"): raya fina y rótulo de 12/16, sin mayúsculas */
+.pop .sep {
+  margin: 16px 0 12px;
+  border-top: 1px solid hsl(var(--border));
+  padding-top: 12px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+.pop .sep:empty {
+  padding-top: 0;
+}
+/* insignia ("Experimental", "Estimado", "Estudio 2005"): la de InsigniaCapa.jsx, un tinte gris apenas
+   visible con texto de 11 px; la oficial, con el texto oscuro */
+.pop .insig {
+  display: inline-block;
+  border-radius: 4px;
+  padding: 0 6px;
+  background: hsl(var(--foreground) / 0.06);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+.pop .insig.oficial {
+  color: hsl(var(--foreground));
+}
+
+/* ---------- pronóstico por localidad (popupLocalidad) ---------- */
+.pop .mini3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 16px;
+}
+.pop .mini3 .glifo {
+  display: block;
+  width: 28px;
+  height: 28px;
+  margin: 4px auto;
+}
+.pop .mini3 .d {
+  border-radius: 8px;
+  padding: 4px 0;
+}
+/* el día elegido: el fondo gris de un segmento seleccionado */
+.pop .mini3 .d.sel {
+  background: hsl(var(--muted));
+}
+.pop .mini3 .l {
+  font-weight: 500;
+}
+.pop .mini3 .t {
+  font-variant-numeric: tabular-nums;
+}
+.pop .mini3 .sin {
+  display: grid;
+  place-items: center;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+.pop-loc .resumen .cuando {
+  font-weight: 600;
+}
+.pop-loc .resumen .extra {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.pop-loc .temps {
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.pop-loc .literal {
+  margin: 8px 0 0;
+  padding-left: 8px;
+  border-left: 2px solid hsl(var(--border));
+  font-size: 13px;
+  font-style: normal;
+  line-height: 20px;
+}
+.pop-loc .literal .de {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: hsl(var(--muted-foreground));
+}
+
+/* ---------- nowcasting (popupNowcast): el título y la insignia "Experimental" en la misma línea ---------- */
+.pop-nc .cab h4 {
+  display: inline;
+}
+.pop-nc .insig {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+.pop-nc .meta {
+  margin-top: 8px;
+}
+
+/* ---------- zona que un río podría afectar y desbordes pasados (popupZonaRio, popupIncidentes) ---------- */
+.pop-zona .meta .insig {
+  vertical-align: 1px;
+}
+/* el nivel de la zona: un cuadradito de su color y el texto, sin caja (el color va también en la franja) */
+.pop-zona .nivel-zona {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.pop-zona .nivel-zona i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
+  border-radius: 3px;
+  background: var(--c);
+}
+.pop-zona ul {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  list-style: disc;
+}
+.pop-zona li + li {
+  margin-top: 4px;
+}
+/* "Cerca de aquí" / "En otros tramos del río" dentro de "Pasó antes" */
+.pop-zona .tramo {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.pop-inc .inc {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid hsl(var(--border));
+}
+.pop-inc .meta + .inc {
+  border-top: none;
+  padding-top: 0;
+}
+.pop-inc .tit {
+  margin: 0;
+  font-weight: 400;
+}
+.pop-inc .enl {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ---------- "A dónde acudir" (layers/acudir.js) ---------- */
+.pop-acudir .tel {
+  font-weight: 500;
+}
+.pop-acudir .enl {
+  margin-top: 8px;
+}
+
+/* glifos del tiempo en línea (map/iconos.js glifoSvg: los 3 días del pronóstico) */
+.glifo svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Al final, para ganarle a los márgenes de arriba: lo que sigue a la cabecera con insignia (36 px) va
+   a 12 px; lo que sigue a un rótulo de sección, pegado a él. */
+.pop .cab + * {
+  margin-top: 12px;
+}
+.pop .sub + * {
+  margin-top: 4px;
+}

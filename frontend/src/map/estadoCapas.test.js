@@ -6,7 +6,7 @@ const capa = (id, defaultVisible = false, label = id) => ({ id, defaultVisible, 
 const CAPAS = [capa("avisos", true), capa("pronostico", true), capa("rio", true), capa("nowcast"), capa("satelite")];
 
 test("textoFalloCapa: en palabras, con el verbo en su número, y atrasada si queda lo de antes", () => {
-  assert.equal(textoFalloCapa(capa("avisos"), "error"), "No se pudieron cargar los avisos de SENAMHI.");
+  assert.equal(textoFalloCapa(capa("avisos"), "error"), "No se pudieron cargar los avisos de lluvia de SENAMHI.");
   assert.equal(textoFalloCapa(capa("pronostico"), "error"), "No se pudo cargar el pronóstico por localidad.");
   assert.equal(
     textoFalloCapa(capa("pronostico"), "atrasada"),
@@ -17,17 +17,27 @@ test("textoFalloCapa: en palabras, con el verbo en su número, y atrasada si que
 });
 
 test("cada capa del mapa tiene su frase", async () => {
-  // las ids reales de map/layers (sin importar Leaflet: se leen del texto de cada archivo)
+  // las ids reales de map/layers (sin importar Leaflet: se leen del texto de cada archivo; un
+  // archivo puede traer más de una capa, como avisos.js con la de temperatura y viento)
   const { readdir, readFile } = await import("node:fs/promises");
   const dir = new URL("./layers/", import.meta.url);
   const ids = [];
   for (const f of await readdir(dir)) {
     if (!f.endsWith(".js") || f === "index.js") continue;
-    const m = /\n {2}id: "([^"]+)"/.exec(await readFile(new URL(f, dir), "utf8"));
-    if (m) ids.push(m[1]);
+    for (const m of (await readFile(new URL(f, dir), "utf8")).matchAll(/\n {2}id: "([^"]+)"/g)) ids.push(m[1]);
   }
-  assert.ok(ids.length >= 15, `solo ${ids.length} capas`);
+  assert.ok(ids.length >= 16, `solo ${ids.length} capas`);
+  assert.ok(ids.includes("avisosClima"), "falta la capa de avisos de temperatura y viento");
   for (const id of ids) assert.ok(QUE_CAPA[id], `falta QUE_CAPA.${id}`);
+});
+
+test("las capas nuevas o cambiadas dicen qué no se pudo cargar", () => {
+  assert.equal(textoFalloCapa(capa("avisosClima"), "error"), "No se pudieron cargar los avisos de temperatura y viento.");
+  assert.equal(textoFalloCapa(capa("huaycos"), "error"), "No se pudo cargar el aviso de posibles huaicos.");
+  assert.equal(
+    textoFalloCapa(capa("huaycos"), "atrasada"),
+    "No se pudo actualizar el aviso de posibles huaicos: lo que ves puede estar atrasado."
+  );
 });
 
 test("etiquetaBotonCapas", () => {
@@ -44,7 +54,7 @@ test("resumenCapas: cuenta solo las encendidas; avisa por las que arrancan encen
   assert.equal(r.cargando, 1);
   assert.equal(r.progreso, 3 / 4);
   // nowcast no arranca encendida: su fallo se ve en el botón y en el panel, no sobre el mapa
-  assert.deepEqual(r.avisos, [{ id: "avisos", estado: "error", texto: "No se pudieron cargar los avisos de SENAMHI." }]);
+  assert.deepEqual(r.avisos, [{ id: "avisos", estado: "error", texto: "No se pudieron cargar los avisos de lluvia de SENAMHI." }]);
   assert.equal(conError("atrasada"), true);
   assert.equal(conError("cargando"), false);
 });

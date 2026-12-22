@@ -18,14 +18,16 @@ import { opcionesPopup } from "../popups";
 // marcador por manzana); entre 11 y 12 se omiten los puestos y centros de salud que no atienden
 // 24 h (en Lima a zoom 11 caben ~1500 puntos en pantalla; así quedan ~400); desde zoom 13 van
 // todos (Cajamarca ciudad a zoom 14: 87 puntos). Los íconos son un SVG chico por tipo, sin
-// filtros ni degradados.
+// filtros ni degradados, en un disco de 24 px del color del tipo (estilos/mapa.css .mk-acudir; las
+// oficinas de Defensa Civil, en un cuadrado).
 export const ZOOM_MIN = 11;
 const ZOOM_TODOS = 13;
 const MARGEN = 0.25; // fracción de la pantalla que se dibuja de más a cada lado
 const ESPERA_MOVIMIENTO_MS = 400; // cuánto se espera a que el mapa empiece a moverse antes de abrir un popup pedido
 
+// trazo blanco: los colores de lib/acudir.js son oscuros (4,5:1 o más con el blanco)
 const svg = (d) =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${d}</svg>`;
 // glifos de lucide (cross, shield, flame, house, tent, building): constantes, nunca datos
 export const GLIFO_ACUDIR = {
   salud: svg('<path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2z"/>'),
@@ -53,9 +55,9 @@ function iconoAcudir(tipo) {
   iconos[t] ??= L.divIcon({
     className: "",
     html: `<div class="mk-acudir ac-${t}" style="--c:${TIPO_ACUDIR[t].color}">${GLIFO_ACUDIR[t]}</div>`,
-    iconSize: [26, 26],
-    iconAnchor: [13, 13],
-    popupAnchor: [0, -14],
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+    popupAnchor: [0, -12],
   });
   return iconos[t];
 }
@@ -117,9 +119,10 @@ export default {
   label: "Salud, comisarías y bomberos",
   Icon: LifeBuoy,
   defaultVisible: false,
+  // las oficinas (otro) van en un cuadrado redondeado, como en el mapa (estilos/mapa.css .ac-otro)
   legend: Object.entries(TIPO_ACUDIR)
     .filter(([k]) => k !== "zona_segura" && k !== "albergue") // todavía no hay fuente oficial abierta
-    .map(([, t]) => ({ color: t.color, label: t.leyenda })),
+    .map(([k, t]) => ({ color: t.color, label: t.leyenda, cuadro: k === "otro" })),
   fuente:
     "Salud: SUSALUD, Registro Nacional de IPRESS (RENIPRESS), datosabiertos.gob.pe (ODC-By). Comisarías: MININTER, " +
     "padrón de comisarías básicas de noviembre de 2019, servido por CENEPRED/COEN (ODC-By). Bomberos: CGBVP " +

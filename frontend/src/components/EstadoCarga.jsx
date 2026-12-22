@@ -25,10 +25,12 @@ export function Cargando({ texto = "Cargando…", className, ...props }) {
 // "Se consultó y no hay": título corto, explicación y, si hace falta, una acción (children).
 export function Vacio({ titulo, texto, icono: Icono = Inbox, children, className }) {
   return (
-    <div className={cn("rounded-xl border border-dashed border-border px-4 py-6 text-center", className)}>
-      <Icono className="mx-auto mb-2 h-6 w-6 text-muted-foreground" aria-hidden="true" />
+    <div className={cn("px-4 py-10 text-center", className)}>
+      <span className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
+        <Icono className="h-5 w-5" />
+      </span>
       <p className="text-sm font-semibold">{sinPuntoFinal(titulo)}</p>
-      {texto && <p className="mt-1 text-sm text-muted-foreground">{texto}</p>}
+      {texto && <p className="mx-auto mt-1 max-w-[42ch] text-sm text-muted-foreground">{texto}</p>}
       {children}
     </div>
   );
@@ -57,7 +59,7 @@ export function ErrorCarga({
     <div
       role={compacto ? "status" : "alert"}
       className={cn(
-        "flex flex-wrap items-center rounded-xl border border-border bg-card text-sm text-foreground",
+        "flex flex-wrap items-center rounded-lg bg-muted text-sm text-foreground",
         compacto ? "gap-2 px-3 py-2" : "gap-3 px-4 py-3",
         className
       )}
@@ -95,10 +97,10 @@ export function EtiquetaFija({ activa, normal, ocupada }) {
 // invita a entrar. `que`: "reportar", "votar", "comentar", "chatear".
 export function EntraPara({ que, className, compacto = false }) {
   return (
-    <div className={cn("rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm", className)}>
+    <div className={cn("rounded-xl bg-muted p-4 text-sm", className)}>
       <p className="font-semibold">Entra para {que}</p>
       {!compacto && <p className="mt-0.5 text-muted-foreground">{POR_QUE_CUENTA}</p>}
-      <Button asChild size="sm" className="mt-2">
+      <Button asChild className="mt-3">
         <Link to="/cuenta">
           <LogIn className="h-4 w-4" />
           Iniciar sesión o crear cuenta

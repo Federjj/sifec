@@ -22,7 +22,8 @@ import { desdeCuando, fechaPeru } from "./tiempo.js";
 
 // Qué fallas del latido tocan a cada fuente (como map/saludCapas.js para las capas del mapa).
 export const FUENTES_ALERTAS = {
-  rios: { servicios: ["ingesta"], codigos: ["ana"] },
+  // ANA no respondió o se detuvo el relevo que la lee ('relevo')
+  rios: { servicios: ["ingesta"], codigos: ["ana", "relevo"] },
   lluvia: { servicios: ["lluvia_nacional"], codigos: ["lluvia_hora"] },
   // los avisos hidrológicos de SENAMHI (sección "Ríos vigilados"): lo de ANA ya va con rios
   hidro: { servicios: ["rios"], codigos: ["rios"] },
@@ -73,8 +74,9 @@ function revisionRios(p, { zona, depto, ahora }) {
     // ríos conocidos sin ninguna lectura que el semáforo use (también con alertas de otro tipo)
     if (p?.anaDesde || (p?.riosConocidos > 0 && !p?.riosConDato)) return conError();
     if (p?.riosConDato > 0) return { estado: "ok", notas };
-    // sin ríos con nivel de alerta en la zona: frasesEstado lo sabe si su motivo es el de la lluvia
-    if (m === "cargando" || m === "lluvia_sin_revisar" || m === "sin_cobertura") return { estado: "sin_vigilancia", notas };
+    // sin ríos con nivel de alerta de crecida en la zona: frasesEstado lo sabe si su motivo es el de la
+    // lluvia o si ANA solo midió estaciones de nivel bajo
+    if (m === "cargando" || m === "lluvia_sin_revisar" || m === "sin_cobertura" || m === "solo_bajas") return { estado: "sin_vigilancia", notas };
     if (!riosListos(p)) return { estado: "cargando", notas };
     return consultaFallida() ? conError(TEXTO_CONSULTA_RIOS) : { estado: "sin_vigilancia", notas };
   }
@@ -82,7 +84,7 @@ function revisionRios(p, { zona, depto, ahora }) {
   if (!riosListos(p)) return { estado: "cargando", notas };
   if (consultaFallida()) return conError(TEXTO_CONSULTA_RIOS);
   const atrasada =
-    (p?.fallasFuentes ?? []).some((f) => f?.codigo === "ana") ||
+    (p?.fallasFuentes ?? []).some((f) => FUENTES_ALERTAS.rios.codigos.includes(f?.codigo)) ||
     (typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, p?.frescura?.ana?.ultima ?? null, ahora));
   return atrasada ? conError() : { estado: "ok", notas };
 }
@@ -103,6 +105,14 @@ function revisionLluvia(p, { zona, depto, hoy }) {
     if (m === "cargando") return { estado: "cargando", notas };
     if (m === "lluvia_sin_revisar") return { estado: "sin_revisar", notas };
     if (m === "sin_cobertura") return { estado: "sin_vigilancia", notas };
+    // ANA solo midió estaciones de nivel bajo: el motivo no dice nada de la lluvia; lo dice usePanorama
+    // lluviaZona (las estaciones de la zona que la regla revisa)
+    if (m === "solo_bajas") {
+      const lz = p?.lluviaZona;
+      if (lz?.cargando) return { estado: "cargando", notas };
+      if (!lz?.revisada) return { estado: "sin_revisar", notas };
+      if (!(lz.estaciones > 0)) return { estado: "sin_vigilancia", notas };
+    }
   }
   return { estado: "ok", notas };
 }
@@ -124,11 +134,13 @@ export function notasAlertas(revision, tipo = "todos") {
   return out;
 }
 
-const NOMBRE = { rios: "ríos", lluvia: "lluvia" };
-const ARTICULO = { rios: "los ríos", lluvia: "la lluvia" };
-const de = (cs) => cs.map((c) => NOMBRE[c]).join(" ni de "); // "ríos ni de lluvia"
-const ninguna = (cs) => cs.map((c) => ARTICULO[c]).join(" ni "); // "los ríos ni la lluvia"
-const ambas = (cs) => cs.map((c) => ARTICULO[c]).join(" y "); // "los ríos y la lluvia"
+// "lluvia medida", como el filtro (lib/alertas.js GRUPOS_TIPO) y el título de la lista (pages/Alertas.jsx):
+// "no hay alertas de lluvia" se leía como "no hay avisos por lluvias", que van en su propia sección
+const NOMBRE = { rios: "ríos", lluvia: "lluvia medida" };
+const ARTICULO = { rios: "los ríos", lluvia: "la lluvia medida" };
+const de = (cs) => cs.map((c) => NOMBRE[c]).join(" ni de "); // "ríos ni de lluvia medida"
+const ninguna = (cs) => cs.map((c) => ARTICULO[c]).join(" ni "); // "los ríos ni la lluvia medida"
+const ambas = (cs) => cs.map((c) => ARTICULO[c]).join(" y "); // "los ríos y la lluvia medida"
 
 // Qué dice la lista vacía con el filtro `tipo`:
 //   { mostrar: false }                   el filtro no tiene fuentes propias (solo avisos: los dice su sección)

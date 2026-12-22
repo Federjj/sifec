@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useAnchoGrafico } from "@/hooks/useAnchoGrafico";
 import { cifra } from "@/lib/formato";
 import { escalaY, horaCorta, ticksTiempo } from "@/lib/historico";
-import { NIVEL_HEX } from "@/map/palette";
+import { AGUA_HEX, NIVEL_HEX } from "@/map/palette";
 
 // Gráfico SVG propio (sin librerías) para el histórico de una estación.
 //   tipo "rio":    línea del caudal o nivel con las líneas de umbral de alerta y de emergencia.
@@ -10,11 +10,13 @@ import { NIVEL_HEX } from "@/map/palette";
 // Las horas van en hora de Perú. La tabla de la página es la alternativa de texto.
 // El ancho del viewBox es el ancho real del gráfico (ResizeObserver): una unidad es un píxel, así las
 // etiquetas miden 12 px (el texto mínimo de la app) en el celular y en la PC (con un viewBox fijo de
-// 640 bajaban a 6 px en un celular). Colores: la serie en azul agua; las líneas de umbral con el
+// 640 bajaban a 6 px en un celular). Colores: la serie en el azul del agua (map/palette.js AGUA_HEX),
+// línea de 2 px y apenas un velo debajo (el agua, no un relleno de color); las líneas de umbral con el
 // relleno de su nivel y sus etiquetas con la tinta del nivel (text-tinta-*: texto legible sobre
-// blanco); ejes y rejilla con los tokens del tema (muted-foreground y border); la temperatura en el
-// gris de la tinta al 70 % (el naranja es del semáforo). Los colores del tema van como clases
-// (fill-*, stroke-*): una clase le gana al atributo de presentación.
+// blanco); ejes y rejilla con los tokens del tema (muted-foreground y border, la rejilla de 1 px nítida);
+// la temperatura en el gris de la tinta al 70 % (el naranja es del semáforo). Los colores del tema van
+// como clases (fill-*, stroke-*): una clase le gana al atributo de presentación. Cifras tabulares (en
+// el <svg>, las heredan todos los textos).
 const W_INICIAL = 640;
 const W_MIN = 300;
 const H = 260;
@@ -24,7 +26,8 @@ const ML = 44;
 const LETRA = 12;
 const MUTED = "fill-muted-foreground";
 const REJILLA = "stroke-border";
-const AGUA = "#1C7ED6";
+const AGUA = AGUA_HEX.base;
+const VELO = 0.08; // el área bajo la línea del río
 const TEMP_TEXTO = "fill-foreground/70";
 const TEMP_LINEA = "stroke-foreground/70";
 const TINTA = { alerta: "fill-tinta-alerta", emergencia: "fill-tinta-emergencia" };
@@ -72,11 +75,11 @@ function Grafico({ tipo, puntos = [], umbralAlerta = null, umbralEmergencia = nu
     if (actual.length) segmentos.push(actual);
     const d = (seg) => seg.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
     return (
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={resumen} className="h-auto w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={resumen} className="h-auto w-full tabular-nums">
         {e.ticks.map((t) => (
           <g key={t}>
-            <line x1={ML} x2={W - mr} y1={y(t)} y2={y(t)} className={REJILLA} />
-            <text x={ML - 6} y={y(t) + 3} fontSize={LETRA} textAnchor="end" className={MUTED}>
+            <line x1={ML} x2={W - mr} y1={y(t)} y2={y(t)} className={REJILLA} shapeRendering="crispEdges" />
+            <text x={ML - 6} y={y(t) + 4} fontSize={LETRA} textAnchor="end" className={MUTED}>
               {num(t)}
             </text>
           </g>
@@ -89,7 +92,7 @@ function Grafico({ tipo, puntos = [], umbralAlerta = null, umbralEmergencia = nu
         {umbralAlerta != null && (
           <g>
             <line x1={ML} x2={W - mr} y1={y(umbralAlerta)} y2={y(umbralAlerta)} stroke={NIVEL_HEX.alerta} strokeDasharray="6 4" strokeWidth="1.5" />
-            <text x={W - mr - 2} y={y(umbralAlerta) - 4} fontSize={LETRA} textAnchor="end" className={TINTA.alerta}>
+            <text x={W - mr - 2} y={y(umbralAlerta) - 4} fontSize={LETRA} fontWeight="500" textAnchor="end" className={TINTA.alerta}>
               alerta {num(umbralAlerta)}
             </text>
           </g>
@@ -97,20 +100,34 @@ function Grafico({ tipo, puntos = [], umbralAlerta = null, umbralEmergencia = nu
         {umbralEmergencia != null && (
           <g>
             <line x1={ML} x2={W - mr} y1={y(umbralEmergencia)} y2={y(umbralEmergencia)} stroke={NIVEL_HEX.emergencia} strokeDasharray="6 4" strokeWidth="1.5" />
-            <text x={W - mr - 2} y={y(umbralEmergencia) - 4} fontSize={LETRA} textAnchor="end" className={TINTA.emergencia}>
+            <text x={W - mr - 2} y={y(umbralEmergencia) - 4} fontSize={LETRA} fontWeight="500" textAnchor="end" className={TINTA.emergencia}>
               emergencia {num(umbralEmergencia)}
             </text>
           </g>
         )}
         {segmentos.map((seg, i) => (
           <g key={i}>
-            {seg.length > 1 && <path d={`${d(seg)} L${x(seg[seg.length - 1].t).toFixed(1)},${y(e.min)} L${x(seg[0].t).toFixed(1)},${y(e.min)} Z`} fill={AGUA} fillOpacity="0.12" />}
+            {seg.length > 1 && (
+              <path
+                d={`${d(seg)} L${x(seg[seg.length - 1].t).toFixed(1)},${y(e.min)} L${x(seg[0].t).toFixed(1)},${y(e.min)} Z`}
+                fill={AGUA}
+                fillOpacity={VELO}
+              />
+            )}
             <path d={d(seg)} fill="none" stroke={AGUA} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
             {seg.length === 1 && <circle cx={x(seg[0].t)} cy={y(seg[0].v)} r="3" fill={AGUA} />}
           </g>
         ))}
+        {/* la última lectura: un aro sobre la línea */}
         {puntos.length > 0 && (
-          <circle cx={x(puntos[puntos.length - 1].t)} cy={y(puntos[puntos.length - 1].v)} r="4" fill="#fff" stroke={AGUA} strokeWidth="2" />
+          <circle
+            cx={x(puntos[puntos.length - 1].t)}
+            cy={y(puntos[puntos.length - 1].v)}
+            r="4"
+            className="fill-card"
+            stroke={AGUA}
+            strokeWidth="2"
+          />
         )}
         <text x={ML} y={11} fontSize={LETRA} className={MUTED}>
           {unidad}
@@ -130,18 +147,18 @@ function Grafico({ tipo, puntos = [], umbralAlerta = null, umbralEmergencia = nu
   const wBarra = Math.max(1.5, ancho / horas - 1);
   const dTemp = temps.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${yt(p.temp).toFixed(1)}`).join(" ");
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={resumen} className="h-auto w-full">
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={resumen} className="h-auto w-full tabular-nums">
       {e.ticks.map((t) => (
         <g key={t}>
-          <line x1={ML} x2={W - mr} y1={y(t)} y2={y(t)} className={REJILLA} />
-          <text x={ML - 6} y={y(t) + 3} fontSize={LETRA} textAnchor="end" className={MUTED}>
+          <line x1={ML} x2={W - mr} y1={y(t)} y2={y(t)} className={REJILLA} shapeRendering="crispEdges" />
+          <text x={ML - 6} y={y(t) + 4} fontSize={LETRA} textAnchor="end" className={MUTED}>
             {num(t)}
           </text>
         </g>
       ))}
       {temps.length > 0 &&
         et.ticks.map((t) => (
-          <text key={`t${t}`} x={W - mr + 6} y={yt(t) + 3} fontSize={LETRA} className={TEMP_TEXTO}>
+          <text key={`t${t}`} x={W - mr + 6} y={yt(t) + 4} fontSize={LETRA} className={TEMP_TEXTO}>
             {num(t)}°
           </text>
         ))}
@@ -155,7 +172,7 @@ function Grafico({ tipo, puntos = [], umbralAlerta = null, umbralEmergencia = nu
           <title>{`${horaCorta(p.t)}: ${num(p.mm)} mm`}</title>
         </rect>
       ))}
-      {temps.length > 1 && <path d={dTemp} fill="none" className={TEMP_LINEA} strokeWidth="1.5" />}
+      {temps.length > 1 && <path d={dTemp} fill="none" className={TEMP_LINEA} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />}
       <text x={ML} y={11} fontSize={LETRA} className={MUTED}>
         mm por hora
       </text>

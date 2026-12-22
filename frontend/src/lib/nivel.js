@@ -2,6 +2,7 @@ import { Circle, Minus, OctagonAlert, TriangleAlert } from "lucide-react";
 import { claveDepto, mismoDepto } from "./departamento.js";
 import { DIAS, deCuando, desdeCuando, diaSemana, fechaPeru } from "./tiempo.js";
 import { haversineKm } from "./geo.js";
+import { VENTANA_CON_DATO_H, VENTANA_MEDIDOS_H } from "./salud.js";
 import { CITIES } from "../data/cities.js";
 
 export { claveDepto, mismoDepto };
@@ -489,6 +490,8 @@ export function frasePrevision({ efectivo, oficial, dia }, depto) {
 //   rios            ríos de ANA con nivel de alerta y valor (el conteo de siempre)
 //   riosConocidos   estaciones de ANA con nivel de alerta en el departamento, con o sin lectura
 //   riosConDato     las que tienen una lectura que el semáforo puede usar (lib/salud.js coberturaRios)
+//   riosBajas       estaciones de nivel bajo (vaciante) medidas en esa ventana: si solo midieron ellas,
+//                   no hay "normal" (motivoSinDato "solo_bajas")
 //   riosCargando    los ríos aún no llegaron; errorRios: no se pudieron consultar
 //   anaUltima       ISO de la lectura de ANA más nueva de la zona
 //   anaAtrasada     ANA no está enviando datos (lib/salud.js anaAtrasada)
@@ -501,7 +504,8 @@ export function frasePrevision({ efectivo, oficial, dia }, depto) {
 // `opciones`: { hoy, ahora } para las fechas de los textos (pruebas).
 // Además de los textos y niveles, devuelve motivoSinDato (por qué la zona quedó "Sin datos": null |
 // "cargando" | "error" | "sin_zona" | "rios_cargando" | "rios_error" | "rios_sin_medicion" |
-// "sin_cobertura" | "lluvia_sin_revisar"), anaDesde (ISO de la última medición de ANA de la zona
+// "solo_bajas" (ANA solo midió estaciones de nivel bajo; la lluvia, en lluviaZona) | "sin_cobertura" |
+// "lluvia_sin_revisar"), anaDesde (ISO de la última medición de ANA de la zona
 // cuando sus ríos no tienen medición reciente; null si no aplica) y nivelSinAvisos: el nivel de la
 // zona sin ninguna fila de alerta, solo por lo medido ("normal" con ríos medidos o lluvia revisada;
 // "sin_dato" si no, o si aún carga). lib/zonaAhora.js lo usa de base cuando el aviso del departamento
@@ -554,8 +558,11 @@ export function frasesEstado(
   const riosCargando = Boolean(cobertura?.riosCargando);
   const errorRios = Boolean(cobertura?.errorRios) && !riosCargando;
   const anaUltima = cobertura?.anaUltima ?? null;
+  // ANA solo midió estaciones de nivel bajo (vaciante: riosBajas, lib/salud.js coberturaRios): no dicen
+  // nada de una crecida (lib/zonaAhora.js riosZona "solo_bajas"; la app: SOLO_BAJAS)
+  const soloBajas = !riosCargando && !errorRios && conDato === 0 && (cobertura?.riosBajas ?? 0) > 0;
   // hay ríos de ANA en la zona, pero ninguna lectura que sirva (o no se pudieron consultar)
-  const sinMedicion = !riosCargando && (errorRios || (conocidos > 0 && conDato === 0));
+  const sinMedicion = !riosCargando && (errorRios || (conocidos > 0 && conDato === 0 && !soloBajas));
   // sin revisar no se afirma "ninguna pasa": puede que la regla aún no haya corrido
   const hayLluvia = lluviaRevisada && lluvia > 0;
   const sinCobertura = !conDato && !hayLluvia;
@@ -585,6 +592,10 @@ export function frasesEstado(
     local = `En ${depto}: consultando los ríos de ANA…`;
   } else if (depto && sinMedicion) {
     local = `En ${depto}: ${fraseSinMedicion}${fraseLluvia}`;
+  } else if (depto && soloBajas) {
+    // el texto de lib/zonaAhora.js fraseRios (la app: Semaforo.fraseRios)
+    const horas = cobertura?.anaAtrasada ? VENTANA_MEDIDOS_H : VENTANA_CON_DATO_H;
+    local = `En ${depto}, las estaciones de ANA medidas en las últimas ${horas} horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales.`;
   } else if (depto && sinCobertura) {
     local = lluviaCargando
       ? `En ${depto}: consultando la lluvia de las estaciones de SENAMHI…`
@@ -616,7 +627,7 @@ export function frasesEstado(
   }
 
   // sin filas de alerta, lo que dicen las mediciones: verde solo con algo medido
-  const nivelBase = riosCargando || sinMedicion || sinCobertura ? "sin_dato" : "normal";
+  const nivelBase = riosCargando || sinMedicion || sinCobertura || soloBajas ? "sin_dato" : "normal";
   const nivelLocal = aqui.length ? nivelDeAlertas(aqui) : nivelBase;
   let motivoSinDato = null;
   if (nivelLocal === "sin_dato") {
@@ -624,6 +635,7 @@ export function frasesEstado(
     else if (riosCargando) motivoSinDato = "rios_cargando";
     else if (errorRios) motivoSinDato = "rios_error";
     else if (sinMedicion) motivoSinDato = "rios_sin_medicion";
+    else if (soloBajas) motivoSinDato = "solo_bajas";
     else if (lluviaCargando) motivoSinDato = "cargando";
     else motivoSinDato = lluviaRevisada ? "sin_cobertura" : "lluvia_sin_revisar";
   }

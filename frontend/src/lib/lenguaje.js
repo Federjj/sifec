@@ -12,6 +12,7 @@
 //   "Atento" (80 % del umbral o menos de 0.5 m) y lo de meses secos son criterios de SIFEC.
 import { MESES, diaLegible, diasDesde, fechaPeru } from "./tiempo.js";
 import { cifra } from "./formato.js";
+import { CERCA_NORMAL_HEX, LLUVIA_HEX, SECO_HEX } from "../map/palette.js";
 
 const TRIMESTRES = {
   DJF: "dic–feb", JFM: "ene–mar", FMA: "feb–abr", MAM: "mar–may", AMJ: "abr–jun", MJJ: "may–jul",
@@ -400,15 +401,20 @@ export function nombreEstacion(nombre) {
 // Anomalía mensual de lluvia (capa de SENAMHI/IDESEP)
 // ---------------------------------------------------------------------------
 
+// Lluvia frente a lo normal (map/layers/anomalias.js y los eventos El Niño pasados,
+// map/layers/fenHistorico.js): tierra donde llovió menos, gris cerca de lo normal y los azules de la
+// lluvia donde llovió más (map/palette.js SECO_HEX, CERCA_NORMAL_HEX y LLUVIA_HEX). Nunca amarillo,
+// naranja ni rojo: esos colores son niveles de peligro.
+
 // Clases oficiales de SENAMHI (campo PORCENTAJE, p. ej. "-60 - -30") en palabras.
 export const CLASES_ANOMALIA = [
-  { desde: -100, texto: "Llovió mucho menos de lo normal", color: "#DB0404" },
-  { desde: -60, texto: "Llovió bastante menos de lo normal", color: "#F58E27" },
-  { desde: -30, texto: "Llovió algo menos de lo normal", color: "#EBEB3B" },
-  { desde: -15, texto: "Llovió cerca de lo normal", color: "#D4D4D4" },
-  { desde: 15, texto: "Llovió algo más de lo normal", color: "#95CEF4" },
-  { desde: 30, texto: "Llovió bastante más de lo normal", color: "#3BA5EB" },
-  { desde: 60, texto: "Llovió mucho más de lo normal", color: "#3B3BEB" },
+  { desde: -100, texto: "Llovió mucho menos de lo normal", color: SECO_HEX.fuerte },
+  { desde: -60, texto: "Llovió bastante menos de lo normal", color: SECO_HEX.medio },
+  { desde: -30, texto: "Llovió algo menos de lo normal", color: SECO_HEX.leve },
+  { desde: -15, texto: "Llovió cerca de lo normal", color: CERCA_NORMAL_HEX },
+  { desde: 15, texto: "Llovió algo más de lo normal", color: LLUVIA_HEX.ligera },
+  { desde: 30, texto: "Llovió bastante más de lo normal", color: LLUVIA_HEX.moderada },
+  { desde: 60, texto: "Llovió mucho más de lo normal", color: LLUVIA_HEX.fuerte },
 ];
 
 export function claseAnomalia(p) {

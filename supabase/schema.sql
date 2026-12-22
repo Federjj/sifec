@@ -1143,7 +1143,8 @@ comment on view rio_cauce_mapa is
 --    DEM GLO-30 con el trazo de ANA grabado, relleno de depresiones y D8, en
 --    un tramo de hasta 60 km alrededor de la estación o la ciudad principal
 --    (backend/mapas/zonas_relieve.py). Dos umbrales por río: 'bajo_2m' (~2 m
---    sobre el cauce; la web la dibuja rayada) y 'bajo_3m' (~3 m; lisa y tenue).
+--    sobre el cauce; la web le da el relleno más intenso) y 'bajo_3m' (~3 m; más
+--    tenue); las dos con línea punteada.
 --    Honestidad del dato: es una estimación, no un mapa oficial; no considera
 --    muros, puentes ni drenajes; el error vertical del modelo (2-3 m) es del
 --    orden de los umbrales, por eso el usuario nunca ve metros. Carga ÚNICA con

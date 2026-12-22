@@ -38,7 +38,7 @@ test("las constantes del contrato", () => {
   assert.equal(TENDENCIA_SENAMHI.ligero_ascenso, "subiendo un poco");
   assert.equal(CLAVE_HIDRO_SENAMHI, "hidro_senamhi");
   assert.equal(FUENTE_RED_HIDRO, "SENAMHI, red hidrométrica");
-  assert.match(ENLACE_MONITOREO_SENAMHI, /^https:\/\/observatorio\.senamhi\.gob\.pe\/.+monitoreo-hidrologico$/);
+  assert.equal(ENLACE_MONITOREO_SENAMHI, "https://observatorio.senamhi.gob.pe/investigadores/agua/monitoreo-hidrologico");
 });
 
 test("estadoHidroSenamhi: fresca hasta 3 h, con el color del nivel; después gris", () => {

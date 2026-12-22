@@ -104,6 +104,35 @@ test("ANA sin lecturas: con ríos conocidos y lluvia evaluable la zona queda 'Si
   assert.ok(r.local.endsWith("Además, no llegan mediciones de ANA de sus ríos desde el 1 dic."));
 });
 
+test("solo estaciones de nivel bajo (vaciante) medidas: no hay 'normal' (la tarjeta y la app: SOLO_BAJAS)", () => {
+  const texto = (h) =>
+    `En Loreto, las estaciones de ANA medidas en las últimas ${h} horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales.`;
+  // Loreto con solo Enapu medida (usePanorama: riosBajas de lib/salud.js coberturaRios)
+  const p = frasesEstado([], "Loreto", { riosConocidos: 0, riosConDato: 0, riosBajas: 1, ...LLUVIA_OK }, false, OPC);
+  assert.equal(p.nivelLocal, "sin_dato");
+  assert.equal(p.nivelSinAvisos, "sin_dato");
+  // su propio motivo, no "sin_cobertura": la zona sí tiene lluvia que revisar (lib/vacioAlertas.js)
+  assert.equal(p.motivoSinDato, "solo_bajas");
+  assert.equal(p.local, texto(30));
+  assert.equal(p.anaDesde, null);
+  // con ANA sin enviar datos, la ventana es de 3 h (titular.py FRESCO_H)
+  assert.equal(frasesEstado([], "Loreto", { riosConocidos: 0, riosConDato: 0, riosBajas: 1, anaAtrasada: true, ...LLUVIA_OK }, false, OPC).local, texto(3));
+  // Tamshiyacu (de crecida) sin valor y Enapu medida: lo mismo, no "no llegan mediciones de ANA"
+  const q = frasesEstado([], "Loreto", { riosConocidos: 1, riosConDato: 0, riosBajas: 1, ...LLUVIA_OK }, false, OPC);
+  assert.equal(q.nivelLocal, "sin_dato");
+  assert.equal(q.motivoSinDato, "solo_bajas");
+  assert.equal(q.local, texto(30));
+  assert.equal(q.anaDesde, null);
+  // con una de crecida medida, la de siempre
+  const r = frasesEstado([], "Loreto", { riosConocidos: 1, riosConDato: 1, riosBajas: 1, ...LLUVIA_OK }, false, OPC);
+  assert.equal(r.nivelLocal, "normal");
+  assert.equal(r.motivoSinDato, null);
+  // sin medir ninguna (ni la de vaciante): ANA no envía, como antes
+  assert.equal(frasesEstado([], "Loreto", { riosConocidos: 1, riosConDato: 0, riosBajas: 0, ...LLUVIA_OK }, false, OPC).motivoSinDato, "rios_sin_medicion");
+  // los ríos muy bajos en alerta_actual siguen mandando
+  assert.equal(frasesEstado(BAJOS, "Loreto", { riosConocidos: 0, riosConDato: 0, riosBajas: 1, ...LLUVIA_OK }, false, OPC).nivelLocal, "aviso");
+});
+
 test("ríos que ANA mide una vez al día: verdes con la hora del dato", () => {
   // Moquegua el 18-12 a las 19:55: sus dos estaciones midieron a las 06:00 (13,9 h)
   const p = frasesEstado([], "Moquegua", { rios: 2, riosConocidos: 2, riosConDato: 2, anaUltima: "2026-12-18T11:00:00.000Z", lluvia: 0, lluviaFuera: 300, lluviaRevisada: true }, false, OPC);

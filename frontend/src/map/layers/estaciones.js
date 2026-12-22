@@ -20,7 +20,10 @@ export default {
     for (const e of estaciones) {
       if (e.lat == null || e.lon == null) continue;
       const hid = e.tipo === "H";
-      L.marker([e.lat, e.lon], { icon: markerIcon(hid ? ESTACION_HEX.H : ESTACION_HEX.M, SVG.station) })
+      // disco de 24 px del color de su tipo (estilos/mapa.css .mk); el nombre accesible dice cuál es
+      const etiqueta = `${hid ? "Estación de río" : "Estación de lluvia y clima"}: ${nombreEstacion(e.nombre)}`;
+      L.marker([e.lat, e.lon], { icon: markerIcon(hid ? ESTACION_HEX.H : ESTACION_HEX.M, SVG.station), keyboard: true })
+        .on("add", (ev) => ev.target.getElement()?.setAttribute("aria-label", etiqueta))
         .bindPopup(
           popupHtml({
             title: nombreEstacion(e.nombre),

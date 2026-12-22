@@ -1,5 +1,5 @@
 import L from "leaflet";
-import { anchoRotulo, colocar } from "./colocar";
+import { anchoRotulo, anchoRotuloRio, colocar } from "./colocar";
 import { cajaDeAnillo, dentroDeAnillo } from "@/lib/geo";
 import { tooltipJuntos } from "@/lib/avisoTexto";
 
@@ -16,28 +16,43 @@ import { tooltipJuntos } from "@/lib/avisoTexto";
 // crearAcomodo(map) -> { capa(id) -> {registrar(marker, meta), limpiar()}, usuario({codigo, departamento}), recalcular(), destruir() }
 //   meta de una insignia: {tipo:"insignia", prioridad, clave, fila, anillo, radioKm, mayor, chip, tooltip}
 //   meta de un disco:     {tipo:"disco", prioridad, codigo, departamento, clase, rotulo (texto), zIndex}
-//   meta de un río:       {tipo:"rio", fuerte, vigilado, prioridad, departamento, rotulo (con la medida), rotuloCorto}
+//   meta de un río:       {tipo:"rio", fuerte, vigilado, prioridad, departamento, rotulo, rotuloCorto}
+//                         (rotulo «río · estado medida», rotuloCorto «río · estado»: el rótulo se dibuja
+//                         en dos líneas, el río arriba y lo demás abajo; colocar.js anchoRotuloRio)
 //   meta de un rombo:     {tipo:"rombo", prioridad} (ícono de 24x24 con su contenido en .inc)
 
 // Escala por zoom: país (todo como puntos), región y local (íconos más grandes, con nombres).
 export const escalaDeZoom = (z) => (z <= 6 ? "pais" : z <= 8 ? "region" : "local");
-// Banda de zoom para los trazos de los ríos resaltados y sus zonas (index.css: [data-zoom-banda]):
-// grosor del halo y del cauce, nombre sobre la línea desde z13, polígonos de la zona desde z13 (con
-// el mapa más alejado, el aura), faja marginal desde z14.
+// Banda de zoom para los trazos de los ríos resaltados y sus zonas (estilos/mapa.css:
+// [data-zoom-banda]): grosor del halo y del cauce, nombre sobre la línea desde z13, polígonos de la
+// zona desde z13 (con el mapa más alejado, el aura), faja marginal desde z14.
 export const bandaDeZoom = (z) => (z <= 11 ? "z10" : z <= 12 ? "z12" : z <= 13 ? "z13" : z <= 15 ? "z14" : "z16");
 
-// Tamaño de las cajas por escala (igual que el CSS de index.css).
-const TAM_INSIGNIA = { pais: 30, region: 40, local: 44 };
-// las estaciones (.mk) se achican con el mapa alejado (index.css)
-const ESCALA_MK = { pais: 0.45, region: 0.62, local: 1 };
-const TAM_DISCO = { pais: 10, region: 28, local: 32 };
-const TAM_SECO = { pais: 7, region: 24, local: 28 };
-// disco de río (map/marcadores.js iconoRio); su rótulo lleva además el punto de color (14 px)
-const TAM_RIO = { pais: 16, region: 30, local: 40 };
+// Tamaño de las cajas por escala: el de los dibujos de estilos/mapa.css ([data-escala]).
+// insignia de un aviso: cuadrado de 28 px (22 en vista país)
+const TAM_INSIGNIA = { pais: 22, region: 28, local: 28 };
+// su chip ("24 h", "2 avisos"): empieza 3 px debajo del cuadrado, mide 15 de alto y es más ancho que
+// él (11 px, con 5 de relleno a cada lado y su borde)
 const ALTO_CHIP = 18;
-const ALTO_ROTULO = 20;
-const ALTO_ROTULO_RIO = 22;
-const TAM_ROMBO = 24;
+const anchoChip = (texto) => anchoRotulo(texto, 11) + 4;
+const CHIP_JUNTOS = "2 avisos"; // el de 2 a 9 avisos mide lo mismo (cifras tabulares)
+// las estaciones (.mk, 24 px) se achican con el mapa alejado (el mismo `scale` del CSS)
+const ESCALA_MK = { pais: 0.5, region: 0.75, local: 1 };
+// disco del pronóstico (un punto en vista país); el de "sin lluvia", más chico; el de tu localidad,
+// en vista país, un punto de 10 px (con su aro azul marino)
+const TAM_DISCO = { pais: 8, region: 24, local: 28 };
+const TAM_SECO = { pais: 5, region: 20, local: 24 };
+const TAM_TUYA_PAIS = 10;
+// disco de un río (map/marcadores.js iconoRio); en vista país es un punto de 9 px y cuenta 10, la
+// medida con la que su rótulo queda a 11 px del centro (--sep) o a 9 arriba y abajo (--sepv)
+const TAM_RIO = { pais: 10, region: 20, local: 26 };
+// rótulos: el de una localidad es una línea de 16 px; el de un río, dos de 14 (el río; su estado y su
+// medida). En alerta o emergencia el del río va en una placa: 8 px más a cada lado y 3 arriba y abajo.
+const ALTO_ROTULO = 16;
+const ALTO_ROTULO_RIO = 28;
+const PLACA = { w: 16, h: 6 };
+// rombo de un desborde pasado: 11 px girados 45 grados
+const TAM_ROMBO = 16;
 // una insignia de una parte chica (no la más grande del aviso) se oculta si su círculo mide menos de esto
 const RADIO_MIN_PX = 14;
 // lugares alternativos de una insignia tapada: 8 direcciones a 44 px, dentro de su zona
@@ -50,7 +65,8 @@ const DIRECCIONES = [
 const Z_TUYA = 900;
 const Z_PUNTO = -1000;
 const Z_RIO_FUERTE = 950;
-// lo que tapa el mapa (chips, paneles: data-tapa-mapa en App/StatusPanel/LayersPanel) y los botones de zoom
+// lo que tapa el mapa (chips y paneles con data-tapa-mapa: pages/Mapa.jsx, HojaZona, LayersPanel) y los
+// botones de zoom
 const TAPA_MAPA = "[data-tapa-mapa], .leaflet-control-zoom";
 
 const metrosPorPixel = (lat, zoom) => (156543.03 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
@@ -117,7 +133,7 @@ export function crearAcomodo(map) {
       let p;
       if (l instanceof L.Marker) {
         const o = l.options.icon?.options ?? {};
-        // los desbordes y los lugares de los avisos no se ven con el mapa alejado (index.css)
+        // los desbordes y los lugares de los avisos no se ven con el mapa alejado (estilos/mapa.css)
         if (zoom <= 11 && /\bmk-(inc|lugar)\b/.test(o.className ?? "")) return;
         const s = L.point(o.iconSize ?? [12, 12]);
         if (!s.x || !s.y) return;
@@ -233,7 +249,7 @@ export function crearAcomodo(map) {
       // un río en alerta o emergencia, encima de todo; uno que quedó como punto, debajo
       z = meta.fuerte ? Z_RIO_FUERTE : r.estado === "punto" ? Z_PUNTO : 0;
     } else if (meta.tipo === "rombo") {
-      // corrido: una línea fina une el rombo con su punto (index.css .inc-linea)
+      // corrido: una línea fina une el rombo con su punto (estilos/mapa.css .inc-linea)
       raiz.style.setProperty("--len", `${Math.hypot(r.dx, r.dy)}px`);
       raiz.style.setProperty("--ang", `${Math.atan2(-r.dy, -r.dx)}rad`);
       raiz.classList.toggle("corrido", Boolean(r.dx || r.dy));
@@ -289,8 +305,10 @@ export function crearAcomodo(map) {
           const t = TAM_INSIGNIA[escala];
           const chip = meta.chip ? ALTO_CHIP : 0;
           items.push({
-            id, x: p.x, y: p.y + chip / 2, w: t, h: t + chip,
+            id, x: p.x, y: p.y + chip / 2, w: meta.chip ? Math.max(t, anchoChip(meta.chip)) : t, h: t + chip,
             prioridad: meta.prioridad, tipo: "insignia", clave: meta.clave, candidatos: candidatos(meta, p),
+            // si junta otro aviso, el chip pasa a "N avisos" (juntar): map/colocar.js le agranda la caja
+            chipJunto: { w: anchoChip(CHIP_JUNTOS), h: meta.chip ? 0 : ALTO_CHIP },
           });
         } else if (meta.tipo === "rio") {
           const ll = marker.getLatLng();
@@ -298,17 +316,19 @@ export function crearAcomodo(map) {
           const p = map.latLngToContainerPoint(ll);
           const deTuZona = Boolean(usuario?.departamento) && meta.departamento === usuario.departamento;
           const local = escala === "local";
-          // la medida solo se ve a escala local (index.css); en alerta o emergencia siempre hay rótulo
+          // la medida solo se ve a escala local (estilos/mapa.css .rio-rot .v); en alerta o emergencia
+          // siempre hay rótulo
           const texto = local ? meta.rotulo : meta.rotuloCorto ?? meta.rotulo;
           const conRotulo = local || meta.fuerte || (escala === "region" && deTuZona);
           const t = TAM_RIO[escala];
+          const placa = meta.fuerte ? PLACA : { w: 0, h: 0 };
           items.push({
             id, x: p.x, y: p.y, w: t, h: t, tipo: "rio", fuerte: Boolean(meta.fuerte), vigilado: Boolean(meta.vigilado),
             prioridad: meta.prioridad + (deTuZona ? 1 : 0),
-            rotulo: conRotulo && texto ? { w: anchoRotulo(texto) + 14, h: ALTO_ROTULO_RIO } : null,
+            rotulo: conRotulo && texto ? { w: anchoRotuloRio(texto) + placa.w, h: ALTO_ROTULO_RIO + placa.h } : null,
           });
         } else if (meta.tipo === "rombo") {
-          // con el mapa alejado (zoom 11 o menos) no se ven (index.css)
+          // con el mapa alejado (zoom 11 o menos) no se ven (estilos/mapa.css)
           const ll = marker.getLatLng();
           if (zoom <= 11 || !holgura.contains(ll)) continue;
           const p = map.latLngToContainerPoint(ll);
@@ -320,7 +340,7 @@ export function crearAcomodo(map) {
           const tuya = Boolean(usuario?.codigo) && meta.codigo === usuario.codigo;
           const deTuZona = Boolean(usuario?.departamento) && meta.departamento === usuario.departamento;
           const conRotulo = tuya || escala === "local" || (escala === "region" && deTuZona);
-          const t = (meta.clase === "seco" ? TAM_SECO : TAM_DISCO)[escala];
+          const t = tuya && escala === "pais" ? TAM_TUYA_PAIS : (meta.clase === "seco" ? TAM_SECO : TAM_DISCO)[escala];
           items.push({
             id, x: p.x, y: p.y, w: t, h: t,
             prioridad: meta.prioridad + (deTuZona ? 1 : 0), // a igual clase, primero los de tu departamento

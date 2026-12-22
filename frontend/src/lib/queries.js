@@ -705,7 +705,7 @@ export function getSenalesCauces() {
   );
 }
 
-// --- inicio-impacto: "Tu zona ahora" (components/TuZona.jsx, hooks/useZonaAhora.js) ---
+// --- inicio-impacto: "Tu zona" (components/TuZona.jsx y PanelZona.jsx, hooks/useZonaAhora.js) ---
 
 // Titular interpretado del departamento (tabla titular_zona: lo escribe la tarea 'titular' del
 // worker cada 30 min, con reglas fijas o un modelo de lenguaje validado). Es OPCIONAL: null si la

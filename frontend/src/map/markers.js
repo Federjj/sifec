@@ -1,17 +1,18 @@
 import L from "leaflet";
 import { tintaSobre } from "../lib/reportTypes.js";
 
-// Íconos de los marcadores. Son constantes internas, nunca datos: todo lo que venga de una fuente o
-// de un usuario pasa por escapeHtml(). El trazo es currentColor: markerIcon pone el color que más
-// contrasta con el relleno (blanco, o #1F2937 sobre el celeste de las estaciones de SENAMHI, el cian,
-// el amarillo y el naranja, donde el blanco no llegaba a 3:1).
-const svg = (d, extra = "") =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${extra}>${d}</svg>`;
+// Íconos de los marcadores redondos (estaciones de SENAMHI: estilos/mapa.css .mk) y de las gotas de
+// los reportes de vecinos (.mkpin), y el HTML de los popups simples. Los SVG son constantes internas,
+// nunca datos: todo lo que venga de una fuente o de un usuario pasa por escapeHtml(). El trazo es
+// currentColor: markerIcon pone el color que más contrasta con el relleno (blanco, o #1F2937 sobre los
+// rellenos claros: el celeste de las estaciones de lluvia y el verde, el amarillo, el naranja y el gris
+// de los niveles, donde el blanco queda en 3,2:1 o menos y el gris oscuro pasa de 4,6:1).
+const svg = (d) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${d}</svg>`;
 
 export const SVG = {
   station: svg('<circle cx="12" cy="10" r="3"/><path d="M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11z"/>'),
   wave: svg('<path d="M3 12c3 3 5-2 9 0s5 2 9 0"/>'),
-  nav: '<svg viewBox="0 0 24 24" fill="#fff" stroke="#fff" stroke-width="1" stroke-linejoin="round"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>',
   // reportes ciudadanos (ids de lib/reportTypes.js)
   inundacion: svg('<path d="M12 22a7 7 0 0 0 7-7c0-5-7-13-7-13S5 10 5 15a7 7 0 0 0 7 7z"/>'),
   huayco: svg('<path d="M3 20h18L14 6l-4 7-3-3z"/>'),
@@ -29,25 +30,17 @@ export function escapeHtml(valor) {
   return String(valor ?? "").replace(/[&<>"']/g, (c) => ESCAPES[c]);
 }
 
-// Marcador redondo con ícono (estaciones) o gota tipo Waze (reportes), con el ícono en el color que
-// más contrasta con `color` (lib/reportTypes.js tintaSobre).
+// Marcador redondo con ícono (estaciones, 24 px; con el mapa alejado el CSS lo achica, el mismo
+// factor que map/acomodo.js ESCALA_MK) o gota (reportes), con el ícono en el color que más contrasta
+// con `color` (lib/reportTypes.js tintaSobre). El tamaño lo pone el CSS; aquí, el mismo para Leaflet.
 export function markerIcon(color, icono, { forma = "circulo" } = {}) {
-  const tinta = tintaSobre(color);
+  const html = (clase) => `<div class="${clase}" style="background:${color};color:${tintaSobre(color)}">${icono}</div>`;
   if (forma === "gota") {
-    return L.divIcon({
-      className: "",
-      html: `<div class="mkpin" style="background:${color};color:${tinta}">${icono}</div>`,
-      iconSize: [30, 30],
-      iconAnchor: [15, 36], // la punta de la gota (el cuadro rotado 45 grados)
-      popupAnchor: [0, -32],
-    });
+    // un cuadrado de 28 px con la esquina de abajo a la izquierda en punta, girado -45 grados: la
+    // punta queda 20 px debajo de su centro, justo sobre el punto
+    return L.divIcon({ className: "", html: html("mkpin"), iconSize: [28, 28], iconAnchor: [14, 34], popupAnchor: [0, -30] });
   }
-  return L.divIcon({
-    className: "",
-    html: `<div class="mk" style="width:34px;height:34px;background:${color};color:${tinta}">${icono}</div>`,
-    iconSize: [34, 34],
-    iconAnchor: [17, 17],
-  });
+  return L.divIcon({ className: "", html: html("mk"), iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -12] });
 }
 
 // Solo enlaces https (los que vienen de una fuente, p. ej. la página de un aviso).

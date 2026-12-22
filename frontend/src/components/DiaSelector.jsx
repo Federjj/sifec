@@ -1,55 +1,41 @@
 import { cn } from "@/lib/utils";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { etiquetaDia, fechaDeOpcion } from "@/lib/pronostico";
 import { diaCorto, fechaPeru } from "@/lib/tiempo";
 
 const OPCIONES = ["ahora", "manana", "pasado"];
+const mayuscula = (s) => s.replace(/^./, (c) => c.toUpperCase());
 
-// Hoy / Mañana / (día de pasado mañana): mueve a la vez los avisos y el pronóstico del mapa
-// (opción vinculada "dia" de las dos capas). Desde sm, la fecha corta debajo. Sobre el mapa flota
-// con shadow-flota; dentro de la hoja (className con "shadow-none") va sin sombra: cn (lib/utils.js)
-// ya sabe que shadow-flota es una sombra y deja la última.
-export default function DiaSelector({ valor = "ahora", onCambiar, className }) {
+// Hoy / Mañana / Mié 23: mueve a la vez los avisos y el pronóstico del mapa (opción vinculada "dia" de
+// las dos capas). Un control de una sola línea, 36 px como los demás botones del mapa; el día elegido va
+// sobre una superficie más oscura. Dentro del panel va a lo ancho y sin sombra (`plano`).
+export default function DiaSelector({ valor = "ahora", onCambiar, plano = false, className }) {
   const hoy = fechaPeru();
   return (
-    <TooltipProvider delayDuration={500}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <div
-            role="group"
-            aria-label="Día de los avisos y del pronóstico"
-            className={cn("inline-flex gap-1 rounded-xl border border-border bg-card p-1 shadow-flota", className)}
+    <div
+      role="group"
+      aria-label="Día de los avisos y del pronóstico en el mapa"
+      className={cn("inline-flex h-9 items-stretch gap-0.5 rounded-lg p-0.5", plano ? "w-full bg-foreground/[0.06]" : "border border-border bg-card shadow-flota", className)}
+    >
+      {OPCIONES.map((o, i) => {
+        const fecha = fechaDeOpcion(o);
+        const activo = valor === o;
+        return (
+          <button
+            key={o}
+            type="button"
+            aria-pressed={activo}
+            title={diaCorto(fecha)}
+            onClick={() => onCambiar(o)}
+            className={cn(
+              "whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition-colors duration-rapida",
+              plano && "flex-1",
+              activo ? (plano ? "bg-card text-foreground shadow-chica" : "bg-foreground/[0.07] text-foreground") : "text-muted-foreground hover:text-foreground"
+            )}
           >
-            {OPCIONES.map((o) => {
-              const fecha = fechaDeOpcion(o);
-              const activo = valor === o;
-              return (
-                <button
-                  key={o}
-                  type="button"
-                  aria-pressed={activo}
-                  onClick={() => onCambiar(o)}
-                  className={cn(
-                    "rounded-lg px-3 py-1.5 text-left text-sm font-semibold leading-4 transition-colors duration-rapida sm:py-1",
-                    activo ? "bg-foreground text-background" : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                  )}
-                >
-                  <span className="block">{etiquetaDia(fecha, hoy)}</span>
-                  <span
-                    className={cn(
-                      "hidden text-xs font-medium leading-4 tabular-nums sm:block",
-                      activo ? "text-background/80" : "text-muted-foreground"
-                    )}
-                  >
-                    {diaCorto(fecha)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">Cambia el día de los avisos y del pronóstico en el mapa</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+            {i === 2 ? mayuscula(diaCorto(fecha)) : etiquetaDia(fecha, hoy)}
+          </button>
+        );
+      })}
+    </div>
   );
 }

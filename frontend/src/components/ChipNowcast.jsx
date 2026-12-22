@@ -32,11 +32,11 @@ export default function ChipNowcast({ nota, dia = "ahora", onAbrir, className })
       onClick={onAbrir}
       title={obj && !otroDia ? obj.texto : texto}
       className={cn(
-        "flex max-w-full items-center gap-2 rounded-full border border-border bg-card py-1.5 pl-3 pr-2 text-xs font-medium shadow-flota transition-colors duration-rapida hover:bg-accent",
+        "flex h-8 max-w-full items-center gap-2 rounded-lg border border-border bg-card pl-2.5 pr-2 text-xs shadow-flota transition-colors duration-rapida hover:bg-accent",
         className
       )}
     >
-      <span aria-hidden="true" className={cn("h-2 w-2 shrink-0 rounded-full", fresco ? "bg-[#3B3BEB]" : "bg-[#A3A3A3]")} />
+      <span aria-hidden="true" className={cn("h-2 w-2 shrink-0 rounded-full", fresco ? "bg-agua" : "bg-nivel-sin_dato")} />
       <span className={cn("min-w-0 truncate", !fresco && "text-muted-foreground")}>{texto}</span>
       <InsigniaCapa tipo="Experimental" className="ml-0 shrink-0" />
     </button>

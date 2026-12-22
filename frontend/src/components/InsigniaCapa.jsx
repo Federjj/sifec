@@ -1,11 +1,10 @@
 import { cn } from "@/lib/utils";
 
 // "Oficial" (dato de SENAMHI tal cual) o "Experimental" (producto en calibración), junto al
-// nombre de una capa o en el chip del nowcasting. En la escala neutra (el color es de los niveles):
-// Oficial con borde lleno y texto principal; Experimental con borde punteado y texto atenuado.
+// nombre de una capa o en el chip del nowcasting. En la escala neutra (el color es de los niveles).
 const CLASES = {
-  Oficial: "border-border text-foreground",
-  Experimental: "border-dashed border-muted-foreground/60 text-muted-foreground",
+  Oficial: "bg-foreground/[0.06] text-foreground",
+  Experimental: "bg-foreground/[0.06] text-muted-foreground",
 };
 
 export default function InsigniaCapa({ tipo, className }) {
@@ -13,7 +12,8 @@ export default function InsigniaCapa({ tipo, className }) {
   return (
     <span
       className={cn(
-        "ml-1 rounded border px-1 text-xs font-medium leading-4",
+        // 12 px, el mínimo de la web; el mismo chip que "Nueva" en el panel de capas
+        "ml-1.5 inline-block rounded-sm px-1.5 text-xs font-medium leading-[18px]",
         CLASES[tipo],
         className
       )}

@@ -1,6 +1,7 @@
 // Capas del mapa, agrupadas en el panel por `grupo` (en el orden de GRUPOS) y, dentro de
 // cada grupo, en el orden de LAYERS. (El apilado lo decide Leaflet: las áreas sombreadas
-// van en los panes "areas" y "aviso2..4" (MapView), debajo de zonas y puntos; las zonas de los
+// van en los panes "areas" y "aviso2..4" (MapView; las dos capas de avisos, la de lluvia y la de
+// temperatura y viento, comparten esos panes), debajo de zonas y puntos; las zonas de los
 // ríos en "zonaRio", encima de los bordes de los avisos; el nowcasting en "nowcast"; los ríos
 // resaltados en "rios" (halo), "rioFaja" (faja marginal) y "rioCauce" (cauce y nombre); los
 // marcadores siempre encima.)
@@ -11,9 +12,11 @@
 //   label, Icon    cómo se ve en el panel de capas
 //   insignia       opcional: "Oficial" | "Experimental" (junto al nombre en el panel)
 //   defaultVisible si arranca encendida
-//   legend         [{ color, label, zona?, gota?, anillo?, forma?, glifo?, punteado? }] bajo el switch,
-//                  o fn(opcion) que la devuelve (forma: "insignia" | "disco" | "mancha" | "rayado" |
-//                  "linea" | "rio" | "rombo" | "punto"; components/LayersPanel.jsx Muestra)
+//   legend         [{ color, label, zona?, gota?, anillo?, cuadro?, forma?, glifo?, punteado?, lleno?,
+//                  borde?, ancho? }] bajo el switch, o fn(opcion) que la devuelve (forma: "insignia" |
+//                  "disco" | "rio" | "linea" | "aura" | "mancha" | "rayado" | "circulo" | "franja" |
+//                  "rombo" | "punto"; "rayado" ya no lleva rayas: relleno suave y borde punteado de 1 px;
+//                  components/LayersPanel.jsx Forma)
 //   opciones       opcional: { etiqueta, valores: [{ valor, etiqueta }], defecto, vinculo?, migrar? } (un
 //                  selector); las capas con el mismo `vinculo` comparten la opción (el día);
 //                  migrar(valor) lleva un valor guardado con un formato viejo al actual antes de
@@ -37,7 +40,7 @@ import huaycos from "./huaycos";
 import lluviaObservada from "./lluviaObservada";
 import lluviaSatelite from "./lluviaSatelite";
 import fenHistorico from "./fenHistorico";
-import avisos from "./avisos";
+import avisos, { avisosClima } from "./avisos";
 import pronostico from "./pronostico";
 import nowcast from "./nowcast";
 import lluviaAhora from "./lluviaAhora";
@@ -51,6 +54,7 @@ export const LAYERS = [
   nowcast,
   zonasRio,
   huaycos,
+  avisosClima,
   lluviaAhora,
   lluviaObservada,
   lluviaSatelite,

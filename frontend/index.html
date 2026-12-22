@@ -15,89 +15,150 @@
     <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
     <link rel="preconnect" href="https://tiles.stadiamaps.com" crossorigin />
     <!-- Cáscara de la primera pintura (el marcado está dentro de #root, más abajo): lo que se ve
-         mientras baja y arranca el JS, con la forma de la primera pantalla (barra lateral desde md o
-         barra de pestañas en el celular, el mapa con el chip, el selector de ciudad, las herramientas
-         y el botón de alertas). createRoot().render la reemplaza al montar. Estilos en línea (la CSP
-         permite style-src 'unsafe-inline'; no hay script en línea) y propios (.cas-*), para no
-         depender de index.css; colores del gris neutro de index.css. La marca es la misma gota de
-         components/MarcaSifec.jsx (32 px) y las medidas, las de la barra lateral, el selector de
-         ciudad (192 px, radio 12) y el botón de alertas (44 px, radio 12), para que nada salte al
-         montar. Si el JS no llega en 10 s, lo dice con texto y ofrece volver a cargar. -->
+         mientras baja y arranca el JS, con la forma de la primera pantalla de App.jsx: la barra lateral
+         desde md (components/Sidebar.jsx: riel de 64 px y, desde xl, 232 px con los nombres y el resumen
+         de El Niño) o la barra de pestañas en el celular (BarraInferior.jsx), y el mapa (pages/Mapa.jsx)
+         con "Tu zona": desde lg la columna a su izquierda (PanelZona.jsx, ColumnaZona, del mismo ancho
+         que la de las páginas) y, más angosto, la hoja que asoma abajo (HojaZona.jsx) con la ciudad y las
+         herramientas sobre el mapa. createRoot().render la reemplaza al montar. Estilos en línea (la CSP
+         permite style-src 'unsafe-inline'; no hay script en línea) y propios (.cas-*), para no depender
+         de index.css; los valores son los de index.css y tailwind.config.js (página y barra lateral
+         #FAFAFA, tarjeta blanca, línea #E8E8EA, esqueleto #EBEBED con la misma luz que .esq, radios 10 y
+         14, sombras flota y panel) y la marca es la de components/MarcaSifec.jsx. "Cargando SIFEC…" va
+         donde aparecerá el nivel de tu zona (uno por ancho: el que no se ve tiene display:none y el
+         lector de pantalla no lo lee). Si el JS no llega en 10 s, lo dice con texto y ofrece volver a
+         cargar. -->
     <style>
-      body{margin:0}
-      .cas{display:flex;height:100vh;overflow:hidden;background:#fff;color:#0a0a0a;font:14px/20px Geist,system-ui,sans-serif}
+      body{margin:0;background:#fafafa}
+      .cas{display:flex;height:100vh;height:100dvh;overflow:hidden;background:#fafafa;color:#171717;font:14px/20px Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
       .cas p{margin:0}
-      .cas-lado{display:none}
-      .cas-marca{display:flex;align-items:center;gap:12px}
-      .cas-gota{display:block;flex:none}
-      .cas-nombre{display:block;font-size:16px;line-height:20px;font-weight:600}
-      .cas-lema{display:block;font-size:12px;line-height:16px;color:#6b6b6b}
-      .cas .cas-sub{margin-top:8px;font-size:12px;line-height:16px;color:#6b6b6b}
-      .cas-nav{display:flex;flex-direction:column;gap:4px;padding:0 12px}
-      .cas-nav span{border-radius:8px;padding:10px 12px 10px 42px;color:#6b6b6b;font-weight:500}
-      .cas-nav .cas-activo{background:#171717;color:#fafafa}
-      .cas-pie{display:flex;flex-direction:column;gap:8px;margin-top:auto;padding:16px;border-top:1px solid #e5e5e5}
-      .cas-tarjeta{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #e5e5e5;border-radius:8px}
+      .cas-riel,.cas-columna,.cas-acciones{display:none}
       .cas-cuerpo{display:flex;flex:1;flex-direction:column;min-width:0}
-      .cas-mapa{position:relative;flex:1;background:#f0f0f0}
-      .cas-flota{position:absolute;display:flex;align-items:center;box-sizing:border-box;background:#fff;border:1px solid #e5e5e5;box-shadow:0 1px 2px rgba(0,0,0,.05),0 4px 12px rgba(0,0,0,.08)}
-      .cas .cas-chip{left:16px;top:16px;max-width:calc(100% - 80px);padding:6px 12px;border-radius:9999px;font-size:12px;line-height:20px;font-weight:600;color:#6b6b6b}
-      .cas-ciudad{left:16px;top:60px;width:192px;height:36px;padding:0 16px;border-radius:12px}
-      .cas-herr{right:16px;top:16px;width:36px;height:36px;border-radius:12px}
-      .cas-herr+.cas-herr{top:60px}
-      .cas-alertas{left:16px;bottom:16px;width:112px;height:44px;padding:0 16px;border-radius:12px}
-      .cas-esq{display:block;width:100%;height:12px;border-radius:9999px;background:#ebebeb;animation:cas-respira 1.8s ease-in-out infinite}
-      .cas .cas-lento{left:50%;top:50%;width:min(320px,calc(100% - 32px));transform:translate(-50%,-50%);display:block;padding:12px 16px;border-radius:12px;visibility:hidden;animation:cas-aparece 0s 10s forwards}
-      .cas-lento a{display:block;margin-top:8px;color:#0a0a0a;font-weight:600}
-      .cas-barra{display:flex;flex:none;height:56px;border-top:1px solid #e5e5e5}
-      .cas-barra span{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;line-height:16px;color:#6b6b6b}
-      .cas-barra span::before{content:"";width:18px;height:18px;border-radius:6px;background:#ebebeb}
-      .cas-nojs{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);box-sizing:border-box;width:min(320px,calc(100% - 32px));margin:0;padding:12px 16px;border:1px solid #e5e5e5;border-radius:12px;background:#fff;font:14px/20px Geist,system-ui,sans-serif;color:#0a0a0a}
+      .cas-centro{display:flex;flex:1;min-height:0}
+      .cas-mapa{position:relative;flex:1;min-width:0;overflow:hidden;background:#eef0f2}
+      .cas-esq{display:block;height:12px;margin:4px 0;border-radius:9999px;background-color:#ebebed;background-image:linear-gradient(90deg,transparent 0%,#f7f7f8 50%,transparent 100%);background-size:50vw 100%;background-repeat:no-repeat;background-attachment:fixed;animation:cas-luz 1.5s linear infinite}
+      .cas-estado{font-weight:500;color:#6b6b6b}
+      .cas-icono{display:grid;place-items:center}
+      .cas-icono::before{content:"";width:18px;height:18px;border-radius:6px;background:#ebebed}
+      .cas-flota{position:absolute;box-sizing:border-box;background:#fff;border:1px solid #e8e8ea;box-shadow:0 1px 2px rgba(0,0,0,.05),0 2px 8px rgba(0,0,0,.06)}
+      .cas-ciudad{left:16px;top:16px;display:flex;align-items:center;width:160px;height:40px;padding:0 12px;border-radius:14px}
+      .cas-ciudad .cas-esq{flex:1}
+      .cas-herr{right:16px;top:16px;display:flex;flex-direction:column;width:44px;border-radius:14px;overflow:hidden}
+      .cas-herr span{width:44px;height:44px}
+      .cas-herr span+span{border-top:1px solid #e8e8ea}
+      .cas .cas-lento{left:50%;top:45%;width:min(320px,calc(100% - 32px));padding:12px 16px;border-radius:14px;box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.08);transform:translate(-50%,-50%);visibility:hidden;animation:cas-aparece .15s 10s forwards}
+      .cas-lento a{display:flex;align-items:center;width:max-content;height:40px;margin-top:12px;padding:0 14px;box-sizing:border-box;border:1px solid #dcdcdf;border-radius:10px;color:#171717;font-weight:500;text-decoration:none}
+      .cas-lento a:focus-visible{outline:2px solid #1e3a8a;outline-offset:2px}
+      .cas-hoja{position:absolute;left:0;right:0;bottom:0;box-sizing:border-box;max-width:560px;height:136px;margin:0 auto;padding:8px 16px 16px;background:#fff;border:1px solid #e8e8ea;border-bottom:0;border-radius:16px 16px 0 0;box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.08)}
+      .cas-asa{display:block;width:36px;height:4px;margin:0 auto 12px;border-radius:9999px;background:rgba(23,23,23,.18)}
+      .cas-barra{display:flex;flex:none;box-sizing:border-box;height:calc(56px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:#fff;border-top:1px solid #e8e8ea}
+      .cas-barra span{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px;line-height:16px;font-weight:500;color:#6b6b6b}
+      .cas-barra span::before{content:"";width:20px;height:20px;margin:4px 0;border-radius:6px;background:#ebebed}
+      .cas-nojs{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);box-sizing:border-box;width:min(320px,calc(100% - 32px));margin:0;padding:12px 16px;border:1px solid #e8e8ea;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.08);font:14px/20px Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#171717}
       @media (min-width:768px){
-        .cas-lado{display:flex;flex:none;flex-direction:column;width:288px;border-right:1px solid #e5e5e5}
-        .cas-lado>div:first-child{padding:20px 20px 16px}
+        .cas-riel{display:flex;flex:none;flex-direction:column;align-items:center;box-sizing:border-box;width:64px;padding:12px 0;background:#fafafa;border-right:1px solid #e8e8ea}
+        .cas-logo{display:flex;align-items:center;justify-content:center;width:40px;height:40px}
+        .cas-nombre,.cas-contexto{display:none}
+        .cas-nav{display:flex;flex-direction:column;gap:2px;margin-top:16px}
+        .cas-nav span{width:40px;height:40px}
+        .cas-pie{margin-top:auto}
         .cas-barra{display:none}
       }
-      @keyframes cas-respira{50%{opacity:.6}}
-      @keyframes cas-aparece{to{visibility:visible}}
-      @media (prefers-reduced-motion:reduce){.cas-esq{animation:none}}
+      @media (min-width:1024px){
+        .cas-columna{display:flex;flex:none;flex-direction:column;box-sizing:border-box;width:384px;background:#fff;border-right:1px solid #e8e8ea}
+        .cas-cabeza{display:flex;align-items:center;gap:4px;padding:16px 12px 12px}
+        .cas-cabeza .cas-esq{flex:1;max-width:45%;height:16px;margin:10px 8px}
+        .cas-cabeza .cas-icono{width:36px;height:36px;margin-left:auto}
+        .cas-cabeza .cas-icono+.cas-icono{margin-left:0}
+        .cas-cabeza .cas-icono::before{width:16px;height:16px;border-radius:5px}
+        .cas-zona{padding:0 20px}
+        .cas-resumen{padding:16px;border-radius:14px;background:#f4f4f5}
+        .cas-detalle{padding:12px 0 20px}
+        .cas-seccion{padding:20px 0;border-top:1px solid #e8e8ea}
+        .cas-seccion .cas-esq:first-child{margin-bottom:16px}
+        .cas-acciones{position:absolute;right:16px;top:16px;display:flex;gap:8px}
+        .cas-acciones>span{position:static;display:flex;align-items:center;height:36px;padding:0 14px;border-color:#dcdcdf;border-radius:10px}
+        .cas-acciones .cas-esq{width:100%}
+        .cas-ciudad,.cas-herr,.cas-hoja{display:none}
+      }
+      @media (min-width:1280px){
+        .cas-columna{width:416px}
+        .cas-riel{width:232px;align-items:stretch;padding:16px 0 12px}
+        .cas-logo{justify-content:flex-start;gap:12px;width:auto;height:36px;margin:0 12px;padding:0 8px}
+        .cas-nombre{display:inline;font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.01em}
+        .cas-nav{padding:0 12px}
+        .cas-nav span{display:flex;align-items:center;justify-content:flex-start;gap:12px;box-sizing:border-box;width:auto;height:36px;padding:0 12px}
+        .cas-nav span::after{content:"";width:var(--l,64px);height:10px;border-radius:9999px;background:#ebebed}
+        .cas-contexto{display:block;flex:1;min-height:0;margin-top:24px;padding:0 24px}
+        .cas-contexto .cas-esq{height:10px;margin:3px 0}
+        .cas-contexto .cas-esq:nth-child(even){margin:4px 0 16px}
+        .cas-pie{margin-top:16px}
+        .cas-pie .cas-estado-riel{display:block;place-items:normal;height:auto;padding:0 12px 12px}
+        .cas-pie .cas-estado-riel::before,.cas-pie .cas-estado-riel::after{content:"";display:block;height:10px;margin:3px 0;border-radius:9999px;background:#ebebed}
+        .cas-pie .cas-estado-riel::before{width:85%}
+        .cas-pie .cas-estado-riel::after{width:70%;margin-top:7px}
+      }
+      @keyframes cas-luz{from{background-position:-50vw 0}to{background-position:150vw 0}}
+      @keyframes cas-aparece{from{visibility:visible;opacity:0}to{visibility:visible;opacity:1}}
+      @media (prefers-reduced-motion:reduce){
+        .cas-esq{animation:none;background-image:none}
+        .cas .cas-lento{animation-duration:0s}
+      }
     </style>
     <!-- Sin JavaScript la app no arranca: la cáscara no dice "Cargando" ni "tardando" (sería falso)
          y queda el aviso del <noscript> de abajo. -->
-    <noscript><style>.cas .cas-chip,.cas .cas-lento{display:none}</style></noscript>
+    <noscript><style>.cas .cas-estado,.cas .cas-lento{display:none}</style></noscript>
   </head>
   <body>
     <div id="root">
       <div class="cas">
-        <aside class="cas-lado" aria-hidden="true">
-          <div>
-            <div class="cas-marca">
-              <svg class="cas-gota" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#1E3A8A"/><path d="M16 6.5 L21.53 14.38 A6.75 6.75 0 1 1 10.47 14.38 Z" fill="#fff"/><circle cx="16" cy="19.4" r="5.9" fill="#1E3A8A"/><path d="M10.19 20.4 C11.5 19.6 12.3 19.9 13.1 20.1 C14.3 20.5 15.1 21.5 16.35 21.5 C17.6 21.5 18.4 20.2 19.65 20.1 C20.5 20.05 21.2 20.2 21.81 20.4 A5.9 5.9 0 0 1 10.19 20.4 Z" fill="#2563EB"/></svg>
-              <span><span class="cas-nombre">SIFEC</span><span class="cas-lema">Ríos, lluvia y El Niño · Perú</span></span>
-            </div>
-            <p class="cas-sub">Sistema Inteligente de Acceso a Información del Fenómeno El Niño</p>
-          </div>
-          <div class="cas-nav">
-            <span class="cas-activo">Mapa</span><span>Alertas</span><span>Comunidad</span><span>Chat</span><span>Cuenta</span>
-          </div>
-          <div class="cas-pie">
-            <span class="cas-esq" style="width:50%"></span>
-            <span class="cas-tarjeta"><span class="cas-esq" style="width:60%"></span><span class="cas-esq" style="width:85%"></span></span>
-            <span class="cas-tarjeta"><span class="cas-esq" style="width:70%"></span><span class="cas-esq" style="width:80%"></span></span>
-            <span class="cas-tarjeta"><span class="cas-esq" style="width:55%"></span><span class="cas-esq" style="width:75%"></span></span>
-          </div>
+        <aside class="cas-riel" aria-hidden="true">
+          <span class="cas-logo"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#1E3A8A"/><path d="M16 6.5 L21.53 14.38 A6.75 6.75 0 1 1 10.47 14.38 Z" fill="#fff"/><circle cx="16" cy="19.4" r="5.9" fill="#1E3A8A"/><path d="M10.19 20.4 C11.5 19.6 12.3 19.9 13.1 20.1 C14.3 20.5 15.1 21.5 16.35 21.5 C17.6 21.5 18.4 20.2 19.65 20.1 C20.5 20.05 21.2 20.2 21.81 20.4 A5.9 5.9 0 0 1 10.19 20.4 Z" fill="#2563EB"/></svg><span class="cas-nombre">SIFEC</span></span>
+          <span class="cas-nav"><span class="cas-icono" style="--l:36px"></span><span class="cas-icono" style="--l:48px"></span><span class="cas-icono" style="--l:62px"></span><span class="cas-icono" style="--l:48px"></span><span class="cas-icono" style="--l:76px"></span><span class="cas-icono" style="--l:30px"></span></span>
+          <span class="cas-contexto"><span class="cas-esq" style="width:112px"></span><span class="cas-esq" style="width:80px"></span><span class="cas-esq" style="width:112px"></span><span class="cas-esq" style="width:80px"></span><span class="cas-esq" style="width:112px"></span><span class="cas-esq" style="width:80px"></span></span>
+          <span class="cas-nav cas-pie"><span class="cas-icono cas-estado-riel"></span><span class="cas-icono" style="--l:110px"></span><span class="cas-icono" style="--l:88px"></span></span>
         </aside>
         <div class="cas-cuerpo">
-          <div class="cas-mapa">
-            <p class="cas-flota cas-chip" role="status">Cargando SIFEC…</p>
-            <span class="cas-flota cas-ciudad" aria-hidden="true"><span class="cas-esq" style="width:70%"></span></span>
-            <span class="cas-flota cas-herr" aria-hidden="true"></span>
-            <span class="cas-flota cas-herr" aria-hidden="true"></span>
-            <span class="cas-flota cas-alertas" aria-hidden="true"><span class="cas-esq"></span></span>
-            <p class="cas-flota cas-lento" role="status">
-              Está tardando más de lo normal. Si tu señal es débil, espera un poco; si no tienes conexión,
-              vuelve a cargar cuando la tengas. <a href="">Volver a cargar</a>
-            </p>
+          <div class="cas-centro">
+            <div class="cas-columna">
+              <span class="cas-cabeza" aria-hidden="true"><span class="cas-esq"></span><span class="cas-icono"></span><span class="cas-icono"></span></span>
+              <div class="cas-zona">
+                <div class="cas-resumen">
+                  <p class="cas-estado" role="status">Cargando SIFEC…</p>
+                  <span class="cas-esq" style="width:85%" aria-hidden="true"></span>
+                  <span class="cas-esq" style="width:60%" aria-hidden="true"></span>
+                </div>
+                <div class="cas-detalle" aria-hidden="true">
+                  <span class="cas-esq" style="width:90%"></span>
+                  <span class="cas-esq" style="width:70%"></span>
+                </div>
+                <div class="cas-seccion" aria-hidden="true">
+                  <span class="cas-esq" style="width:35%"></span>
+                  <span class="cas-esq"></span>
+                  <span class="cas-esq" style="width:80%"></span>
+                </div>
+                <div class="cas-seccion" aria-hidden="true">
+                  <span class="cas-esq" style="width:45%"></span>
+                  <span class="cas-esq" style="width:95%"></span>
+                  <span class="cas-esq" style="width:60%"></span>
+                </div>
+              </div>
+            </div>
+            <div class="cas-mapa">
+              <span class="cas-flota cas-ciudad" aria-hidden="true"><span class="cas-esq"></span></span>
+              <span class="cas-flota cas-herr" aria-hidden="true"><span class="cas-icono"></span><span class="cas-icono"></span><span class="cas-icono"></span></span>
+              <span class="cas-acciones" aria-hidden="true"><span class="cas-flota" style="width:104px"><span class="cas-esq"></span></span><span class="cas-flota" style="width:88px"><span class="cas-esq"></span></span></span>
+              <p class="cas-flota cas-lento" role="status">
+                Está tardando más de lo normal. Si tu señal es débil, espera un poco; si no tienes conexión,
+                vuelve a cargar cuando la tengas. <a href="">Volver a cargar</a>
+              </p>
+              <div class="cas-hoja">
+                <span class="cas-asa" aria-hidden="true"></span>
+                <p class="cas-estado" role="status">Cargando SIFEC…</p>
+                <span class="cas-esq" style="width:85%" aria-hidden="true"></span>
+                <span class="cas-esq" style="width:55%" aria-hidden="true"></span>
+              </div>
+            </div>
           </div>
           <div class="cas-barra" aria-hidden="true">
             <span>Mapa</span><span>Alertas</span><span>Comunidad</span><span>Chat</span><span>Cuenta</span>

@@ -1,5 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Map as IconoMapa } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import Sidebar from "@/components/Sidebar";
 import BarraInferior from "@/components/BarraInferior";
 import ErrorBoundary, { AvisoFallo } from "@/components/ErrorBoundary";
@@ -322,7 +324,7 @@ function Marco() {
 
   return (
     <ContextoApp.Provider value={contexto}>
-      <div className="flex h-screen overflow-hidden">
+      <div className="flex h-dvh overflow-hidden">
         {/* Cada zona que puede fallar sola lleva su límite de error: un fallo en la barra lateral, la
             página o la barra inferior no deja la app en blanco ni se lleva el mapa. */}
         <ErrorBoundary nombre="la barra lateral" fallback={(f) => <FalloSidebar {...f} />}>
@@ -343,12 +345,13 @@ function Marco() {
               alertas no se pudieron actualizar, dice de cuándo es lo que se ve. Vacía si todo va bien. */}
           <AvisoConexion enLinea={enLinea} ultimoOk={p.ultimoOk} fallando={Boolean(p.errores?.alertas)} onReintentar={p.refresh} className="shrink-0" />
           <div className="relative flex min-h-0 flex-1">
-            {/* La página actual: a pantalla completa sobre el mapa en el celular y la tablet, y
-                como columna junto al mapa desde lg. El mapa de abajo sigue montado y vivo. */}
+            {/* La página actual: a pantalla completa sobre el mapa en el celular y la tablet, y como
+                columna junto al mapa desde lg, del mismo ancho que la de "Tu zona" (pages/Mapa.jsx): al
+                pasar de una a otra el mapa no cambia de tamaño. El mapa sigue montado y vivo. */}
             {!enMapa && (
               <section
                 aria-label="Página"
-                className="absolute inset-0 z-[1200] flex min-h-0 flex-col bg-background lg:static lg:z-auto lg:w-[28rem] lg:flex-none lg:border-r lg:border-border xl:w-[30rem]"
+                className="absolute inset-0 z-[1200] flex min-h-0 flex-col bg-card lg:static lg:z-auto lg:w-columna lg:flex-none lg:border-r lg:border-border xl:w-columna-xl"
               >
                 {/* resetKey: al ir a otra ruta el aviso de error se va y se vuelve a intentar dibujar */}
                 <ErrorBoundary resetKey={pathname} nombre="esta página" fallback={(f) => <FalloPagina {...f} depto={depto} />}>
@@ -405,6 +408,8 @@ function Marco() {
                   localidadUsuario={localidadUsuario}
                   verRio={verRio}
                   zona={zona}
+                  enInicio={enMapa}
+                  angosta={angosta}
                 />
               </ErrorBoundary>
             </main>
@@ -481,11 +486,12 @@ function FalloMapa(f) {
   );
 }
 
-// Mismo ancho y marco que la Sidebar (solo desde md), para que el resto no se corra.
+// Mismo ancho y marco que la Sidebar (solo desde md), para que el resto no se corra. En el riel de 64 px
+// (antes de xl) el aviso con texto no cabe: `riel` deja solo un botón de ícono.
 function FalloSidebar(f) {
   return (
-    <aside className="hidden h-screen w-72 flex-none flex-col border-r border-border bg-background p-4 md:flex">
-      <AvisoFallo {...f} nombre="la barra lateral" compacto />
+    <aside className="hidden h-full w-riel flex-none flex-col overflow-auto border-r border-border bg-background p-2 md:flex xl:w-barra xl:p-4">
+      <AvisoFallo {...f} nombre="la barra lateral" compacto riel />
     </aside>
   );
 }
@@ -493,7 +499,7 @@ function FalloSidebar(f) {
 // La barra inferior solo existe en el celular (menos de md).
 function FalloBarraInferior(f) {
   return (
-    <nav aria-label="Navegación" className="shrink-0 border-t border-border bg-background p-2 md:hidden">
+    <nav aria-label="Navegación" className="shrink-0 border-t border-border bg-card p-2 md:hidden">
       <AvisoFallo {...f} nombre="la barra de navegación" compacto />
     </nav>
   );
@@ -503,6 +509,12 @@ function NoEncontrada() {
   return (
     <PanelPagina titulo="Esta página no existe">
       <p className="text-sm text-muted-foreground">Revisa la dirección o vuelve al mapa.</p>
+      <Button asChild variant="outline" className="mt-4 h-10 sm:h-9">
+        <Link to="/">
+          <IconoMapa aria-hidden="true" />
+          Ir al mapa
+        </Link>
+      </Button>
     </PanelPagina>
   );
 }

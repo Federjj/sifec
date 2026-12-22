@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { CircleAlert, Clock, Layers, Loader2, LocateFixed, Plus, TriangleAlert, X } from "lucide-react";
+import { CircleAlert, Clock, Layers, Loader2, LocateFixed, Plus, X } from "lucide-react";
 import MapView from "@/components/MapView";
+import EsqMapa from "@/components/EsqMapa";
 import LayersPanel from "@/components/LayersPanel";
-import StatusPanel from "@/components/StatusPanel";
+import PanelZona, { ColumnaZona } from "@/components/PanelZona";
+import HojaZona from "@/components/HojaZona";
 import ElNinoPanel from "@/components/ElNinoPanel";
 import ErrorBoundary, { AvisoFallo } from "@/components/ErrorBoundary";
 import CitySelector from "@/components/CitySelector";
@@ -12,7 +14,6 @@ import ChipNowcast from "@/components/ChipNowcast";
 import OnboardingGps from "@/components/OnboardingGps";
 import { copiarTexto } from "@/components/TelefonoCopiable";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { LAYERS } from "@/map/layers";
 import { etiquetaBotonCapas, resumenCapas } from "@/map/estadoCapas";
 import { cn } from "@/lib/utils";
@@ -30,12 +31,39 @@ const igualNota = (a, b) =>
   (a != null && b != null && typeof a === "object" && typeof b === "object" && a.texto === b.texto && a.corto === b.corto && a.estado === b.estado);
 const AVISO_GPS_MS = 8000; // cuánto queda el aviso de fallo junto al botón "Mi ubicación"
 
-// La página del mapa: lo que antes era App.jsx entero. El estado que comparten las otras páginas
-// (capas, ciudad, zona, panorama, ríos vigilados, posición) vive en App y llega por props; aquí
-// queda solo lo propio de esta pantalla (paneles abiertos, notas y estado de carga de las capas, la
-// hoja "Tu zona ahora" y el modo emergencia). MapView nunca se desmonta al cambiar de ruta: las
-// demás páginas se dibujan encima o al costado. El mapa, la hoja, El Niño y el chip del nowcasting
-// llevan cada uno su límite de error: si uno falla al dibujarse, lo demás sigue en pie.
+// Si la persona ocultó la columna de "Tu zona" en el escritorio, se respeta en la próxima visita. La
+// clave conserva el prefijo simpac a propósito (las claves locales no cambiaron con el nombre SIFEC).
+const CLAVE_PANEL = "simpac.panel";
+function leerPanel() {
+  try {
+    return localStorage.getItem(CLAVE_PANEL) !== "oculto";
+  } catch {
+    return true;
+  }
+}
+function guardarPanel(abierto) {
+  try {
+    if (abierto) localStorage.removeItem(CLAVE_PANEL);
+    else localStorage.setItem(CLAVE_PANEL, "oculto");
+  } catch {
+    // sin almacenamiento (modo privado estricto): vale solo por esta visita
+  }
+}
+
+// Botón sobre el mapa: la misma superficie que los demás controles flotantes.
+const FLOTA = "bg-card shadow-flota hover:bg-muted";
+
+// La página del mapa. El estado que comparten las otras páginas (capas, ciudad, zona, panorama, ríos
+// vigilados, posición) vive en App y llega por props; aquí queda lo propio de esta pantalla: los
+// paneles abiertos, las notas y el estado de carga de las capas, "Tu zona" y el modo emergencia.
+// MapView nunca se desmonta al cambiar de ruta: las demás páginas se dibujan encima (celular) o al
+// costado (escritorio).
+// "Tu zona" se ve al abrir la app, sin tocar nada: desde lg es una columna fija a la izquierda del mapa
+// (se puede ocultar; queda una pastilla con el nivel para volver a abrirla) y más angosto es una hoja
+// que asoma abajo con el nivel y su porqué y se abre arrastrándola. Antes vivía detrás de un botón
+// "Alertas" y quien abría la app no veía su nivel.
+// El mapa, "Tu zona", El Niño y el chip del nowcasting llevan cada uno su límite de error: si uno falla
+// al dibujarse, lo demás sigue en pie.
 export default function Mapa({
   visible,
   visibleMapa,
@@ -63,7 +91,9 @@ export default function Mapa({
   pron,
   localidadUsuario,
   verRio,
-  zona, // "Tu zona ahora" (App: useZonaAhora, una sola vez para toda la app)
+  zona, // "Tu zona" (App: useZonaAhora, una sola vez para toda la app)
+  enInicio = true, // la ruta es "/" (con otra página abierta, "Tu zona" no se muestra)
+  angosta = false, // más angosto que lg: hoja abajo en vez de columna
 }) {
   const navigate = useNavigate();
   // Texto corto de cada capa encendida (qué muestra, de cuándo es el dato o si falló).
@@ -91,6 +121,14 @@ export default function Mapa({
   const [recarga, setRecarga] = useState(null);
   const reintentarCapa = useCallback((id) => setRecarga((r) => ({ id, vez: (r?.vez ?? 0) + 1 })), []);
   const resumen = useMemo(() => resumenCapas(LAYERS, visibleMapa, estados, cerrados), [visibleMapa, estados, cerrados]);
+  // El mapa base (las imágenes de fondo): hasta que dibuja las primeras, su esqueleto; si no carga, lo
+  // dice. Reintentar vuelve a montar el mapa (las capas se vuelven a pedir).
+  const [base, setBase] = useState("cargando");
+  const [vezMapa, setVezMapa] = useState(0);
+  const reintentarBase = useCallback(() => {
+    setBase("cargando");
+    setVezMapa((v) => v + 1);
+  }, []);
   const [showLayers, setShowLayers] = useState(false);
   // al cerrar el panel de capas, las capas nuevas pasan a conocidas (deja de verse "Nueva")
   const capasAbiertas = useRef(false);
@@ -103,18 +141,19 @@ export default function Mapa({
   // "ver evento" con el panel ya abierto vuelve a desplazarlo
   const [destacar, setDestacar] = useState({ id: null, vez: 0 });
   const cerrarElNino = useCallback(() => setShowElNino(false), []);
-  // la barra lateral pide abrir El Niño navegando a "/" con state.elNino (un número distinto cada vez)
-  const pedidoElNino = useLocation().state?.elNino;
+  // la barra lateral pide abrir El Niño navegando a "/" con state.elNino (un número distinto cada vez).
+  // El pedido se consume: el state del historial sobrevive a una recarga, y sin borrarlo recargar la
+  // página volvía a abrir El Niño.
+  const ubicacion = useLocation();
+  const pedidoElNino = ubicacion.state?.elNino;
   useEffect(() => {
-    if (pedidoElNino) setShowElNino(true);
+    if (!pedidoElNino) return;
+    setShowElNino(true);
+    navigate(`${ubicacion.pathname}${ubicacion.search}${ubicacion.hash}`, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pedidoElNino]);
-  // Más angosto que lg, la columna izquierda baja hasta el chip del nowcasting (~140 px): en
-  // pantallas bajas la hoja se acorta para no taparlo. (El selector de día vive en la hoja.)
-  const topePanel = visible.nowcast ? "max-lg:max-h-[min(66vh,calc(100vh-12rem))]" : undefined;
-  // Ancho del mapa: desde lg, con una página abierta al lado (Alertas, Histórico...) el mapa puede
-  // quedar en ~350 px; ahí el día y el nowcasting no caben arriba al centro (se montaban sobre el
-  // selector de ciudad y el chip de estado quedaba en un círculo vacío) y se usa el arreglo del
-  // celular: chip a lo ancho, nowcasting en la columna izquierda.
+  // Ancho del mapa: con la columna de "Tu zona" o una página al lado, a 1024 px el mapa queda en unos
+  // 580 px; ahí los botones de la derecha van solo con su ícono para no montarse sobre el día.
   const [medidaMapa, anchoMapa] = useAnchoGrafico({ inicial: 1024, minimo: 0 });
   const estrecho = anchoMapa < 720;
   const abrirNowcast = () => {
@@ -161,20 +200,32 @@ export default function Mapa({
   const reportar = () => navigate("/comunidad/nuevo");
   const verAlertas = () => navigate("/alertas");
 
-  // "Tu zona ahora": nivel máximo (alerta_actual + ríos vigilados), titular corto, distancias al
-  // río y a la zona, botón por nivel (hooks/useZonaAhora.js, en App)
+  // "Tu zona": nivel máximo (alerta_actual + ríos vigilados), titular, distancias al río y a la zona,
+  // botón por nivel (hooks/useZonaAhora.js, en App)
   const zonaRef = useRef(zona);
   zonaRef.current = zona;
   const nivelMax = zona.nivel;
   const fuerte = esFuerte(nivelMax);
   const gps = useMemo(() => ({ status: gpsStatus, geolocate }), [gpsStatus, geolocate]);
-  // pedidos a la hoja: { vez, altura, forzar, seccion }
-  const [pedido, setPedido] = useState(null);
-  // la hoja "Tu zona ahora" va detrás de un botón flotante; cualquier pedido a la hoja la abre
+
+  // La columna del escritorio (se puede ocultar y se recuerda) y la hoja del celular (abierta o
+  // asomando). Un pedido ({ vez, seccion }) baja hasta una sección de "Tu zona" (A dónde acudir).
+  const [panelAbierto, setPanelAbierto] = useState(leerPanel);
+  const cambiarPanel = useCallback((abierto) => {
+    setPanelAbierto(abierto);
+    guardarPanel(abierto);
+  }, []);
   const [hojaAbierta, setHojaAbierta] = useState(false);
-  const pedir = (altura, extra = {}) => {
-    setHojaAbierta(true);
-    setPedido({ vez: Date.now(), altura, ...extra });
+  const [pedido, setPedido] = useState(null);
+  const pedir = (extra) => {
+    if (angosta) setHojaAbierta(true);
+    else cambiarPanel(true);
+    setPedido({ vez: Date.now(), ...extra });
+  };
+  // la pastilla del nivel (columna oculta u otra página abierta) vuelve a "Tu zona"
+  const abrirZona = () => {
+    cambiarPanel(true);
+    if (!enInicio) navigate("/");
   };
 
   // Modo emergencia: cuando la zona pasa a alerta o emergencia (por alerta_actual o por un río
@@ -186,22 +237,24 @@ export default function Mapa({
     const antes = nivelPrevio.current;
     nivelPrevio.current = nivelMax;
     if (!esFuerte(nivelMax)) return;
-    // de alerta a emergencia (o al revés) también se vuelve a abrir
+    // de alerta a emergencia (o al revés) también se vuelve a encuadrar
     if (antes === nivelMax) return;
-    // la hoja no se abre sola: el botón "Alertas" ya toma el color del nivel y el cauce se ve
+    // "Tu zona" ya muestra el nivel sin abrirse: aquí solo se prende y se encuadra el cauce
     mostrar("rio");
     mostrar("zona");
     const rio = zonaRef.current.principal?.rio;
     if (rio) verRio(rio);
   }, [nivelMax, mostrar, verRio]);
 
-  // El botón del nivel de "Tu zona ahora": lo que lleva al mapa pliega la hoja (en el celular
-  // abierta lo tapa) y después encuadra
+  // Lo que lleva al mapa recoge la hoja del celular (abierta tapa el mapa); la columna del escritorio
+  // queda donde está.
+  const recogerHoja = () => angosta && setHojaAbierta(false);
+  // El botón del nivel de "Tu zona"
   const accion = (que) => {
     const z = zonaRef.current;
     const rio = z.principal?.rio ?? null;
     if (que === "zona") {
-      setHojaAbierta(false);
+      recogerHoja();
       mostrar("rio");
       mostrar("zona");
       const caja = cajaTuYRio(z.origen, rio?.cauce);
@@ -209,22 +262,27 @@ export default function Mapa({
       else if (rio) verRio(rio);
       else if (z.origen) setFocus({ lat: z.origen[0], lon: z.origen[1], zoom: 14 });
     } else if (que === "pasar") {
-      setHojaAbierta(false);
+      recogerHoja();
       if (rio) verRio(rio);
       mostrar("desbordes");
     } else if (que === "acudir") {
       mostrar("acudir");
-      pedir("media", { forzar: true, seccion: "acudir" });
+      pedir({ seccion: "acudir" });
     } else if (que === "avisos") {
-      setHojaAbierta(false);
+      recogerHoja();
       mostrar("avisos");
       if (ciudad) setFocus({ lat: ciudad.lat, lon: ciudad.lon, zoom: 8 });
     }
+  };
+  const verRioDesdeZona = (rio) => {
+    recogerHoja();
+    verRio(rio);
   };
 
   // Desde "A dónde acudir": enciende la capa y encuadra tu punto y el destino (línea recta, no ruta).
   const verPunto = useCallback(
     ({ lat, lon }) => {
+      if (angosta) setHojaAbierta(false);
       mostrar("acudir");
       const o = zonaRef.current.origen;
       if (o) {
@@ -237,7 +295,7 @@ export default function Mapa({
         setFocus({ lat, lon, zoom: 16 });
       }
     },
-    [mostrar, setFocus]
+    [angosta, mostrar, setFocus]
   );
 
   // Bienvenida del GPS: una vez, antes de pedir el permiso; no sale si ya se vio, si no hay GPS en
@@ -269,10 +327,15 @@ export default function Mapa({
     if (userPos && !forzada) setBienvenida(false);
   }, [userPos, forzada]);
 
-  // El botón redondo "Mi ubicación": mientras busca gira y se deshabilita; si falla fuera de la hoja
-  // de bienvenida (ella ya lo dice), un aviso corto junto al botón cuenta qué pasó
-  // (lib/geolocalizacion.js TEXTO_ESTADO) y se va solo a los 8 s o al tocarlo. Solo tras tocar este
-  // botón (los fallos de "Tu zona ahora" o de la hoja los dicen ellas) y una vez por intento.
+  // Dónde va "Tu zona": la columna desde lg (si no se ocultó) y la hoja en el celular (después de la
+  // bienvenida del GPS, que ocupa su lugar).
+  const conColumna = enInicio && !angosta && panelAbierto;
+  const conHoja = enInicio && angosta && !bienvenida;
+
+  // "Mi ubicación": mientras busca gira y se deshabilita; si falla fuera de la bienvenida (ella ya lo
+  // dice), un aviso corto cuenta qué pasó (lib/geolocalizacion.js TEXTO_ESTADO) y se va solo a los 8 s
+  // o al tocarlo. Solo tras tocar este botón (los fallos de "Tu zona" o de la bienvenida los dicen
+  // ellas) y una vez por intento.
   const gpsBuscando = gpsStatus === "pending";
   const [avisoGps, setAvisoGps] = useState(null);
   const [intentoGps, setIntentoGps] = useState(0); // cambia con cada toque, por si el estado no cambia (sin https)
@@ -299,19 +362,21 @@ export default function Mapa({
     if (esFalloGps(gpsStatus) && !bienvenida) mostrarAvisoGps(TEXTO_ESTADO[gpsStatus]);
   }, [intentoGps, gpsStatus, bienvenida, mostrarAvisoGps]);
 
-  // Chip de arriba: el nivel máximo de la zona (incluido el río), con la misma etiqueta que la barra
-  // lateral y la hoja (zona.etiqueta), con fondo del nivel en alerta y emergencia. Mientras se
-  // consulta dice "Consultando…" en tono neutro (nunca "Sin datos": todavía no se sabe) y, si la
-  // consulta falló sin un nivel que mostrar, que no se pudo consultar. Un nivel fuerte se muestra
-  // aunque lo demás siga cargando.
+  // La pastilla del nivel (escritorio, con la columna oculta o con otra página abierta): el nivel de la
+  // zona con la misma etiqueta que "Tu zona" (zona.etiqueta). Mientras se consulta dice "Consultando…"
+  // en tono neutro (nunca "Sin datos": todavía no se sabe) y, si la consulta falló sin un nivel que
+  // mostrar, que no se pudo consultar. Un nivel fuerte se muestra aunque lo demás siga cargando.
   // El lugar es aquel del que habla el nivel: el departamento si es el de todo el departamento
   // (p.nivelLocal); si sale del punto (un río cercano, un aviso que cubre solo una parte del
   // departamento), el punto: "Normal en tu ubicación" con GPS o "Normal en Chachapoyas" con la
-  // ciudad elegida. "Normal en Amazonas" con un aviso en otra parte de Amazonas era falso. El GPS y
-  // el punto vienen en la zona (useZonaAhora: zona.porGps, zona.origen).
-  // Si lo que falló es el cálculo de la zona (zona.error "zona": un dato con forma inesperada), se
-  // dice eso, no que fallaron los ríos.
-  const lugarNivel = zona.nivel === p.nivelLocal ? depto : zona.porGps ? "tu ubicación" : ciudad?.name || depto;
+  // ciudad elegida. Si lo que falló es el cálculo de la zona (zona.error "zona"), se dice eso.
+  // un lector de SENAMHI caído (origen fuente_caida) es del departamento entero, no del punto
+  const lugarNivel =
+    zona.nivel === p.nivelLocal || zona.titular?.origen === "fuente_caida"
+      ? depto
+      : zona.porGps
+        ? "tu ubicación"
+        : ciudad?.name || depto;
   const consultando = Boolean(zona.cargando) && !fuerte;
   const fallo = !consultando && nivelMax === "sin_dato" && Boolean(zona.error);
   const neutro = consultando || fallo;
@@ -324,9 +389,8 @@ export default function Mapa({
           ? "No se pudieron consultar las alertas"
           : "No se pudieron consultar los ríos"
       : `${zona.etiqueta} en ${lugarNivel}`;
-  // Datos atrasados (SIFEC sin actualizar, sin conexión o la última consulta de alertas falló): el
-  // chip lleva un reloj y lo dice al lector de pantalla y al pasar el puntero. En el celular no hay
-  // barra lateral: sin esto, "Normal en Cajamarca" de hace horas se veía igual que uno de ahora.
+  // Datos atrasados (SIFEC sin actualizar, sin conexión o la última consulta de alertas falló): la
+  // pastilla lleva un reloj y lo dice al lector de pantalla y al pasar el puntero.
   const linea = lineaEstado({
     sinConexion: p.sinConexion,
     actualizado: p.actualizado,
@@ -337,8 +401,9 @@ export default function Mapa({
   });
   const atrasado = !neutro && (linea.tipo === "atrasado" || linea.tipo === "sin_conexion" || (linea.tipo === "fallo" && Boolean(p.ultimoOk)));
   // El lector de pantalla oye los cambios de nivel (o de lugar), no la carga ni el primer nivel al
-  // abrir: el chip ya no es role=status (anunciaba "Sin datos en Cajamarca" al abrir la app). Con la
-  // hoja abierta lo dice su titular (TuZona, aria-live): aquí se calla para no oírlo dos veces.
+  // abrir. Con "Tu zona" a la vista lo dice su resumen (TuZona.jsx ResumenZona, aria-live): aquí se
+  // calla para no oírlo dos veces.
+  const resumenALaVista = conColumna || conHoja;
   const [anuncio, setAnuncio] = useState("");
   const nivelAnunciado = useRef(null);
   useEffect(() => {
@@ -346,328 +411,350 @@ export default function Mapa({
     const clave = `${nivelMax}|${depto}`;
     const antes = nivelAnunciado.current;
     nivelAnunciado.current = clave;
-    if (antes != null && antes !== clave) setAnuncio(hojaAbierta ? "" : textoChip);
-  }, [neutro, nivelMax, depto, textoChip, hojaAbierta]);
+    if (antes != null && antes !== clave) setAnuncio(resumenALaVista ? "" : textoChip);
+  }, [neutro, nivelMax, depto, textoChip, resumenALaVista]);
   const nErrores = resumen.conError.length;
+  // las capas que comparten el día (vínculo "dia" en map/layers): los avisos, los de temperatura y
+  // viento, y el pronóstico
+  const conDia = Boolean(visible.avisos || visible.avisosClima || visible.pronostico);
+
+  // Lo mismo en la columna y en la hoja
+  const contenidoZona = {
+    p,
+    zona,
+    depto,
+    ciudad,
+    gps,
+    pron,
+    fechaMapa: conDia ? fechaDeOpcion(dia) : null,
+    rios,
+    dia,
+    elegir,
+    conDia,
+    onElNino: () => setShowElNino(true),
+    onVerRio: verRioDesdeZona,
+    onAccion: accion,
+    verPunto,
+    pedido,
+    onReportar: reportar,
+    onVerAlertas: verAlertas,
+    onReintentar: p.refresh,
+  };
+
+  const botonCapas = (
+    <Button
+      variant="outline"
+      size={estrecho ? "icon" : "default"}
+      className={cn("relative", FLOTA)}
+      onClick={() => setShowLayers((s) => !s)}
+      aria-label={etiquetaBotonCapas(nErrores)}
+      aria-expanded={showLayers}
+      aria-controls={showLayers ? "panel-capas" : undefined}
+      title={estrecho ? (nErrores > 0 ? `Capas (${nErrores} con error)` : "Capas") : undefined}
+    >
+      <Layers aria-hidden="true" />
+      {!estrecho && "Capas"}
+      {/* alguna capa encendida no cargó: punto neutro (el color es de los niveles) */}
+      {nErrores > 0 && <span aria-hidden="true" className="absolute right-1 top-1 h-2 w-2 rounded-full bg-foreground ring-2 ring-card" />}
+    </Button>
+  );
 
   return (
-    <>
-      {/* El mapa con su propio límite de error: si Leaflet falla, la hoja, los chips y las alertas
-          siguen funcionando encima de un fondo neutro con "Reintentar". */}
-      <ErrorBoundary
-        nombre="el mapa"
-        fallback={(f) => (
-          <div className="absolute inset-0 grid place-items-center bg-muted p-6">
-            <AvisoFallo {...f} nombre="el mapa" className="w-full max-w-sm" />
+    <div className="flex h-full min-w-0">
+      {/* "Tu zona" en el escritorio: la columna, con su propio límite de error */}
+      {conColumna && (
+        <ErrorBoundary
+          nombre="el estado de tu zona"
+          resetKey={depto}
+          fallback={(f) => (
+            <div className="flex h-full w-columna flex-none flex-col justify-center border-r border-border bg-card p-5 xl:w-columna-xl">
+              <AvisoFallo {...f} nombre="el estado de tu zona" />
+            </div>
+          )}
+        >
+          <ColumnaZona city={city} pickCity={pickCity} ubicando={gpsBuscando} onUbicar={ubicarme} onOcultar={() => cambiarPanel(false)}>
+            <PanelZona {...contenidoZona} />
+          </ColumnaZona>
+        </ErrorBoundary>
+      )}
+
+      <div className="relative min-w-0 flex-1 overflow-hidden">
+        {/* El mapa con su propio límite de error: si Leaflet falla, "Tu zona" y las alertas siguen
+            funcionando encima de un fondo neutro con "Reintentar". */}
+        <ErrorBoundary
+          nombre="el mapa"
+          fallback={(f) => (
+            <div className="absolute inset-0 grid place-items-center bg-muted p-6">
+              <AvisoFallo {...f} nombre="el mapa" className="w-full max-w-sm" />
+            </div>
+          )}
+        >
+          <MapView
+            key={vezMapa}
+            layers={LAYERS}
+            visible={visibleMapa}
+            opciones={opciones}
+            focus={focus}
+            userPos={userPos}
+            onNota={onNota}
+            onEstado={onEstado}
+            onBase={setBase}
+            recarga={recarga}
+            ocupado={resumen.cargando > 0}
+            localidadUsuario={localidadUsuario}
+          />
+        </ErrorBoundary>
+        <EsqMapa estado={base} onReintentar={reintentarBase} />
+
+        {/* Barra fina de 2 px mientras alguna capa encendida carga por primera vez: avanza con las capas
+            que ya llegaron (no late ni se repite; sin transición con movimiento reducido). */}
+        {resumen.cargando > 0 && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 z-[620] h-0.5">
+            <div
+              className="h-full bg-primary transition-[width] duration-base motion-reduce:transition-none"
+              style={{ width: `${Math.max(10, Math.round(resumen.progreso * 100))}%` }}
+            />
           </div>
         )}
-      >
-        <MapView
-          layers={LAYERS}
-          visible={visibleMapa}
-          opciones={opciones}
-          focus={focus}
-          userPos={userPos}
-          onNota={onNota}
-          onEstado={onEstado}
-          recarga={recarga}
-          ocupado={resumen.cargando > 0}
-          localidadUsuario={localidadUsuario}
-        />
-      </ErrorBoundary>
+        <p role="status" className="sr-only">
+          {anuncio}
+        </p>
+        {/* mide el ancho del mapa */}
+        <div ref={medidaMapa} aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-0" />
 
-      {/* Barra fina de 2 px mientras alguna capa encendida carga por primera vez: avanza con las capas
-          que ya llegaron (no late ni se repite; sin transición con movimiento reducido). */}
-      {resumen.cargando > 0 && (
-        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 z-[620] h-0.5">
+        {/* Arriba a la izquierda. Celular: la ciudad (cambia la zona) y, debajo, el nowcasting; el día
+            vive en la hoja. Escritorio: la pastilla del nivel si "Tu zona" no está a la vista, el día
+            del mapa y, debajo, el nowcasting. */}
+        {angosta ? (
+          <div data-tapa-mapa="arriba" className="absolute left-4 top-4 z-[600] flex max-w-[calc(100%-6rem)] flex-col items-start gap-2">
+            <CitySelector forma="mapa" value={city} onChange={pickCity} />
+            {visible.nowcast && (
+              <ErrorBoundary nombre="el chip del nowcasting" fallback={null}>
+                <ChipNowcast nota={notas.nowcast} dia={dia} onAbrir={abrirNowcast} className="max-w-full" />
+              </ErrorBoundary>
+            )}
+          </div>
+        ) : (
           <div
-            className="h-full bg-primary transition-[width] duration-base motion-reduce:transition-none"
-            style={{ width: `${Math.max(10, Math.round(resumen.progreso * 100))}%` }}
-          />
-        </div>
-      )}
-
-      {/* Chip de estado: el nivel más alto de la zona contando el río vigilado. En alerta y emergencia
-          va con fondo del nivel. No pasa bajo los botones de la derecha; desde lg deja libre el
-          centro de arriba para el selector de día. 36 px de alto: 16 + 36 + 8 = 60, el selector de
-          ciudad. */}
-      <div
-        data-tapa-mapa="arriba"
-        aria-busy={consultando || undefined}
-        className={cn(
-          "chip-estado absolute left-4 top-4 z-[600] flex h-9 max-w-[calc(100%-5rem)] items-center gap-2 rounded-full border px-3 text-sm font-semibold shadow-flota sm:px-4",
-          !estrecho && "lg:max-w-[calc(50%-9.5rem)]",
-          neutro ? "border-border bg-card text-muted-foreground" : [`tz-${nivelMax}`, fuerte ? "tz-relleno border-transparent" : "border-border bg-card"]
-        )}
-      >
-        <span className={cn("min-w-0 truncate", !neutro && !fuerte && "tz-tinta")} title={atrasado ? `${textoChip}. ${linea.texto}.` : textoChip}>
-          {textoChip}
-          {atrasado && <span className="sr-only">. {linea.texto}.</span>}
-        </span>
-        {atrasado && <Clock className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />}
-      </div>
-      <p role="status" className="sr-only">
-        {anuncio}
-      </p>
-
-      {/* Selector de ciudad (mueve el mapa y cambia la zona del estado); más angosto que lg, debajo
-          el chip del nowcasting. El día y El Niño viven en la hoja (en escritorio, arriba al centro
-          y en la barra lateral). */}
-      <div
-        data-tapa-mapa="arriba"
-        className="absolute left-4 top-[60px] z-[600] flex flex-col items-start gap-2"
-        style={{ "--ancho-mapa": `${anchoMapa}px` }}
-      >
-        <CitySelector value={city} onChange={pickCity} />
-        {visible.nowcast && (
-          <ErrorBoundary nombre="el chip del nowcasting" fallback={null}>
-            <ChipNowcast
-              nota={notas.nowcast}
-              dia={dia}
-              onAbrir={abrirNowcast}
-              className={cn("max-w-[min(26rem,calc(var(--ancho-mapa,100vw)-6rem))]", !estrecho && "lg:hidden")}
-            />
-          </ErrorBoundary>
-        )}
-      </div>
-      {/* mide el ancho del mapa (el de main: toda la pantalla en el celular, lo que deja la página
-          abierta desde lg) */}
-      <div ref={medidaMapa} aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-0" />
-
-      {/* lg: el día arriba al centro (50 px de alto: 16 + 50 = 66) y, debajo, el chip del nowcasting
-          (su ancho deja libre la columna izquierda, 16 + 192 px y aire, a cada lado); con el mapa
-          estrecho, no (el día sigue en la hoja) */}
-      {!estrecho && (visible.avisos || visible.pronostico) && (
-        <div data-tapa-mapa="arriba" className="absolute left-1/2 top-4 z-[600] hidden -translate-x-1/2 lg:block">
-          <DiaSelector valor={dia} onCambiar={(v) => elegir("avisos", v)} />
-        </div>
-      )}
-      {!estrecho && visible.nowcast && (
-        <div data-tapa-mapa="arriba" className="absolute left-1/2 top-[72px] z-[600] hidden max-w-[min(26rem,calc(100%-27rem))] -translate-x-1/2 lg:block">
-          <ErrorBoundary nombre="el chip del nowcasting" fallback={null}>
-            <ChipNowcast nota={notas.nowcast} dia={dia} onAbrir={abrirNowcast} />
-          </ErrorBoundary>
-        </div>
-      )}
-
-      {/* Herramientas */}
-      <TooltipProvider delayDuration={200}>
-        <div data-tapa-mapa="arriba" className="absolute right-4 top-4 z-[600] flex flex-col gap-2">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon"
-                className="relative rounded-xl bg-card shadow-flota"
-                onClick={() => setShowLayers((s) => !s)}
-                aria-label={etiquetaBotonCapas(nErrores)}
-                aria-expanded={showLayers}
-                aria-controls={showLayers ? "panel-capas" : undefined}
-              >
-                <Layers className="h-4 w-4" />
-                {/* alguna capa encendida no cargó: punto neutro (el color es de los niveles) */}
-                {nErrores > 0 && (
-                  <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-foreground ring-2 ring-card" />
+            data-tapa-mapa="arriba"
+            className={cn("absolute left-4 top-4 z-[600] flex flex-col items-start gap-2", estrecho ? "max-w-[calc(100%-8rem)]" : "max-w-[calc(100%-15rem)]")}
+          >
+            {(!conColumna || conDia) && (
+              <div className="flex max-w-full flex-wrap items-center gap-2">
+                {!conColumna && (
+                  <button
+                    type="button"
+                    onClick={abrirZona}
+                    aria-busy={consultando || undefined}
+                    title={atrasado ? `${textoChip}. ${linea.texto}.` : undefined}
+                    className={cn(
+                      "flex h-9 min-w-0 max-w-[22rem] items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium transition-colors duration-rapida active:scale-[.98]",
+                      FLOTA,
+                      `tz-${nivelMax}`
+                    )}
+                  >
+                    <span aria-hidden="true" className={cn("h-2.5 w-2.5 shrink-0 rounded-[3px]", neutro ? "bg-foreground/20" : "tz-relleno")} />
+                    <span className={cn("min-w-0 truncate", neutro ? "text-muted-foreground" : "tz-tinta")}>{textoChip}</span>
+                    {atrasado && (
+                      <>
+                        <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="sr-only">. {linea.texto}.</span>
+                      </>
+                    )}
+                    <span className="sr-only">. Ver tu zona</span>
+                  </button>
                 )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="left">{nErrores > 0 ? `Capas (${nErrores} con error)` : "Capas"}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
+                {conDia && <DiaSelector valor={dia} onCambiar={(v) => elegir("avisos", v)} />}
+              </div>
+            )}
+            {visible.nowcast && (
+              <ErrorBoundary nombre="el chip del nowcasting" fallback={null}>
+                <ChipNowcast nota={notas.nowcast} dia={dia} onAbrir={abrirNowcast} className="max-w-full" />
+              </ErrorBoundary>
+            )}
+          </div>
+        )}
+
+        {/* Arriba a la derecha. Celular: capas, mi ubicación y reportar en una sola columna de íconos.
+            Escritorio: reportar y capas con su nombre (solo el ícono si el mapa es estrecho) y, si la
+            columna de "Tu zona" está oculta, mi ubicación (con la columna, va en su cabecera). */}
+        {angosta ? (
+          <div data-tapa-mapa="arriba" className="absolute right-4 top-4 z-[600] flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-flota">
+            <button
+              type="button"
+              onClick={() => setShowLayers((s) => !s)}
+              aria-label={etiquetaBotonCapas(nErrores)}
+              aria-expanded={showLayers}
+              aria-controls={showLayers ? "panel-capas" : undefined}
+              className={cn("relative grid h-11 w-11 place-items-center transition-colors duration-rapida", showLayers ? "bg-muted text-foreground" : "text-foreground/80 active:bg-muted")}
+            >
+              <Layers className="h-5 w-5" aria-hidden="true" />
+              {nErrores > 0 && <span aria-hidden="true" className="absolute right-2 top-2 h-2 w-2 rounded-full bg-foreground ring-2 ring-card" />}
+            </button>
+            <button
+              type="button"
+              onClick={ubicarme}
+              disabled={gpsBuscando}
+              aria-busy={gpsBuscando || undefined}
+              aria-label={gpsBuscando ? "Buscando tu ubicación" : "Usar mi ubicación"}
+              className="grid h-11 w-11 place-items-center border-t border-border text-foreground/80 transition-colors duration-rapida active:bg-muted"
+            >
+              {gpsBuscando ? <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <LocateFixed className="h-5 w-5" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              onClick={reportar}
+              aria-label="Reportar un incidente"
+              className="grid h-11 w-11 place-items-center border-t border-border text-foreground/80 transition-colors duration-rapida active:bg-muted"
+            >
+              <Plus className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <div data-tapa-mapa="arriba" className="absolute right-4 top-4 z-[600] flex items-center gap-2">
+            {!conColumna && (
               <Button
                 variant="outline"
                 size="icon"
-                className="rounded-xl bg-card shadow-flota disabled:opacity-100"
+                className={cn(FLOTA, "disabled:opacity-100")}
                 onClick={ubicarme}
                 disabled={gpsBuscando}
                 aria-busy={gpsBuscando || undefined}
-                aria-label="Mi ubicación"
+                aria-label={gpsBuscando ? "Buscando tu ubicación" : "Usar mi ubicación"}
+                title={gpsBuscando ? "Buscando tu ubicación…" : "Usar mi ubicación"}
               >
-                {gpsBuscando ? (
-                  <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
-                ) : (
-                  <LocateFixed className="h-4 w-4" />
-                )}
+                {gpsBuscando ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <LocateFixed aria-hidden="true" />}
               </Button>
-            </TooltipTrigger>
-            <TooltipContent side="left">{gpsBuscando ? "Buscando tu ubicación…" : "Mi ubicación"}</TooltipContent>
-          </Tooltip>
-        </div>
-      </TooltipProvider>
-
-      {/* Avisos de la derecha, debajo de la columna de herramientas (16 + 36 + 8 + 36 + 8 px) y, desde
-          lg, debajo del botón Reportar (100 + 36 + 8 px): el fallo del GPS y las capas que arrancan
-          encendidas y no cargaron (con el panel de capas abierto, lo dice el panel). La columna está
-          siempre montada (aria-live): lo que aparece se lee una vez. */}
-      <div
-        data-tapa-mapa="arriba"
-        aria-live="polite"
-        className="absolute right-4 top-[104px] z-[610] flex max-w-[calc(100%-2rem)] flex-col items-end gap-2 sm:max-w-xs lg:top-[144px]"
-      >
-        {avisoGps && (
-          <div
-            onClick={() => mostrarAvisoGps(null)}
-            className="flex cursor-pointer items-start gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-flota"
-          >
-            <span className="min-w-0">{avisoGps}</span>
-            <button
-              type="button"
-              onClick={() => mostrarAvisoGps(null)}
-              aria-label="Cerrar el aviso"
-              className="-mr-1 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            )}
+            {!showLayers && (
+              <Button
+                variant="outline"
+                size={estrecho ? "icon" : "default"}
+                className={FLOTA}
+                onClick={reportar}
+                aria-label={estrecho ? "Reportar un incidente" : undefined}
+                title={estrecho ? "Reportar un incidente" : undefined}
+              >
+                <Plus aria-hidden="true" />
+                {!estrecho && "Reportar"}
+              </Button>
+            )}
+            {botonCapas}
           </div>
         )}
-        {!showLayers &&
-          resumen.avisos.map((a) => (
-            <div key={a.id} className="flex items-start gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-flota">
+
+        {/* Avisos de la derecha, debajo de los botones: el fallo del GPS y las capas que arrancan
+            encendidas y no cargaron. Con el panel de capas abierto no se muestran (quedarían encima
+            de él; las capas que fallan las dice el panel). La columna está siempre montada
+            (aria-live): lo que aparece se lee una vez. */}
+        <div
+          data-tapa-mapa="arriba"
+          aria-live="polite"
+          className={cn(
+            "absolute right-4 z-[610] flex max-w-[calc(100%-2rem)] flex-col items-end gap-2 sm:max-w-xs",
+            angosta ? "top-[164px]" : "top-[64px]"
+          )}
+        >
+          {avisoGps && !showLayers && (
+            <div
+              onClick={() => mostrarAvisoGps(null)}
+              className="flex cursor-pointer items-start gap-2 rounded-xl border border-border bg-card px-3 py-2.5 text-sm shadow-flota"
+            >
               <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <div className="min-w-0">
-                <p>{a.texto}</p>
-                <Button variant="outline" size="sm" className="mt-2 h-7 px-2.5" onClick={() => reintentarCapa(a.id)}>
-                  Reintentar
-                </Button>
-              </div>
+              <span className="min-w-0">{avisoGps}</span>
               <button
                 type="button"
-                onClick={() => setCerrados((c) => ({ ...c, [a.id]: a.estado }))}
+                onClick={() => mostrarAvisoGps(null)}
                 aria-label="Cerrar el aviso"
-                className="-mr-1 shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                className="-mr-1 shrink-0 rounded-md p-0.5 text-muted-foreground hover:text-foreground"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-          ))}
-      </div>
-
-      {showLayers && (
-        <LayersPanel
-          layers={LAYERS}
-          visible={visible}
-          opciones={opciones}
-          notas={notasPanel}
-          destacar={destacar}
-          nuevas={nuevas}
-          cambios={cambios}
-          dondeGuarda={dondeGuarda}
-          estados={estados}
-          onToggle={toggle}
-          onOpcion={elegir}
-          onRestablecer={restablecer}
-          onReintentar={reintentarCapa}
-        />
-      )}
-
-      {showElNino && (
-        <ErrorBoundary
-          nombre="el panel de El Niño"
-          fallback={(f) => (
-            <FalloFlotante
-              {...f}
-              texto="No se pudo mostrar el panel de El Niño."
-              onCerrar={cerrarElNino}
-              className="inset-x-4 top-4 z-[1100] mx-auto max-w-md"
-            />
           )}
-        >
-          <ElNinoPanel
-            enfen={p.enfen}
-            mar={p.mar}
-            icen={p.icen}
-            icenTmp={p.icenTmp}
-            onVerEvento={verEvento}
-            onCerrar={cerrarElNino}
+          {!showLayers &&
+            resumen.avisos.map((a) => (
+              <div key={a.id} className="flex items-start gap-2 rounded-xl border border-border bg-card px-3 py-2.5 text-sm shadow-flota">
+                <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p>{a.texto}</p>
+                  <Button variant="outline" size="sm" className="mt-2" onClick={() => reintentarCapa(a.id)}>
+                    Reintentar
+                  </Button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCerrados((c) => ({ ...c, [a.id]: a.estado }))}
+                  aria-label="Cerrar el aviso"
+                  className="-mr-1 shrink-0 rounded-md p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+        </div>
+
+        {showLayers && (
+          <LayersPanel
+            layers={LAYERS}
+            visible={visible}
+            opciones={opciones}
+            notas={notasPanel}
+            destacar={destacar}
+            nuevas={nuevas}
+            cambios={cambios}
+            dondeGuarda={dondeGuarda}
+            estados={estados}
+            onToggle={toggle}
+            onOpcion={elegir}
+            onRestablecer={restablecer}
+            onReintentar={reintentarCapa}
           />
-        </ErrorBoundary>
-      )}
+        )}
 
-      {/* Botón reportar flotante (desde lg, bajo las herramientas de la derecha: la hoja ocupa la
-          esquina de abajo a la izquierda; más angosto va dentro de la hoja). Se retira mientras el
-          panel de capas está abierto: el panel arranca a 72 px del borde derecho y el botón, más
-          ancho que la columna de herramientas, quedaba encima de sus interruptores (el de Avisos
-          de SENAMHI entre ellos). Vuelve al cerrar el panel con el botón de capas. */}
-      {!showLayers && (
-        <Button
-          variant="outline"
-          className="absolute right-4 top-[6.25rem] z-[610] hidden rounded-xl bg-card shadow-flota lg:inline-flex"
-          onClick={reportar}
-        >
-          <Plus className="h-4 w-4" />
-          Reportar
-        </Button>
-      )}
+        {showElNino && (
+          <ErrorBoundary
+            nombre="el panel de El Niño"
+            fallback={(f) => (
+              <FalloFlotante
+                {...f}
+                texto="No se pudo mostrar el panel de El Niño."
+                onCerrar={cerrarElNino}
+                className="inset-x-4 top-4 z-[1100] mx-auto max-w-md"
+              />
+            )}
+          >
+            <ElNinoPanel enfen={p.enfen} mar={p.mar} icen={p.icen} icenTmp={p.icenTmp} onVerEvento={verEvento} onCerrar={cerrarElNino} />
+          </ErrorBoundary>
+        )}
 
-      {bienvenida ? (
-        <OnboardingGps
-          ciudad={ciudad}
-          city={city}
-          pickCity={pickCity}
-          geolocate={geolocate}
-          status={gpsStatus}
-          onCerrar={() => setBienvenida(false)}
-        />
-      ) : !hojaAbierta ? (
-        <button
-          type="button"
-          data-tapa-mapa="abajo"
-          onClick={() => setHojaAbierta(true)}
-          className={cn(
-            "absolute bottom-4 left-4 z-[600] flex h-11 items-center gap-2 rounded-xl border px-4 text-sm font-semibold shadow-flota transition-colors duration-base",
-            neutro || !fuerte ? "border-border bg-card text-foreground hover:bg-accent" : [`tz-${nivelMax}`, "tz-relleno border-transparent"]
-          )}
-          aria-label={`Ver alertas: ${textoChip}`}
-        >
-          <TriangleAlert className="h-4 w-4" />
-          Alertas
-          {p.cuantasTotal > 0 && (
-            <span className="grid h-5 min-w-5 place-items-center rounded-full bg-foreground px-1.5 text-xs font-medium tabular-nums text-background">
-              {p.cuantasTotal}
-            </span>
-          )}
-        </button>
-      ) : (
-        <ErrorBoundary
-          nombre="el estado de tu zona"
-          fallback={(f) => (
-            <FalloFlotante
-              {...f}
-              texto="No se pudo mostrar el estado de tu zona."
-              onCerrar={() => setHojaAbierta(false)}
-              tapa="abajo"
-              className="inset-x-4 bottom-4 z-[600] lg:right-auto lg:w-[420px] lg:max-w-[calc(100%-2rem)]"
-            />
-          )}
-        >
-          <StatusPanel
-            onCerrar={() => setHojaAbierta(false)}
-            p={p}
-            zona={zona}
-            depto={depto}
+        {bienvenida && (
+          <OnboardingGps
             ciudad={ciudad}
-            gps={gps}
-            pron={pron}
-            fechaMapa={visible.pronostico || visible.avisos ? fechaDeOpcion(dia) : null}
-            rios={rios}
-            dia={dia}
-            elegir={elegir}
-            conDia={Boolean(visible.avisos || visible.pronostico)}
-            diaEnHoja={estrecho}
-            onElNino={() => setShowElNino(true)}
-            onVerRio={verRio}
-            onAccion={accion}
-            verPunto={verPunto}
-            pedido={pedido}
-            tope={topePanel}
-            onReportar={reportar}
-            onVerAlertas={verAlertas}
-            onReintentar={p.refresh}
+            city={city}
+            pickCity={pickCity}
+            geolocate={geolocate}
+            status={gpsStatus}
+            onCerrar={() => setBienvenida(false)}
           />
-        </ErrorBoundary>
-      )}
-    </>
+        )}
+
+        {/* "Tu zona" en el celular: la hoja que asoma con el nivel y se abre arrastrándola */}
+        {conHoja && (
+          <ErrorBoundary
+            nombre="el estado de tu zona"
+            resetKey={depto}
+            fallback={(f) => (
+              <FalloFlotante {...f} texto="No se pudo mostrar el estado de tu zona." onCerrar={null} tapa="abajo" className="inset-x-3 bottom-3 z-[650]" />
+            )}
+          >
+            <HojaZona zona={zona} abierta={hojaAbierta} onCambiar={setHojaAbierta}>
+              <PanelZona {...contenidoZona} enHoja />
+            </HojaZona>
+          </ErrorBoundary>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -678,7 +765,7 @@ function FalloFlotante({ texto, deModulo, reintentar, recargar, onCerrar, tapa, 
     <div
       role="alert"
       data-tapa-mapa={tapa}
-      className={cn("absolute flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-sm shadow-panel", className)}
+      className={cn("absolute flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm shadow-panel", className)}
     >
       <CircleAlert className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
@@ -688,9 +775,11 @@ function FalloFlotante({ texto, deModulo, reintentar, recargar, onCerrar, tapa, 
         <Button variant="outline" size="sm" onClick={deModulo ? recargar : reintentar}>
           {deModulo ? "Recargar" : "Reintentar"}
         </Button>
-        <Button variant="ghost" size="sm" onClick={onCerrar}>
-          Cerrar
-        </Button>
+        {onCerrar && (
+          <Button variant="ghost" size="sm" onClick={onCerrar}>
+            Cerrar
+          </Button>
+        )}
       </div>
     </div>
   );

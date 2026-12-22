@@ -8,6 +8,12 @@ import { horaPeru, horasDesde } from "@/lib/tiempo";
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/IMERG_Precipitation_Rate_30min/default";
 const MATRIZ = "GoogleMapsCompatible_Level6";
 
+// Los colores de la leyenda son los que trae la imagen de NASA (paleta de GIBS
+// GPM_Precipitation_Rate: verde a rojo oscuro es lluvia; celeste a morado, nieve), no los de
+// map/palette.js: la imagen llega pintada y la leyenda tiene que calzar con ella. Es la única capa
+// donde verde, naranja y rojo no son niveles de peligro: su leyenda los nombra en mm por hora.
+const GIBS_HEX = { menos1: "#45C000", de1a5: "#FF980F", de5a20: "#FF0101", mas20: "#710000", nieve: "#6DB8E1" };
+
 const PERU = "5/16/9"; // una celda (z/y/x) sobre el Perú
 const existe = (tiempo) =>
   fetch(`${GIBS}/${tiempo}/${MATRIZ}/${PERU}.png`, { method: "HEAD" }).then((r) => r.ok, () => false);
@@ -33,14 +39,12 @@ export default {
   Icon: Satellite,
   defaultVisible: false,
   refreshMs: 30 * 60_000,
-  // colores de la paleta de GIBS (GPM_Precipitation_Rate): verde a rojo oscuro es lluvia y
-  // celeste a morado, nieve
   legend: [
-    { color: "#45C000", label: "Menos de 1 mm por hora", zona: true },
-    { color: "#FF980F", label: "1 a 5 mm por hora", zona: true },
-    { color: "#FF0101", label: "5 a 20 mm por hora", zona: true },
-    { color: "#710000", label: "Más de 20 mm por hora", zona: true },
-    { color: "#6DB8E1", label: "Nieve (celeste a morado)", zona: true },
+    { color: GIBS_HEX.menos1, label: "Menos de 1 mm por hora", zona: true },
+    { color: GIBS_HEX.de1a5, label: "1 a 5 mm por hora", zona: true },
+    { color: GIBS_HEX.de5a20, label: "5 a 20 mm por hora", zona: true },
+    { color: GIBS_HEX.mas20, label: "Más de 20 mm por hora", zona: true },
+    { color: GIBS_HEX.nieve, label: "Nieve (celeste a morado)", zona: true },
   ],
   fuente:
     "Estimación satelital NASA GPM IMERG (Early): en la sierra puede quedarse corta. Imágenes: NASA Global Imagery Browse Services (GIBS), parte de ESDIS.",

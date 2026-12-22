@@ -4,12 +4,12 @@ import { BrowserRouter } from "react-router-dom";
 import "leaflet/dist/leaflet.css";
 import "./index.css";
 import App from "./App.jsx";
-import { montarDefsIconos } from "./map/iconos";
+import { montarGlifos } from "./map/iconos";
 import { registrarServiceWorker } from "./pwa";
 import { CLAVE_RECARGA, esperandoPagina, recargarPorChunk } from "./lib/recargaChunk";
 
-// degradados de los glifos del tiempo (una sola vez, antes de dibujar cualquiera)
-montarDefsIconos();
+// los glifos del tiempo como imagen (una sola vez, antes de dibujar cualquier marcador)
+montarGlifos();
 // service worker (public/sw.js): cáscara de la app sin red; solo en producción
 registrarServiceWorker();
 

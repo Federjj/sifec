@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { LogOut, MailCheck, Pencil, Smartphone, UserRound } from "lucide-react";
+import { LogOut, MailCheck, Pencil } from "lucide-react";
 import PanelPagina from "@/components/PanelPagina";
+import { SUBTITULO_SIFEC } from "@/components/Sidebar"; // el nombre completo, uno solo para toda la web
 import { BotonDescargarApk } from "@/pages/DescargarApp";
 import CitySelector from "@/components/CitySelector";
-import { Cargando, ErrorCarga, Mensaje } from "@/components/EstadoCarga";
-import { EsqLinea, EsqLista } from "@/components/Esqueleto";
-import { SUBTITULO_SIFEC } from "@/components/Sidebar";
+import { ErrorCarga, Mensaje, Vacio } from "@/components/EstadoCarga";
+import { ContenidoConEstado, EsqBloque, EsqLinea, EsqTarjeta } from "@/components/Esqueleto";
+import Seccion from "@/components/Seccion";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/components/ContextoApp";
 import { useSesion } from "@/hooks/useSesion";
@@ -15,19 +16,47 @@ import { aLoSumo } from "@/lib/redTope";
 import { ESTADO_REPORTE, POR_QUE_CUENTA, hace, nombreReporte, validarCuenta, vigente } from "@/lib/comunidad";
 import { cn } from "@/lib/utils";
 
-const CAMPO = "mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground";
+// Campo de texto: 40 px de alto para el dedo, radio de control y la línea de los controles (la misma del
+// selector de ciudad). El error lo dicen el texto de abajo y el borde, nunca solo el color.
+const CAMPO =
+  "block h-10 w-full rounded-lg border border-input bg-card px-3 text-sm font-normal text-foreground transition-colors duration-rapida placeholder:text-muted-foreground";
 
 function Campo({ id, label, error, ...props }) {
   return (
-    <label htmlFor={id} className="block text-sm">
+    <label htmlFor={id} className="block text-sm font-medium leading-5">
       {label}
-      <input id={id} className={cn(CAMPO, error && "border-tinta-emergencia")} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-err` : undefined} {...props} />
+      <input id={id} className={cn(CAMPO, "mt-1.5", error && "border-tinta-emergencia")} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-err` : undefined} {...props} />
       {error && (
-        <span id={`${id}-err`} className="mt-1 block text-xs text-tinta-emergencia">
+        <span id={`${id}-err`} className="mt-1.5 block text-xs font-normal text-tinta-emergencia">
           {error}
         </span>
       )}
     </label>
+  );
+}
+
+// Entrar / Crear cuenta: un control segmentado (el elegido va sobre la tarjeta, con su sombra corta)
+const segmento = (activo) =>
+  cn(
+    "flex items-center justify-center rounded-md text-[13px] font-medium transition-colors duration-rapida",
+    activo ? "bg-card text-foreground shadow-chica" : "text-muted-foreground hover:text-foreground"
+  );
+
+// Mientras se sabe si hay sesión: la forma del acceso (el texto, el control, dos campos y el botón),
+// que es lo que ve la mayoría.
+function EsqCuenta() {
+  return (
+    <EsqTarjeta etiqueta="Revisando tu sesión…">
+      <EsqLinea ancho="90%" className="text-[13px] leading-5" />
+      <EsqBloque alto={40} redondeo={10} className="mt-4 block w-full" />
+      {["20%", "30%"].map((ancho) => (
+        <div key={ancho} className="mt-5">
+          <EsqLinea ancho={ancho} className="text-sm leading-5" />
+          <EsqBloque alto={40} redondeo={10} className="mt-1.5 block w-full" />
+        </div>
+      ))}
+      <EsqBloque alto={40} redondeo={10} className="mt-5 block w-full" />
+    </EsqTarjeta>
   );
 }
 
@@ -38,33 +67,38 @@ export default function Cuenta() {
   const { conSesion, cargando, recuperacion } = useSesion();
   return (
     <PanelPagina titulo="Cuenta" subtitulo={SUBTITULO_SIFEC}>
-      {cargando && <Cargando texto="Revisando tu sesión…" />}
-      {!cargando && recuperacion && <NuevaContrasena />}
-      {!cargando && !recuperacion && (conSesion ? <Perfil /> : <Acceso />)}
-      {!cargando && !recuperacion && <TarjetaApp />}
+      <ContenidoConEstado cargando={cargando} hayDatos={!cargando} esqueleto={<EsqCuenta />}>
+        {recuperacion ? (
+          <NuevaContrasena />
+        ) : (
+          <>
+            {conSesion ? <Perfil /> : <Acceso />}
+            {/* con sesión sigue a "Mis reportes", que ya cierra con su propio aire */}
+            <SeccionApp className={conSesion ? undefined : "mt-6"} />
+            {conSesion && <CerrarSesion />}
+          </>
+        )}
+      </ContenidoConEstado>
     </PanelPagina>
   );
 }
 
-// Tarjeta "Lleva SIFEC en tu celular": el mismo botón de descarga del APK que la página /app.
-function TarjetaApp() {
+// "Lleva SIFEC en tu celular": el mismo botón de descarga del APK que la página /app, en contorno (la
+// acción principal de esta página es entrar).
+function SeccionApp({ className }) {
   return (
-    <section className="mt-6 rounded-xl border border-border bg-card p-4" aria-labelledby="tarjeta-app">
-      <h2 id="tarjeta-app" className="flex items-center gap-2 text-base font-semibold">
-        <Smartphone className="h-5 w-5 text-primary" />
-        Lleva SIFEC en tu celular
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        La app Android te avisa con una notificación cuando tu departamento entra en alerta o emergencia oficial, aunque
-        esté cerrada. Android 8 o más nuevo; todavía no está en Play Store.
-      </p>
-      <BotonDescargarApk className="mt-3" />
-      <p className="mt-2 text-xs text-muted-foreground">
-        <Link to="/app" className="underline">
+    <Seccion
+      titulo="Lleva SIFEC en tu celular"
+      detalle="La app Android te avisa con una notificación cuando tu departamento entra en alerta o emergencia oficial, aunque esté cerrada. Android 8 o más nuevo; todavía no está en Play Store."
+      className={className}
+    >
+      <BotonDescargarApk variant="outline" />
+      <p className="mt-3 text-[13px] leading-5">
+        <Link to="/app" className="enlace">
           Cómo instalarla y qué permisos pide
         </Link>
       </p>
-    </section>
+    </Seccion>
   );
 }
 
@@ -122,11 +156,13 @@ function Acceso() {
 
   if (modo === "confirmar" && resultado) {
     return (
-      <div className="rounded-xl border border-border bg-card p-4">
-        <MailCheck className="mb-2 h-7 w-7 text-foreground" aria-hidden="true" />
-        <h2 className="text-base font-semibold">{resultado.titulo}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">{resultado.texto}</p>
-        <Button variant="outline" size="sm" className="mt-3" onClick={() => setModo("formulario")}>
+      <div>
+        <h2 className="flex items-center gap-2 text-base font-semibold leading-6">
+          <MailCheck className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {resultado.titulo}
+        </h2>
+        <p className="mt-1 text-sm leading-5 text-muted-foreground">{resultado.texto}</p>
+        <Button variant="outline" size="lg" className="mt-4" onClick={() => setModo("formulario")}>
           Volver a entrar
         </Button>
       </div>
@@ -135,49 +171,55 @@ function Acceso() {
 
   return (
     <div>
-      <p className="mb-4 rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">{POR_QUE_CUENTA}</p>
+      <p className="mb-4 text-[13px] leading-5 text-muted-foreground">{POR_QUE_CUENTA}</p>
       {modo === "recuperar" ? (
-        <form onSubmit={enviar} className="space-y-3" aria-label="Recuperar contraseña">
-          <h2 className="text-base font-semibold">Olvidé mi contraseña</h2>
-          <p className="text-sm text-muted-foreground">Te enviamos un enlace por correo para elegir una nueva.</p>
+        <form onSubmit={enviar} className="space-y-4" aria-label="Recuperar contraseña">
+          <div>
+            <h2 className="text-base font-semibold leading-6">Olvidé mi contraseña</h2>
+            <p className="text-sm leading-5 text-muted-foreground">Te enviamos un enlace por correo para elegir una nueva.</p>
+          </div>
           <Campo id="email-rec" label="Correo" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} error={errores.email} />
           <Mensaje tipo={aviso?.tipo}>{aviso?.texto}</Mensaje>
           <div className="flex gap-2">
-            <Button type="submit" disabled={enviando}>
+            <Button type="submit" size="lg" disabled={enviando}>
               {enviando ? "Enviando…" : "Enviar enlace"}
             </Button>
-            <Button type="button" variant="ghost" onClick={() => setModo("formulario")}>
+            <Button type="button" size="lg" variant="ghost" onClick={() => setModo("formulario")}>
               Cancelar
             </Button>
           </div>
         </form>
       ) : (
         <>
-          <div role="tablist" aria-label="Entrar o crear cuenta" className="mb-4 grid grid-cols-2 rounded-xl border border-border bg-card p-1">
-            <Link to="/cuenta/entrar" role="tab" aria-selected={!registro} className={cn("rounded-lg px-3 py-1.5 text-center text-sm font-semibold transition-colors", !registro ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground")}>
+          <div role="tablist" aria-label="Entrar o crear cuenta" className="grid h-10 grid-cols-2 gap-0.5 rounded-lg bg-foreground/[0.06] p-0.5">
+            <Link to="/cuenta/entrar" role="tab" aria-selected={!registro} className={segmento(!registro)}>
               Entrar
             </Link>
-            <Link to="/cuenta/registro" role="tab" aria-selected={registro} className={cn("rounded-lg px-3 py-1.5 text-center text-sm font-semibold transition-colors", registro ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground")}>
+            <Link to="/cuenta/registro" role="tab" aria-selected={registro} className={segmento(registro)}>
               Crear cuenta
             </Link>
           </div>
-          <form onSubmit={enviar} className="space-y-3" aria-label={registro ? "Crear cuenta" : "Entrar"}>
+          <form onSubmit={enviar} className="mt-5 space-y-4" aria-label={registro ? "Crear cuenta" : "Entrar"}>
             {registro && (
               <Campo id="nombre" label="Nombre para mostrar" type="text" autoComplete="nickname" maxLength={80} value={nombre} onChange={(e) => setNombre(e.target.value)} error={errores.nombre} placeholder="Ej.: Rosa de Baños del Inca" />
             )}
             <Campo id="email" label="Correo" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} error={errores.email} />
             <Campo id="password" label="Contraseña" type="password" autoComplete={registro ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} error={errores.password} placeholder={registro ? "Al menos 6 caracteres" : undefined} />
             <Mensaje tipo={aviso?.tipo}>{aviso?.texto}</Mensaje>
-            <Button type="submit" className="w-full" disabled={enviando}>
+            <Button type="submit" size="lg" className="w-full" disabled={enviando}>
               {enviando ? "Un momento…" : registro ? "Crear cuenta" : "Entrar"}
             </Button>
-            {!registro && (
-              <button type="button" onClick={() => setModo("recuperar")} className="text-sm text-muted-foreground underline hover:text-foreground">
-                Olvidé mi contraseña
-              </button>
-            )}
-            {registro && <p className="text-xs text-muted-foreground">Después de crear la cuenta te llegará un correo para confirmarla. No guardamos más datos que tu correo y ese nombre.</p>}
           </form>
+          {!registro && (
+            <button
+              type="button"
+              onClick={() => setModo("recuperar")}
+              className="mt-1 inline-flex h-10 items-center text-[13px] text-muted-foreground underline decoration-foreground/25 underline-offset-2 transition-colors duration-rapida hover:text-foreground hover:decoration-foreground"
+            >
+              Olvidé mi contraseña
+            </button>
+          )}
+          {registro && <p className="mt-3 text-xs leading-5 text-muted-foreground">Después de crear la cuenta te llegará un correo para confirmarla. No guardamos más datos que tu correo y ese nombre.</p>}
         </>
       )}
     </div>
@@ -200,26 +242,70 @@ function NuevaContrasena() {
     setTimeout(terminarRecuperacion, 1500);
   };
   return (
-    <form onSubmit={enviar} className="space-y-3" aria-label="Contraseña nueva">
-      <h2 className="text-base font-semibold">Elige una contraseña nueva</h2>
+    <form onSubmit={enviar} className="space-y-4" aria-label="Contraseña nueva">
+      <h2 className="text-base font-semibold leading-6">Elige una contraseña nueva</h2>
       <Campo id="password-nueva" label="Contraseña nueva" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Al menos 6 caracteres" />
       <Mensaje tipo={aviso?.tipo}>{aviso?.texto}</Mensaje>
-      <Button type="submit" disabled={enviando}>
+      <Button type="submit" size="lg" disabled={enviando}>
         {enviando ? "Guardando…" : "Guardar contraseña"}
       </Button>
     </form>
   );
 }
 
+// Un reporte propio, en una fila de la lista (sin tarjeta: la línea fina separa uno de otro).
+function FilaReporte({ r }) {
+  const vive = vigente(r);
+  return (
+    <li className="py-3 text-sm leading-5">
+      <div className="flex items-baseline gap-3">
+        <span className="min-w-0 flex-1 truncate font-medium">{nombreReporte(r)}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {hace(r.creado_en)} · <span className={cn(vive && "font-medium text-foreground")}>{vive ? "vigente" : "vencido"}</span>
+        </span>
+      </div>
+      {r.descripcion && <p className="mt-0.5 line-clamp-2 text-[13px] leading-5 text-muted-foreground">{r.descripcion}</p>}
+      <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+        {ESTADO_REPORTE[r.estado]} · {r.likes} a favor · {r.dislikes} en contra
+        {vive && (
+          <>
+            {" · "}
+            <Link to={`/comunidad/${r.id}`} className="enlace">
+              Ver<span className="sr-only"> el reporte</span>
+            </Link>
+          </>
+        )}
+      </p>
+    </li>
+  );
+}
+
+// Las filas de "Mis reportes" mientras llegan: nombre y hora, la descripción y los votos.
+function EsqReportes() {
+  return (
+    <EsqTarjeta etiqueta="Cargando tus reportes…" className="-my-3 divide-y divide-border">
+      {["55%", "40%"].map((ancho) => (
+        <div key={ancho} className="py-3">
+          <div className="flex items-center gap-3">
+            <EsqLinea ancho={ancho} className="flex-1 text-sm leading-5" />
+            <EsqLinea className="w-24 text-xs" />
+          </div>
+          <EsqLinea ancho="90%" className="mt-0.5 text-[13px] leading-5" />
+          <EsqLinea ancho="60%" className="mt-1 text-xs" />
+        </div>
+      ))}
+    </EsqTarjeta>
+  );
+}
+
 function Perfil() {
   const { usuario, perfil, estadoPerfil, nombre, recargarPerfil } = useSesion();
   const { city, pickCity } = useApp();
-  const navigate = useNavigate();
   const [editando, setEditando] = useState(false);
   const [nuevoNombre, setNuevoNombre] = useState("");
+  // { donde: "nombre" | "zona", tipo, texto }: el resultado va junto al control que lo produjo
   const [aviso, setAviso] = useState(null);
   const [reportes, setReportes] = useState({ lista: null, error: null });
-  const [saliendo, setSaliendo] = useState(false);
 
   const cargarReportes = () => misReportes().then((r) => setReportes(r.ok ? { lista: r.reportes, error: null } : { lista: null, error: r.error }));
   useEffect(() => {
@@ -230,126 +316,149 @@ function Perfil() {
     pickCity(nombreCiudad);
     guardarZonaLocal(nombreCiudad);
     const r = await guardarZona(nombreCiudad);
-    setAviso(r.ok ? { tipo: "ok", texto: `Tu zona ahora es ${nombreCiudad}: el mapa y las alertas arrancan ahí.` } : { tipo: "error", texto: r.error });
+    setAviso(r.ok ? { donde: "zona", tipo: "ok", texto: `Tu zona ahora es ${nombreCiudad}: el mapa y las alertas arrancan ahí.` } : { donde: "zona", tipo: "error", texto: r.error });
     if (r.ok) recargarPerfil();
   };
   const guardar = async (e) => {
     e.preventDefault();
     const r = await guardarNombre(nuevoNombre);
-    setAviso(r.ok ? { tipo: "ok", texto: "Nombre guardado." } : { tipo: "error", texto: r.error });
+    setAviso(r.ok ? { donde: "nombre", tipo: "ok", texto: "Nombre guardado." } : { donde: "nombre", tipo: "error", texto: r.error });
     if (r.ok) {
       setEditando(false);
       recargarPerfil();
     }
   };
+
+  return (
+    <div>
+      {/* quién eres: el nombre (se cambia aquí mismo), el correo y la reputación */}
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          {editando ? (
+            <form onSubmit={guardar} className="mb-1 flex items-center gap-2">
+              {/* el lápiz desaparece al tocarlo: el foco pasa al campo */}
+              <input
+                value={nuevoNombre}
+                onChange={(e) => setNuevoNombre(e.target.value)}
+                maxLength={80}
+                aria-label="Nombre para mostrar"
+                autoFocus
+                className={cn(CAMPO, "h-10 min-w-0 flex-1 sm:h-9")}
+              />
+              <Button type="submit" className="h-10 sm:h-9">
+                Guardar
+              </Button>
+              <Button type="button" variant="ghost" className="h-10 sm:h-9" onClick={() => setEditando(false)}>
+                Cancelar
+              </Button>
+            </form>
+          ) : (
+            <h2 className="truncate text-base font-semibold leading-6">{nombre ?? "Sin nombre"}</h2>
+          )}
+          <p className="truncate text-[13px] leading-5 text-muted-foreground">{usuario?.email}</p>
+        </div>
+        {!editando && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="-mr-2 h-10 w-10 shrink-0 text-muted-foreground hover:text-foreground sm:h-9 sm:w-9"
+            onClick={() => {
+              setNuevoNombre(perfil?.nombre ?? nombre ?? "");
+              setEditando(true);
+            }}
+            aria-label="Cambiar el nombre"
+          >
+            <Pencil aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+      {aviso?.donde === "nombre" && (
+        <Mensaje tipo={aviso.tipo} className="mt-3">
+          {aviso.texto}
+        </Mensaje>
+      )}
+
+      {/* la reputación solo cuando el perfil llegó: antes decía "Reputación: 0" mientras cargaba */}
+      <div className="mt-4" aria-busy={estadoPerfil === "cargando" || undefined}>
+        <dl className="m-0 flex items-baseline justify-between gap-4 text-sm leading-5">
+          <dt className="text-muted-foreground">Reputación</dt>
+          <dd className="m-0 text-right">
+            {estadoPerfil === "cargando" ? (
+              <>
+                <EsqLinea className="w-8" />
+                <span className="sr-only">consultando…</span>
+              </>
+            ) : estadoPerfil === "error" ? (
+              <>
+                <span className="text-muted-foreground">No se pudo leer</span>{" "}
+                <button type="button" onClick={recargarPerfil} className="enlace">
+                  Reintentar
+                </button>
+              </>
+            ) : (
+              <span className="font-medium tabular-nums">{perfil?.reputacion ?? 0}</span>
+            )}
+          </dd>
+        </dl>
+        <p className="mt-1 text-xs text-muted-foreground">Suma de los votos que recibieron tus reportes (a favor menos en contra).</p>
+      </div>
+      <p className="mt-3 text-xs text-muted-foreground">{POR_QUE_CUENTA}</p>
+
+      <Seccion
+        titulo="Mi zona"
+        detalle="La ciudad con la que arrancan el mapa, las alertas y el chat cuando no usas el GPS. Se guarda en tu cuenta."
+        className="mt-6"
+      >
+        <CitySelector value={city} onChange={elegirZona} />
+        {aviso?.donde === "zona" && (
+          <Mensaje tipo={aviso.tipo} className="mt-3">
+            {aviso.texto}
+          </Mensaje>
+        )}
+      </Seccion>
+
+      <Seccion titulo="Mis reportes">
+        {reportes.lista == null && !reportes.error && <EsqReportes />}
+        {reportes.error && <ErrorCarga texto={reportes.error} onReintentar={() => aLoSumo(cargarReportes())} />}
+        {reportes.lista?.length === 0 && (
+          <Vacio titulo="Todavía no has hecho reportes" texto="Lo que reportes en Comunidad aparecerá aquí, con sus votos y si sigue vigente." className="esq-entra py-6">
+            <Button asChild variant="outline" className="mt-4">
+              <Link to="/comunidad/nuevo">Reportar incidente</Link>
+            </Button>
+          </Vacio>
+        )}
+        {reportes.lista?.length > 0 && (
+          <ul className="esq-entra -my-3 divide-y divide-border">
+            {reportes.lista.map((r) => (
+              <FilaReporte key={r.id} r={r} />
+            ))}
+          </ul>
+        )}
+      </Seccion>
+    </div>
+  );
+}
+
+// Cerrar sesión, al final de la página, con el contorno gris de los demás botones: salir se deshace
+// volviendo a entrar, y el rojo queda para el peligro.
+function CerrarSesion() {
+  const navigate = useNavigate();
+  const [saliendo, setSaliendo] = useState(false);
   const cerrar = async () => {
     setSaliendo(true);
     await salir();
     setSaliendo(false);
     navigate("/");
   };
-
   return (
-    <div className="space-y-5">
-      <section className="rounded-xl border border-border bg-card p-4">
-        <div className="flex items-center gap-3">
-          <span className="grid h-11 w-11 place-items-center rounded-full bg-primary text-primary-foreground">
-            <UserRound className="h-5 w-5" />
-          </span>
-          <div className="min-w-0">
-            {editando ? (
-              <form onSubmit={guardar} className="flex gap-2">
-                <input value={nuevoNombre} onChange={(e) => setNuevoNombre(e.target.value)} maxLength={80} aria-label="Nombre para mostrar" className="w-full rounded-md border border-border bg-background px-2 py-1 text-sm" />
-                <Button type="submit" size="sm">
-                  Guardar
-                </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => setEditando(false)}>
-                  Cancelar
-                </Button>
-              </form>
-            ) : (
-              <h2 className="flex items-center gap-2 truncate text-base font-semibold">
-                {nombre ?? "Sin nombre"}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNuevoNombre(perfil?.nombre ?? nombre ?? "");
-                    setEditando(true);
-                  }}
-                  className="-m-1 rounded-md p-1 text-muted-foreground hover:text-foreground"
-                  aria-label="Cambiar el nombre"
-                >
-                  <Pencil className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </h2>
-            )}
-            <p className="truncate text-sm text-muted-foreground">{usuario?.email}</p>
-          </div>
-        </div>
-        {/* la reputación solo cuando el perfil llegó: antes decía "Reputación: 0" mientras cargaba */}
-        <p className="mt-3 text-sm" aria-busy={estadoPerfil === "cargando" || undefined}>
-          Reputación:{" "}
-          {estadoPerfil === "cargando" ? (
-            <>
-              <EsqLinea className="inline-flex w-8 align-bottom" />
-              <span className="sr-only">consultando…</span>
-            </>
-          ) : estadoPerfil === "error" ? (
-            <>
-              <span className="text-muted-foreground">no se pudo leer</span>{" "}
-              <button type="button" onClick={recargarPerfil} className="font-medium underline underline-offset-2 hover:no-underline">
-                Reintentar
-              </button>
-            </>
-          ) : (
-            <span className="font-semibold tabular-nums">{perfil?.reputacion ?? 0}</span>
-          )}
-          <span className="text-muted-foreground"> · suma de los votos que recibieron tus reportes (a favor menos en contra).</span>
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">{POR_QUE_CUENTA}</p>
-      </section>
-
-      <section>
-        <h2 className="text-sm font-semibold">Mi zona</h2>
-        <p className="mb-2 text-xs text-muted-foreground">La ciudad con la que arrancan el mapa, las alertas y el chat cuando no usas el GPS. Se guarda en tu cuenta.</p>
-        <CitySelector value={city} onChange={elegirZona} />
-      </section>
-      <Mensaje tipo={aviso?.tipo}>{aviso?.texto}</Mensaje>
-
-      <section>
-        <h2 className="text-sm font-semibold">Mis reportes</h2>
-        {reportes.lista == null && !reportes.error && <EsqLista n={2} lineas={2} etiqueta="Cargando tus reportes…" className="mt-2" />}
-        {reportes.error && <ErrorCarga texto={reportes.error} onReintentar={() => aLoSumo(cargarReportes())} className="mt-2" />}
-        {reportes.lista?.length === 0 && <p className="mt-1 text-sm text-muted-foreground">Todavía no has hecho reportes.</p>}
-        <ul className="mt-2 space-y-2">
-          {reportes.lista?.map((r) => {
-            const vive = vigente(r);
-            return (
-              <li key={r.id} className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
-                <div className="flex flex-wrap items-baseline gap-x-2">
-                  <span className="font-semibold">{nombreReporte(r)}</span>
-                  <span className="text-xs text-muted-foreground">{hace(r.creado_en)}</span>
-                  <span className={cn("text-xs", vive ? "font-medium text-foreground" : "text-muted-foreground")}>{vive ? "vigente" : "vencido"}</span>
-                </div>
-                {r.descripcion && <p className="line-clamp-2 text-muted-foreground">{r.descripcion}</p>}
-                <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-                  {ESTADO_REPORTE[r.estado]} · {r.likes} a favor · {r.dislikes} en contra
-                  {vive && (
-                    <>
-                      {" · "}
-                      <Link to={`/comunidad/${r.id}`} className="underline">
-                        Ver
-                      </Link>
-                    </>
-                  )}
-                </p>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      <Button variant="outline" onClick={cerrar} disabled={saliendo}>
+    <div className="border-t border-border pt-5">
+      <Button
+        variant="outline"
+        size="lg"
+        onClick={cerrar}
+        disabled={saliendo}
+        className="w-full"
+      >
         <LogOut aria-hidden="true" />
         {saliendo ? "Cerrando…" : "Cerrar sesión"}
       </Button>

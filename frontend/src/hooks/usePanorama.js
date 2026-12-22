@@ -71,12 +71,17 @@ const LLUVIA_DESACTUALIZADA_H = 1.5; // lluvia_nacional corre cada 30 min: tres 
 //   salud          { [servicio]: { ts, ok, fallas, desde, viejo } } de cada fila de latido
 //   frescura       { ana: { ultima, edadH }, anaDepto: { ultima, edadH } }: la lectura de ANA más
 //                  nueva (fecha + hora del dato, no el latido) del país y de la zona
-//   riosConocidos  estaciones de ANA con nivel de alerta en la zona, con o sin lectura (sin ninguna en
-//                  caudal_actual pero con historial en lectura_caudal: 1, como mínimo conocido)
-//   riosMedidos    las que tienen una lectura de las últimas 6 h
-//   riosConDato    las que tienen una lectura que el semáforo usa (30 h; 6 h con ANA atrasada)
-//   fallasFuentes  [{ servicio, codigo, fuente, texto, ts, desde }]: qué no se pudo leer (lib/salud.js);
-//                  `avisos` son sus textos menos los del pronóstico (los dice la franja)
+//   riosConocidos  estaciones de ANA con nivel de alerta de crecida en la zona, con o sin lectura (sin
+//                  ninguna en caudal_actual pero con historial en lectura_caudal: 1, como mínimo conocido)
+//   riosMedidos    las que tienen una lectura de las últimas 3 h
+//   riosConDato    las que tienen una lectura que el semáforo usa (30 h; 3 h con ANA atrasada)
+//   riosBajas      estaciones de nivel bajo (vaciante) medidas en esa ventana: no son cobertura (lib/salud.js
+//                  coberturaRios); si solo midieron ellas, la zona no es "Normal" (lib/zonaAhora.js riosZona)
+//   lluviaZona     { estaciones, revisada, cargando }: las estaciones de lluvia de SENAMHI de la zona que la
+//                  regla puede revisar; sin estaciones de ANA, sostienen la calma (lib/zonaAhora.js)
+//   fallasFuentes  [{ servicio, codigo, fuente, texto, ts, desde }]: qué no se pudo leer (lib/salud.js; los
+//                  ríos de ANA con el relevo de ANA detenido: codigo 'relevo'); `avisos` son sus textos menos
+//                  los del pronóstico (los dice la franja)
 //   errores        { [consulta]: true | false } de la última vez que se pidió cada una
 //   ultimoOk       ISO de la última vez que llegaron las alertas
 //   fallando       alguna consulta falló en su último intento
@@ -231,7 +236,7 @@ export function usePanorama(depto) {
     const respaldoListo = respaldoDepto.depto === depto && respaldoDepto.iso !== undefined;
     const ultimaDepto = rios.ultima ?? (sinLecturaDepto && respaldoListo ? respaldoDepto.iso : null);
     const riosConocidos = rios.conocidos || (ultimaDepto ? 1 : 0);
-    const fallasFuentes = fallasDeSalud(salud, { anaUltima: ultimaPais, atrasada });
+    const fallasFuentes = fallasDeSalud(salud, { anaUltima: ultimaPais, atrasada, conDia: true });
 
     // Qué vigila SIFEC en la zona: ríos con nivel de alerta de ANA y estaciones de SENAMHI
     // con lluvia de la última hora y referencia (las que la regla puede revisar). `lluviaFuera`:
@@ -240,6 +245,8 @@ export function usePanorama(depto) {
       rios: rios.conDato,
       riosConocidos,
       riosConDato: rios.conDato,
+      // estaciones de nivel bajo medidas en la ventana: si solo midieron ellas, lib/nivel.js no dice "normal"
+      riosBajas: rios.bajas,
       // sin caudales todavía, o sin saber aún si la zona tiene historial
       riosCargando: (caudales == null && !errores.caudales) || (sinLecturaDepto && !respaldoListo),
       errorRios: (caudales == null && Boolean(errores.caudales)) || (sinLecturaDepto && respaldoListo && respaldoDepto.error),
@@ -288,6 +295,8 @@ export function usePanorama(depto) {
       riosConocidos,
       riosMedidos: rios.medidos,
       riosConDato: rios.conDato,
+      riosBajas: rios.bajas,
+      lluviaZona: { estaciones: cobertura.lluvia, revisada: lluviaRevisada, cargando: lluviaCargando },
       errores,
       listos,
       ultimoOk,

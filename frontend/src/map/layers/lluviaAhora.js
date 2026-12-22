@@ -5,21 +5,14 @@ import { intensidad, nombreEstacion, referenciaLluvia } from "@/lib/lenguaje";
 import { horaPeru } from "@/lib/tiempo";
 import { cifra } from "@/lib/formato";
 import { popupHtml } from "../markers";
-import { NIVEL_HEX } from "../palette";
+import { LLUVIA_HEX, NIVEL_HEX } from "../palette";
 import { FUENTE_SENAMHI } from "../senamhi";
 
 // Lluvia de la última hora en las estaciones automáticas de SENAMHI de todo el país (tarea
 // 'lluvia_nacional' del worker). Solo se muestran lecturas de las últimas 3 h. El color es la
-// intensidad (AEMET); el borde amarillo, que la estación pasó la referencia de SENAMHI en 1 h
+// intensidad (AEMET; map/palette.js LLUVIA_HEX: azules que terminan en magenta, nunca en el rojo
+// de emergencia); el aro amarillo de 2 px, que la estación pasó la referencia de SENAMHI en 1 h
 // o en 6 h (la misma regla que las alertas de lluvia; no es un aviso oficial).
-const COLORES = {
-  "sin lluvia": "#9CA3AF",
-  ligera: "#95CEF4",
-  moderada: "#3BA5EB",
-  fuerte: "#3B3BEB",
-  "muy fuerte": "#7B2FBE",
-  torrencial: "#DB0404",
-};
 const RADIO = { "sin lluvia": 3, ligera: 6, moderada: 8, fuerte: 10, "muy fuerte": 12, torrencial: 13 };
 const num = (v) => cifra(v, 1); // coma decimal, como en toda la web (lib/formato.js)
 const NO_OFICIAL = "Es lo que midió la estación, no un aviso oficial. Fuente: SENAMHI.";
@@ -41,12 +34,12 @@ export default {
   defaultVisible: false,
   refreshMs: 10 * 60_000,
   legend: [
-    { color: COLORES["sin lluvia"], label: "No llovió en la última hora" },
-    { color: COLORES.ligera, label: "Lluvia ligera (hasta 2 mm)" },
-    { color: COLORES.moderada, label: "Moderada (2 a 15 mm)" },
-    { color: COLORES.fuerte, label: "Fuerte (15 a 30 mm)" },
-    { color: COLORES["muy fuerte"], label: "Muy fuerte (30 a 60 mm)" },
-    { color: COLORES.torrencial, label: "Torrencial (más de 60 mm)" },
+    { color: LLUVIA_HEX["sin lluvia"], label: "No llovió en la última hora" },
+    { color: LLUVIA_HEX.ligera, label: "Lluvia ligera (hasta 2 mm)" },
+    { color: LLUVIA_HEX.moderada, label: "Moderada (2 a 15 mm)" },
+    { color: LLUVIA_HEX.fuerte, label: "Fuerte (15 a 30 mm)" },
+    { color: LLUVIA_HEX["muy fuerte"], label: "Muy fuerte (30 a 60 mm)" },
+    { color: LLUVIA_HEX.torrencial, label: "Torrencial (más de 60 mm)" },
     {
       color: NIVEL_HEX.aviso,
       label: "Borde amarillo: pasó la referencia de SENAMHI de esa estación (1 h o 6 h); no es un aviso oficial",
@@ -75,8 +68,8 @@ export default {
         renderer: lienzo,
         radius: pasa ? Math.max(RADIO[i], 7) : RADIO[i],
         color: pasa ? NIVEL_HEX.aviso : "#fff",
-        weight: pasa ? 3 : 1,
-        fillColor: COLORES[i],
+        weight: pasa ? 2 : 1,
+        fillColor: LLUVIA_HEX[i],
         fillOpacity: e.pp_1h > 0 ? 0.9 : 0.5,
         attribution: FUENTE_SENAMHI,
       })

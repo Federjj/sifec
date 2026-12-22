@@ -14,6 +14,15 @@ test("los enlaces van al observatorio de SENAMHI, ninguno al sitio viejo", () =>
   assert.equal(ENLACES_SENAMHI.hidrologicos, "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/avisos-hidrologicos");
   assert.equal(ENLACES_SENAMHI.pronostico, "https://observatorio.senamhi.gob.pe/investigadores/tiempo/pronosticos");
   assert.equal(ENLACES_SENAMHI.estaciones, "https://observatorio.senamhi.gob.pe/investigadores/red-estaciones");
+  assert.equal(ENLACES_SENAMHI.monitoreoHidrologico, "https://observatorio.senamhi.gob.pe/investigadores/agua/monitoreo-hidrologico");
+});
+
+test("la red hidrométrica enlaza la página de aquí, sin armar la suya", async () => {
+  const { ENLACE_MONITOREO_SENAMHI } = await import("../lib/hidroSenamhi.js");
+  assert.equal(ENLACE_MONITOREO_SENAMHI, ENLACES_SENAMHI.monitoreoHidrologico);
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../lib/hidroSenamhi.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /monitoreo-hidrologico/);
 });
 
 test("la capa del nowcasting enlaza al observatorio", async () => {

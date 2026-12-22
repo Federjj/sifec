@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NIVEL_HEX } from "../map/palette.js";
-import { COLOR_ESTADO, GRIS, anguloAguja, esNivel, escalaMedidor, puntoArco, trazoArco } from "./medidor.js";
+import { esNivel, escalaMedidor, marcasRegla, separarRotulos } from "./medidor.js";
 
 const MASHCON = { valor: 0.13, unidad: "m³/s", umbral_alerta: 14, umbral_emergencia: 18 };
 
@@ -30,7 +30,7 @@ test("escala de crecida: 0 a 1,25 veces la emergencia, con 4 tramos y 2 marcas",
   for (let i = 1; i < e.tramos.length; i++) assert.equal(e.tramos[i].desde, e.tramos[i - 1].hasta);
 });
 
-test("escala: un valor por encima de la escala la estira (nunca se sale del arco)", () => {
+test("escala: un valor por encima de la escala la estira (nunca se sale de la regla)", () => {
   const e = escalaMedidor({ ...MASHCON, valor: 30 });
   assert.equal(e.max, 33);
   assert.ok(e.fraccion <= 1);
@@ -43,7 +43,7 @@ test("escala: un valor por encima de la escala la estira (nunca se sale del arco
   assert.equal(sinUe.marcas.length, 1);
 });
 
-test("escala de nivel bajo (vaciante): el rojo queda a la izquierda", () => {
+test("escala de nivel bajo (vaciante): el rojo queda abajo", () => {
   const e = escalaMedidor({ valor: 2.4, unidad: "m", umbral_alerta: 2, umbral_emergencia: 1.5 });
   assert.equal(e.modo, "bajo");
   assert.equal(e.tramos[0].color, NIVEL_HEX.emergencia);
@@ -66,20 +66,30 @@ test("escala: sin medición y sin umbral de alerta", () => {
   assert.equal(escalaMedidor(null).modo, "sin_medicion");
 });
 
-test("geometría del semicírculo: extremos, centro, aguja y trazo", () => {
-  const [x0, y0] = puntoArco(160, 160, 100, 0);
-  assert.ok(Math.abs(x0 - 60) < 1e-9 && Math.abs(y0 - 160) < 1e-9);
-  const [x1, y1] = puntoArco(160, 160, 100, 1);
-  assert.ok(Math.abs(x1 - 260) < 1e-9 && Math.abs(y1 - 160) < 1e-9);
-  const [xm, ym] = puntoArco(160, 160, 100, 0.5);
-  assert.ok(Math.abs(xm - 160) < 1e-9 && Math.abs(ym - 60) < 1e-9);
-  assert.equal(anguloAguja(0), -90);
-  assert.equal(anguloAguja(0.5), 0);
-  assert.equal(anguloAguja(1), 90);
-  assert.equal(anguloAguja(7), 90); // se corta en el tope
-  assert.equal(trazoArco(160, 160, 100, 0, 0.5), "M 60.00 160.00 A 100 100 0 0 1 160.00 60.00");
-  assert.equal(COLOR_ESTADO.sd, GRIS);
-  assert.equal(COLOR_ESTADO.emergencia, NIVEL_HEX.emergencia);
+test("marcas de la regla: pasos redondos, entre 4 y 8 con número y cuatro rayitas entre una y otra", () => {
+  const m = marcasRegla(0, 22.5);
+  assert.deepEqual(m.filter((x) => x.mayor).map((x) => x.valor), [0, 5, 10, 15, 20]);
+  assert.equal(m[0].fraccion, 0);
+  assert.equal(m.filter((x) => !x.mayor && x.valor > 0 && x.valor < 5).length, 4);
+  for (const [min, max] of [[0, 22.5], [0, 1375], [0, 0.6], [3807.6, 3811.2], [143.2, 147.75], [0, 3.7]]) {
+    const mayores = marcasRegla(min, max).filter((x) => x.mayor);
+    assert.ok(mayores.length >= 3 && mayores.length <= 8, `${min}-${max}: ${mayores.length}`);
+    for (const x of marcasRegla(min, max)) assert.ok(x.fraccion >= 0 && x.fraccion <= 1);
+  }
+  assert.deepEqual(marcasRegla(0, 0), []);
+  assert.deepEqual(marcasRegla(null, null), []);
+});
+
+test("rótulos de la regla: los que se encimarían se separan sin salirse", () => {
+  const juntos = separarRotulos([{ fraccion: 0.8, t: "e" }, { fraccion: 0.77, t: "a" }], 176, 16);
+  assert.deepEqual(juntos.map((r) => r.t), ["a", "e"]);
+  assert.ok(juntos[1].y - juntos[0].y >= 16);
+  const arriba = separarRotulos([{ fraccion: 0.97 }, { fraccion: 1 }], 176, 16);
+  assert.equal(arriba[1].y, 168);
+  assert.equal(arriba[0].y, 152);
+  const lejos = separarRotulos([{ fraccion: 0.25 }, { fraccion: 0.75 }], 176, 16);
+  assert.deepEqual(lejos.map((r) => r.y), [44, 132]);
+  assert.deepEqual(separarRotulos([], 176, 16), []);
 });
 
 // Los tramos cubren la escala de borde a borde, sin huecos, y sus fracciones van de 0 a 1.
@@ -94,7 +104,7 @@ function tramosContiguos(e) {
   }
 }
 
-test("caudal: la escala sigue desde 0 y cada tramo trae sus fracciones del arco", () => {
+test("caudal: la escala sigue desde 0 y cada tramo trae sus fracciones de la regla", () => {
   const e = escalaMedidor(MASHCON);
   assert.equal(e.min, 0);
   assert.ok(!e.nivel);
@@ -131,7 +141,7 @@ test("nivel del lago Titicaca: ventana alrededor de los umbrales, marcas separad
   tramosContiguos(e);
 });
 
-test("nivel de un río (Ucayali en Pucallpa): pasado de la alerta, la aguja queda en el tramo naranja", () => {
+test("nivel de un río (Ucayali en Pucallpa): pasado de la alerta, el agua llega al tramo naranja", () => {
   const e = escalaMedidor({ valor: 146.15, unidad: "m", rio: "Ucayali", umbral_alerta: 146, umbral_emergencia: 147 });
   assert.equal(e.nivel, true);
   assert.deepEqual(
@@ -149,7 +159,7 @@ test("nivel de un río (Ucayali en Pucallpa): pasado de la alerta, la aguja qued
   tramosContiguos(e);
 });
 
-test("nivel: un valor lejos de los umbrales estira la ventana hasta un tope y la aguja se queda en el borde", () => {
+test("nivel: un valor lejos de los umbrales estira la ventana hasta un tope y el agua se queda en el borde", () => {
   // Itaya en Iquitos: casi 2 m por debajo de la alerta, la ventana llega hasta el valor
   const cerca = escalaMedidor({ valor: 114.57, unidad: "m", rio: "Itaya", umbral_alerta: 116.5, umbral_emergencia: 117 });
   assert.ok(cerca.min < 114.57 && cerca.fraccion > 0 && cerca.fraccion < 0.1, `aguja ${cerca.fraccion}`);
@@ -172,7 +182,7 @@ test("nivel: un valor lejos de los umbrales estira la ventana hasta un tope y la
   tramosContiguos(sinUe);
 });
 
-test("nivel bajo (vaciante) en metros: ventana con el rojo a la izquierda", () => {
+test("nivel bajo (vaciante) en metros: ventana con el rojo abajo", () => {
   const e = escalaMedidor({ valor: 2.4, unidad: "m", umbral_alerta: 2, umbral_emergencia: 1.5 });
   assert.equal(e.nivel, true);
   assert.ok(e.min > 0 && e.min < 1.5);

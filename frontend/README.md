@@ -134,11 +134,12 @@ debajo de los marcadores. Los grupos son `Alertas y avisos`, `Pronóstico`, `Llu
 
 | Grupo | Capa | Archivo | Datos |
 |---|---|---|---|
-| Alertas y avisos | Avisos de SENAMHI (hoy / mañana / pasado mañana), con insignia | `avisos.js` | vista `aviso_vigente` (tarea `avisos` del worker; `icono`, `lectura`, `texto_dia` y `anclas` de la migración de íconos) |
+| Alertas y avisos | Avisos de lluvia de SENAMHI (hoy / mañana / pasado mañana), con insignia | `avisos.js` | vista `aviso_vigente` (tarea `avisos` del worker; `icono`, `lectura`, `texto_dia` y `anclas` de la migración de íconos) |
 | Pronóstico | Pronóstico por localidad (SENAMHI) | `pronostico.js` | vista `pronostico_vigente` (tarea `pronostico`): un disco por localidad, del mismo día que los avisos |
 | Pronóstico | Lluvia en las próximas 2 horas (experimental) | `nowcast.js` | vistas `nowcast_estado` y `nowcast_vigente` (tarea `nowcast`); solo con "Hoy" |
 | Alertas y avisos | Zonas que un río podría afectar | `zonasRio.js` | vistas `rio_zona_mapa`, `rio_senal`, `rio_vigilado_mapa`, tabla `rio_incidente` y `caudal_actual` (nivel en `lib/zonaRio.js`); además, para los ríos del país, `rio_cauce_mapa` y `rio_cauce_senal`: aura del nivel a lo largo del cauce si están en alerta o emergencia (el círculo de 2,5 km queda solo para una estación sin trazo) y, desde el 24-10-2026, las **zonas estimadas con el relieve** de `rio_cauce_zona_mapa` (por río a la vista desde zoom 12, visibles desde 13, mismos estilos que el Mashcón) y la **franja de atención** (`franja` de `rio_cauce_mapa`, solo con el río en alerta o emergencia); ver "Ríos del país" |
-| Alertas y avisos | Quebradas que podrían activarse (huaycos) | `huaycos.js` | WMS SENAMHI `silvia:cuencas_nivel_12_prono1_silvia` (niveles 2 a 4) |
+| Alertas y avisos | Aviso de posibles huaicos | `huaycos.js` | WMS SENAMHI `g_acti_quebrada:view_av_activ_qdra` (aviso de corto plazo ante posible activación de quebradas; campo `nivel` = Nivel 2 a 4; rige de 13:00 a 13:00) |
+| Alertas y avisos | Avisos de temperatura y viento (apagada de entrada; mismo día que los avisos) | `avisos.js` (export `avisosClima`) | la misma consulta `aviso_vigente`, filtrada a calor, frío y viento |
 | Lluvia | Lluvia de la última hora (estaciones) | `lluviaAhora.js` | vista `lluvia_senamhi_actual` (tarea `lluvia_nacional`); color por intensidad, borde amarillo si pasó la referencia de SENAMHI (1 h o 6 h); se dibuja en un `L.canvas` |
 | Lluvia | Lluvia de ayer / de la semana | `lluviaObservada.js` | WMS SENAMHI `prec_1` / `prec_1_ac07d` (superficie interpolada) |
 | Lluvia | Lluvia por satélite (NASA) | `lluviaSatelite.js` | NASA GIBS, GPM IMERG 30 min (llega con 5-6 h de retraso) |
@@ -568,15 +569,16 @@ insistir), la capa de zonas dice "aún no están cargadas" y el panel no nombra 
   dando un aviso hidrológico con fin conocido hasta ese fin; si su `visto_en` pasa de 3 h, el popup
   dice que la web de SENAMHI no responde desde esa hora y que es su último aviso conocido
   (`hidro_viejo`).
-  Rayada = estimación de SIFEC con el relieve; lisa = estudio INDECI-PNUD 2005 (ninguna es un mapa
-  oficial vigente). Todas con borde blanco y trazo oscuro (ámbar, naranja y rojo son también los
-  rellenos de las áreas de los avisos). Desde zoom 13 los polígonos (en zoom 13, con el aura suave
-  debajo) y desde zoom 14 «zona que podría inundarse» escrito junto al río donde cabe; si hay
-  señales, un "aura" del color del nivel a lo largo del río hasta zoom 13 (se ve con el mapa alejado;
-  desde zoom 14 ya no). Con aviso hidrológico (o el río en alerta o emergencia) se marcan los centros
-  poblados que SENAMHI nombra en sus avisos. El aviso hidrológico **no** suma al contador
-  de alertas. En el popup de una zona, «Pasó antes en el río» lista primero los desbordes más cercanos
-  a ella («Cerca de aquí», a menos de 1 km; si no, «En otros tramos del río», con la distancia).
+  Relleno suave con línea punteada = estimación de SIFEC con el relieve; con línea continua = estudio
+  INDECI-PNUD 2005 (ninguna es un mapa oficial vigente). La línea mide 1 px y va en el tono oscuro de
+  su nivel (ámbar, naranja y rojo son también los rellenos de las áreas de los avisos). Desde zoom 13
+  los polígonos (en zoom 13, con el aura suave debajo) y desde zoom 14 «zona que podría inundarse»
+  escrito junto al río donde cabe; si hay señales, un "aura" del color del nivel a lo largo del río
+  hasta zoom 13 (se ve con el mapa alejado; desde zoom 14 ya no). Con aviso hidrológico (o el río en
+  alerta o emergencia) se marcan los centros poblados que SENAMHI nombra en sus avisos. El aviso
+  hidrológico **no** suma al contador de alertas. En el popup de una zona, «Pasó antes en el río»
+  lista primero los desbordes más cercanos a ella («Cerca de aquí», a menos de 1 km; si no, «En otros
+  tramos del río», con la distancia).
 - **Desbordes pasados:** con cada zoom se juntan en un rombo «×n» los que en pantalla quedarían
   encimados (`agruparIncidentes` con el radio de un rombo); el acomodo (`colocar.js`, tipo `rombo`)
   corre el que quedaría bajo el disco de un río, una insignia u otro rombo, con una línea fina hasta su
@@ -633,12 +635,13 @@ zonas (`riosParaZonas`, `ZONAS_DESDE = 12`), el ancho de la franja (`anchoFranja
    río podría afectar" pide a `rio_cauce_zona_mapa` las zonas de los ríos cuya caja toca la vista (con
    20 % de margen) desde zoom 12 (`getCaucesZonas(rioAnas)`, `rio_ana=in.(...)`, una consulta por río,
    caché 60 min, nunca el país entero; `null` si la vista no existe) y las dibuja desde zoom 13 con los
-   mismos estilos del Mashcón: `bajo_2m` rayada, `bajo_3m` lisa y tenue, borde blanco, color por
-   `estadoRio` (azul sin señales). Popup en lenguaje claro con el método, la fuente, la licencia y
-   "Estimación de SIFEC con el relieve; no es un mapa oficial." (`FRASES_RIO_PAIS.metodo`); nunca
-   metros. Hoy 20 ríos tienen zonas (`backend/mapas/zonas_relieve.py`, `README-tecnico.md` §5.6.11); un
-   río sin filas no dibuja nada y la nota de la capa (`notaZonasPais`, actualizada en vivo con
-   `avisar`) dice cuántos ríos a la vista tienen zonas y cuántos franja.
+   mismos estilos del Mashcón: relleno suave con línea punteada de 1 px (`bajo_2m` más intensa,
+   `bajo_3m` más tenue), color por `estadoRio` (azul sin señales). Popup en lenguaje claro con el
+   método, la fuente, la licencia y "Estimación de SIFEC con el relieve; no es un mapa oficial."
+   (`FRASES_RIO_PAIS.metodo`); nunca metros. Hoy 20 ríos tienen zonas
+   (`backend/mapas/zonas_relieve.py`, `README-tecnico.md` §5.6.11); un río sin filas no dibuja nada y
+   la nota de la capa (`notaZonasPais`, actualizada en vivo con `avisar`) dice cuántos ríos a la
+   vista tienen zonas y cuántos franja.
 9. **Franja de atención** (24-10-2026): solo con el río en **alerta o emergencia**, `getFranjaRio(rioAna)`
    pide `rio_cauce_mapa` (`select=rio_ana,ancho_m,franja&rio_ana=eq.X`, caché 60 min) y la capa dibuja la
    banda de `ancho_m` a cada lado del trazo (60 / 120 / 250 m según el largo del río) con contorno

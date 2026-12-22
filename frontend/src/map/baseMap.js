@@ -1,7 +1,7 @@
 import L from "leaflet";
 import { lineaCorta } from "./atribucion";
 import { escapeHtml } from "./markers";
-import { ajustePopup } from "./popups";
+import { ARRIBA_ESCRITORIO, ajustePopup } from "./popups";
 
 // Mapa base: tiles Stadia Alidade Smooth (claro y limpio, con detalle de calles).
 // Gratis en localhost sin llave. En un dominio real Stadia pide identificarse: o se autoriza el
@@ -20,9 +20,9 @@ const PANTALLA_CORTA = "(max-width: 1023px)"; // más angosto que lg: la hoja va
 // va la línea corta, como en el celular (el mismo corte que pages/Mapa.jsx usa para los chips).
 const MAPA_ESTRECHO_PX = 720;
 
-// Al abrirse, un popup mueve el mapa para no quedar bajo los chips de arriba a la izquierda
-// (marca, ciudad, El Niño) ni bajo los botones de la derecha.
-L.Popup.mergeOptions({ autoPanPaddingTopLeft: L.point(16, 150), autoPanPaddingBottomRight: L.point(64, 16) });
+// Al abrirse, un popup mueve el mapa para no quedar bajo la fila de chips y botones de arriba (terminan
+// a unos 56 a 64 px del borde; pages/Mapa.jsx) ni bajo los botones de zoom de la derecha.
+L.Popup.mergeOptions({ autoPanPaddingTopLeft: L.point(16, ARRIBA_ESCRITORIO), autoPanPaddingBottomRight: L.point(64, 16) });
 
 // En el celular cada popup, al abrirse, toma el alto máximo y el relleno del autoPan que dejan
 // libres la hoja de abajo y la atribución en ese momento (map/popups.js ajustePopup): las opciones
@@ -79,6 +79,8 @@ const Atribucion = L.Control.Attribution.extend({
   },
 });
 
+// -> { map, teselas, dispose }. `teselas` es la capa del mapa base: MapView sigue su carga (load,
+// tileload, tileerror) para quitar el esqueleto del mapa o decir que no cargó.
 export function createBaseMap(el, { center, zoom }) {
   const map = L.map(el, { zoomControl: false, attributionControl: false }).setView(center, zoom);
   // la atribución antes que el zoom: en la esquina de abajo Leaflet apila hacia arriba, así queda
@@ -89,7 +91,7 @@ export function createBaseMap(el, { center, zoom }) {
   // zoom (updateWhenZooming: false; al terminar se piden los de la vista nueva) y se guardan 3
   // anillos de tiles alrededor de la vista (keepBuffer) para que un arrastre corto no vuelva a
   // pedir. En celular Leaflet ya espera a que termine el arrastre (updateWhenIdle).
-  L.tileLayer(TILES, { maxZoom: 20, attribution: ATRIBUCION, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
+  const teselas = L.tileLayer(TILES, { maxZoom: 20, attribution: ATRIBUCION, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
 
   // Recalcula el tamaño cuando el contenedor cambia o pasa de oculto a visible
   // (evita el mapa "gris" al montarse en un panel sin tamaño).
@@ -99,6 +101,7 @@ export function createBaseMap(el, { center, zoom }) {
 
   return {
     map,
+    teselas,
     dispose() {
       clearTimeout(t);
       ro.disconnect();

@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Clock, Droplets } from "lucide-react";
+import { Clock } from "lucide-react";
+import Seccion from "@/components/Seccion";
 import { EsqBarras } from "@/components/Esqueleto";
 import { ErrorCarga } from "@/components/EstadoCarga";
-import { Rotulo } from "@/components/Rotulo";
 import { cn } from "@/lib/utils";
 import { useContador } from "@/hooks/useContador";
 import { cifra } from "@/lib/formato";
 import { getLluvia24h, getLluviaAhora } from "@/lib/queries";
 import { codDeEstacion, escalaBarras, estacionesCercanas, resumenSerie, serie24, textoKm } from "@/lib/serie24h";
 import { deCuando, hhmmPeru, textoHace } from "@/lib/tiempo";
+import { AGUA_HEX, NIVEL_HEX } from "@/map/palette";
 
-// "Lluvia cerca de ti (SENAMHI)": arriba, una barra por cada una de las 3 estaciones automáticas
-// más cercanas con la lluvia de la última hora frente a la referencia de SENAMHI de esa estación
+// "Lluvia cerca de ti": una fila por cada una de las 3 estaciones automáticas de SENAMHI más cercanas,
+// con la lluvia de la última hora en su barra y la marca de la referencia de SENAMHI de esa estación
 // (lluvia_senamhi_actual); abajo, la serie de 24 barras (una por hora) de la más cercana
-// (lectura_lluvia, hoy solo Cajamarca). Las horas sin dato son huecos, no ceros. Las dos consultas
-// comparten la caché con el mapa y el panel (getLluviaAhora: la misma de 5 min de usePanorama), y
-// se vuelven a pedir cuando el worker revisa la lluvia otra vez (cambia `hora`).
+// (lectura_lluvia). Las horas sin dato son huecos, no ceros. Las dos consultas comparten la caché con el
+// mapa y el panel (getLluviaAhora: la misma de 5 min de usePanorama), y se vuelven a pedir cuando el
+// worker revisa la lluvia otra vez (cambia `hora`).
 // Estados: consultando -> EsqBarras; no se pudo consultar -> ErrorCarga con Reintentar; no se pudo
 // actualizar -> el aviso compacto y las barras de antes atenuadas; con datos -> las barras y, al pie,
 // de cuándo es la lectura (resaltada si tiene más de 2 h o si el worker dejó de revisar la lluvia).
@@ -23,14 +24,11 @@ import { deCuando, hhmmPeru, textoHace } from "@/lib/tiempo";
 //   ciudad   nombre de la ciudad (para decir "desde el centro de X")        depto  departamento
 //   hora     p.lluviaActualizada (última revisión de la lluvia del worker): al cambiar, se vuelve a pedir
 //   vieja    p.lluviaDesactualizada (más de 1,5 h sin revisar)
-const AMBAR = "#EAB308"; // relleno del semáforo "aviso": la estación pasó la referencia
-const AGUA = "#1C7ED6"; // lluvia (el azul agua de los gráficos; 4:1 sobre blanco)
-const SIN_LLUVIA = "hsl(var(--border))";
 const LECTURA_VIEJA_H = 2; // SENAMHI publica cada hora y el worker revisa cada 30 min
 const num = (v) => cifra(v, 1);
 
-function BarraHora({ e, i, max }) {
-  const f = e.pp_1h == null ? 0 : Math.max(e.pp_1h / max, e.pp_1h > 0 ? 0.03 : 0);
+function FilaEstacion({ e, max }) {
+  const f = e.pp_1h == null ? 0 : Math.max(e.pp_1h / max, e.pp_1h > 0 ? 0.02 : 0);
   // el valor medido desde el primer cuadro (sin contar desde 0); si llega otro, pasa al nuevo
   const mm = useContador(e.pp_1h ?? 0);
   const fRef = e.umbral_1h != null ? Math.min(1, e.umbral_1h / max) : null;
@@ -39,21 +37,30 @@ function BarraHora({ e, i, max }) {
   const pasa1 = e.pasa1 ?? e.pasa;
   const solo6 = e.pasa && !pasa1 && e.pp_6h != null;
   return (
-    <li className="flex min-w-0 flex-col items-center text-center">
-      <span className={cn("tz-num text-sm font-semibold", pasa1 && "text-tinta-aviso")}>{num(mm)} mm</span>
-      <div className="relative mt-1 h-20 w-10 rounded-md bg-muted/70" aria-hidden="true">
-        <div className="bl-barra absolute inset-x-1 bottom-0 rounded-t-sm" style={{ "--f": f, "--i": i, height: "100%", background: pasa1 ? AMBAR : AGUA }} />
+    <li>
+      <div className="flex items-baseline justify-between gap-3 text-sm leading-5">
+        <span className="min-w-0 truncate">
+          {e.corto} <span className="tz-num text-xs text-muted-foreground">{textoKm(e.km)}</span>
+        </span>
+        <span className={cn("tz-num shrink-0 font-medium", pasa1 && "text-tinta-aviso")}>{num(mm)} mm</span>
+      </div>
+      <div className="relative mt-1.5 h-2" aria-hidden="true">
+        <div className="h-full overflow-hidden rounded-full bg-foreground/[0.07]">
+          <div className="bl-barra h-full w-full" style={{ "--f": f, background: pasa1 ? NIVEL_HEX.aviso : AGUA_HEX.base }} />
+        </div>
         {fRef != null && (
-          <div className="bl-ref absolute inset-x-0 text-foreground" style={{ bottom: `${fRef * 100}%` }} title={`Referencia de SENAMHI: ${num(e.umbral_1h)} mm en 1 h`} />
+          <span
+            className="absolute -bottom-0.5 -top-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-1 ring-card"
+            style={{ left: `${fRef * 100}%` }}
+            title={`Referencia de SENAMHI: ${num(e.umbral_1h)} mm en 1 h`}
+          />
         )}
       </div>
-      <span className="mt-1 line-clamp-2 text-xs font-medium leading-tight">{e.corto}</span>
-      <span className="tz-num text-xs text-muted-foreground">
-        {textoKm(e.km)}
-        {e.umbral_1h != null && <> · ref. {num(e.umbral_1h)} mm</>}
-      </span>
-      {e.pasa && <span className="text-xs font-semibold text-tinta-aviso">Atentos a la lluvia</span>}
-      {solo6 && <span className="tz-num text-xs text-muted-foreground">{num(e.pp_6h)}&nbsp;mm en 6&nbsp;h</span>}
+      <p className="tz-num mt-1 text-xs text-muted-foreground">
+        {e.pasa && <span className="font-medium text-tinta-aviso">Atentos a la lluvia. </span>}
+        {solo6 && <>{num(e.pp_6h)}&nbsp;mm en 6&nbsp;h. </>}
+        {e.umbral_1h != null && <>Referencia: {num(e.umbral_1h)} mm</>}
+      </p>
     </li>
   );
 }
@@ -64,9 +71,9 @@ function Serie({ serie, nombre }) {
   if (!r.conDato) return null;
   const pico = r.pico ? ` (lo más intenso: lluvia ${r.pico.clase} a las ${hhmmPeru(r.pico.hora)})` : "";
   return (
-    <div className="mt-3">
-      <p className="text-sm leading-snug">
-        <span className="font-semibold tabular-nums">
+    <div className="mt-5">
+      <p className="text-sm leading-5">
+        <span className="font-medium tabular-nums">
           En 24 h: {num(r.total)} mm en {nombre}
         </span>
         {r.total > 0 ? pico : " (no llovió)"}.
@@ -77,32 +84,39 @@ function Serie({ serie, nombre }) {
           </span>
         )}
       </p>
-      <ul className="mt-2 flex h-12 items-end gap-px" aria-label={`Lluvia por hora en ${nombre}, últimas 24 horas`}>
-        {serie.map((b, i) => (
-          <li
-            key={b.hora.toISOString()}
-            className="relative flex-1"
-            style={{ height: "100%" }}
-            title={`${hhmmPeru(b.hora)}: ${b.mm == null ? "sin dato" : `${num(b.mm)} mm`}`}
-            aria-label={`${hhmmPeru(b.hora)}: ${b.mm == null ? "sin dato" : `${num(b.mm)} milímetros`}`}
-          >
-            {b.mm == null ? (
-              <span className="absolute inset-x-0 bottom-0 h-full border-b border-dashed border-border" aria-hidden="true" />
-            ) : (
-              <span
-                className="bl-barra absolute inset-x-0 bottom-0 rounded-t-[2px]"
-                style={{ "--f": Math.max(esc.fraccion(b.mm), b.mm > 0 ? 0.06 : 0.02), "--i": i, height: "100%", background: b.mm > 0 ? AGUA : SIN_LLUVIA }}
-                aria-hidden="true"
-              />
-            )}
-          </li>
-        ))}
-      </ul>
-      <div className="mt-1 flex justify-between text-xs text-muted-foreground" aria-hidden="true">
-        <span>hace 24 h</span>
-        <span>hace 12 h</span>
-        <span>ahora</span>
-      </div>
+      {/* 24 barras vacías no dicen más que "no llovió" */}
+      {r.total > 0 && (
+        <>
+          <div className="mt-3 flex items-end gap-2">
+            <ul className="flex h-14 flex-1 items-end gap-[2px] border-b border-foreground/15" aria-label={`Lluvia por hora en ${nombre}, últimas 24 horas`}>
+              {serie.map((b) => (
+                <li
+                  key={b.hora.toISOString()}
+                  className="relative h-full flex-1"
+                  title={`${hhmmPeru(b.hora)}: ${b.mm == null ? "sin dato" : `${num(b.mm)} mm`}`}
+                  aria-label={`${hhmmPeru(b.hora)}: ${b.mm == null ? "sin dato" : `${num(b.mm)} milímetros`}`}
+                >
+                  {b.mm == null ? (
+                    <span className="absolute inset-0 rounded-t-[2px] bg-foreground/[0.04]" aria-hidden="true" />
+                  ) : (
+                    b.mm > 0 && (
+                      <span className="bl-hora absolute inset-0 rounded-t-[2px] bg-agua" style={{ "--f": Math.max(esc.fraccion(b.mm), 0.05) }} aria-hidden="true" />
+                    )
+                  )}
+                </li>
+              ))}
+            </ul>
+            <span className="tz-num w-9 shrink-0 self-start text-xs text-muted-foreground" aria-hidden="true">
+              {num(esc.max)} mm
+            </span>
+          </div>
+          <div className="mr-11 mt-1 flex justify-between text-xs tabular-nums text-muted-foreground" aria-hidden="true">
+            <span>Hace 24 h</span>
+            <span>Hace 12 h</span>
+            <span>Ahora</span>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -175,17 +189,16 @@ export default function BarrasLluvia({ origen, porGps, ciudad, depto, hora, viej
   const cargando = Boolean(origen) && ahora.datos == null && !ahora.error;
 
   return (
-    <section className={cn("px-4 pt-3", className)} aria-label="Lluvia cerca de ti">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <Rotulo icono={Droplets}>Lluvia cerca de ti (SENAMHI)</Rotulo>
-        {!porGps && ciudad && <span className="text-xs text-muted-foreground">desde el centro de {ciudad}</span>}
-      </div>
-      {!origen && <p className="mt-1 text-sm text-muted-foreground">Elige tu ciudad o activa tu ubicación.</p>}
+    <Seccion
+      titulo="Lluvia cerca de ti"
+      detalle={!origen ? null : porGps || !ciudad ? "Última hora, estaciones de SENAMHI" : `Última hora, desde el centro de ${ciudad}`}
+      className={className}
+    >
+      {!origen && <p className="text-sm text-muted-foreground">Elige tu ciudad o activa tu ubicación.</p>}
       {cargando && <EsqBarras />}
       {origen && ahora.error && (
         <ErrorCarga
           compacto
-          className="mt-2"
           onReintentar={pedirAhora}
           texto={
             ahora.datos
@@ -195,25 +208,25 @@ export default function BarrasLluvia({ origen, porGps, ciudad, depto, hora, viej
         />
       )}
       {origen && ahora.datos && cercanas.length === 0 && (
-        <p className="mt-1 text-sm text-muted-foreground">No hay estaciones de SENAMHI con lluvia de la última hora y referencia que SIFEC pueda revisar.</p>
+        <p className="text-sm text-muted-foreground">No hay estaciones de SENAMHI con lluvia de la última hora y referencia que SIFEC pueda revisar.</p>
       )}
       {cercanas.length > 0 && (
-        <div className={cn("transition-opacity motion-reduce:transition-none", ahora.error && "opacity-60")}>
+        <div className={cn("transition-opacity", ahora.error && "mt-3 opacity-60")}>
           {cercanas[0].lejos && (
-            <p className="mt-1 text-sm text-muted-foreground">
+            <p className="mb-3 text-sm text-muted-foreground">
               No hay estaciones de SENAMHI con lluvia de la última hora a menos de 30 km; la más cercana es {cercanas[0].corto}, a {textoKm(cercanas[0].km)}.
             </p>
           )}
-          <ul className={cn("mt-2 grid gap-2", cercanas.length === 1 ? "grid-cols-1" : cercanas.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
-            {cercanas.map((e, i) => (
-              <BarraHora key={e.nombre} e={e} i={i} max={max} />
+          <ul className="space-y-3">
+            {cercanas.map((e) => (
+              <FilaEstacion key={e.nombre} e={e} max={max} />
             ))}
           </ul>
           {serie && <Serie serie={serie} nombre={masCercana.corto} />}
         </div>
       )}
       {lecturaIso && atrasada && (
-        <p className="mt-2 flex items-start gap-1 text-xs font-medium leading-snug text-foreground">
+        <p className="mt-3 flex items-start gap-1.5 text-xs font-medium text-foreground">
           <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="tabular-nums">
             Lecturas de SENAMHI {deCuando(lecturaIso)} ({textoHace(edadMs)}): la lluvia puede haber cambiado.
@@ -222,11 +235,11 @@ export default function BarrasLluvia({ origen, porGps, ciudad, depto, hora, viej
       )}
       {/* el pie va también mientras carga (su texto no depende de los datos): la tarjeta no crece al llegar */}
       {origen && (
-        <p className="mt-2 text-xs leading-snug text-muted-foreground">
-          {lecturaIso && !atrasada && <span className="tabular-nums">Lecturas de SENAMHI {deCuando(lecturaIso)} · </span>}
-          La referencia cambia por lugar; no es un aviso oficial. La línea punteada es la referencia de SENAMHI de cada estación en 1 h.
+        <p className="mt-3 text-xs text-muted-foreground">
+          {lecturaIso && !atrasada && <span className="tabular-nums">Lecturas de SENAMHI {deCuando(lecturaIso)}. </span>}
+          La marca es la referencia de SENAMHI para esa estación en 1 h: cambia por lugar y no es un aviso oficial.
         </p>
       )}
-    </section>
+    </Seccion>
   );
 }

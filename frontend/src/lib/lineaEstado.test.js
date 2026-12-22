@@ -50,3 +50,12 @@ test("ANA no respondió: actualizado, con la falla al lado", () => {
     texto: "Actualizado 18:48 · ANA no respondió",
   });
 });
+
+test("el relevo de ANA detenido: la falla es de SIFEC, no 'ANA no respondió'", () => {
+  assert.deepEqual(lineaEstado({ actualizado: A_LAS("18:48"), fallasFuentes: [{ codigo: "relevo" }] }, HOY), {
+    tipo: "ana",
+    texto: "Actualizado 18:48 · SIFEC no actualiza los ríos de ANA",
+  });
+  // con el worker detenido manda "Sin actualizar"
+  assert.equal(lineaEstado({ actualizado: A_LAS("15:10"), desactualizado: true, fallasFuentes: [{ codigo: "relevo" }] }, HOY).tipo, "atrasado");
+});

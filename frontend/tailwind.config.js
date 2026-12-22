@@ -1,3 +1,5 @@
+import { AGUA_HEX, NIVEL_HEX, PASADO_HEX, SOBRE_HEX, TINTA_HEX } from "./src/map/palette.js";
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ["class"],
@@ -42,49 +44,29 @@ export default {
           DEFAULT: "hsl(var(--card))",
           foreground: "hsl(var(--card-foreground))",
         },
-        // Niveles semanticos de SIFEC (semaforo de alerta) + capas.
-        // Paleta propia del equipo (no los colores por defecto).
-        nivel: {
-          normal: "#3BEB40",
-          aviso: "#EBEB3B",
-          alerta: "#F58E27",
-          emergencia: "#DB0404",
-        },
-        // Tinta del nivel: la palabra o el ícono del nivel sobre fondo claro (contraste >= 4,5:1).
-        // Los rellenos de `nivel` son para discos, franjas, barras y áreas del mapa, nunca para texto.
-        // Mismos valores que TONOS.<nivel>.tinta (lib/zonaAhora.js) y --nv-tinta (index.css).
-        tinta: {
-          normal: "#15803D",
-          aviso: "#A16207",
-          alerta: "#C2410C",
-          emergencia: "#B91C1C",
-          sin_dato: "#6B7280",
-        },
-        met: "#3BA5EB",
-        hid: "#3B3BEB",
-        // Paleta cruda por si se necesita directo
-        marca: {
-          naranja: "#F58E27",
-          amarillo: "#F7FC5F",
-          rojo: "#DB0404",
-          verde: "#3BEB40",
-          celeste: "#3BA5EB",
-          celesteclaro: "#95CEF4",
-          azul: "#3B3BEB",
-          cian: "#3BEBEB",
-        },
+        // Niveles de peligro (el relleno y su tinta para texto) y el azul del agua: los de
+        // map/palette.js, para que el mapa, los paneles y los gráficos digan lo mismo.
+        nivel: NIVEL_HEX,
+        tinta: TINTA_HEX,
+        sobre: SOBRE_HEX,
+        pasado: PASADO_HEX,
+        agua: { DEFAULT: AGUA_HEX.base, tinta: AGUA_HEX.tinta, suave: AGUA_HEX.suave, afluente: AGUA_HEX.afluente },
       },
+      // Radios anidados: el de adentro es el de afuera menos el relleno (tarjeta 14, fila 10, tecla 6).
       borderRadius: {
+        xl: "calc(var(--radius) + 4px)",
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
-      // Profundidad sin vidrio: superficies sólidas (bg-card) con una sombra corta.
-      //   flota: controles sobre el mapa (chips, selector de ciudad, botones de herramientas)
-      //   panel: hojas y paneles (hoja de "Tu zona ahora", capas, El Niño, bienvenida del GPS)
+      // Profundidad: superficies sólidas con una línea fina (.sup-*, index.css) y una sombra corta.
+      //   chica: lo que se apoya en un panel (la pastilla activa de un selector)
+      //   flota: controles sobre el mapa
+      //   panel: lo que tapa a otra cosa (hojas, menús, capas, El Niño)
       boxShadow: {
-        flota: "0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.08)",
-        panel: "0 8px 24px rgba(0, 0, 0, 0.08)",
+        chica: "0 1px 2px rgba(0, 0, 0, 0.06)",
+        flota: "0 1px 2px rgba(0, 0, 0, 0.05), 0 2px 8px rgba(0, 0, 0, 0.06)",
+        panel: "0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.08)",
       },
       // Una sola curva para todo lo que se mueve (la misma que --ease en index.css): `transition`,
       // `transition-colors` y compañía la usan sin escribirla. duration-rapida y duration-base
@@ -95,6 +77,14 @@ export default {
       transitionDuration: {
         rapida: "var(--dur-rapida)",
         base: "var(--dur-base)",
+      },
+      // Barra lateral, columna de la página o de "Tu zona" junto al mapa (la misma medida para las dos:
+      // al cambiar de sección el mapa no se corre)
+      width: {
+        barra: "14.5rem",
+        riel: "4rem",
+        columna: "24rem",
+        "columna-xl": "26rem",
       },
       keyframes: {
         "accordion-down": {

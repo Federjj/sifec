@@ -5,7 +5,7 @@ import {
   getZonasRio,
 } from "@/lib/queries";
 import { FRASES_RIO_PAIS, textoRio } from "@/lib/lenguaje";
-import { TITULO_NIVEL, caudalDelRio, estadoZona, notaZonas } from "@/lib/zonaRio";
+import { caudalDelRio, estadoZona, notaZonas, tituloZona } from "@/lib/zonaRio";
 import {
   GEOMETRIAS, ZONAS_DESDE, aLatLngs, aligerar, avisosDe, cajaConMargen, emparejarCauces, esFuerte, estadoRio, licenciaCorta, notaAuras,
   notaZonasPais, riosParaZonas, zonasDeCauce,
@@ -21,16 +21,17 @@ import { rotuloLinea } from "../rotuloLinea";
 import { fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
 
 // Zonas que un río vigilado podría afectar si se desborda (primero el Mashcón; vista rio_zona_mapa):
-//   - la franja rayada: estimación de SIFEC con el relieve (terreno bajo junto al río; Copernicus);
-//   - las manchas lisas: el mapa de inundaciones del estudio INDECI-PNUD 2005, pasado a coordenadas.
+//   - con línea punteada: estimación de SIFEC con el relieve (terreno bajo junto al río; Copernicus);
+//   - con línea continua: el mapa de inundaciones del estudio INDECI-PNUD 2005, pasado a coordenadas.
 // Ninguna es un mapa oficial vigente: marcan dónde mirar, no hasta dónde llegará el agua. Se pintan
 // del nivel de la zona (lib/zonaRio.js: ANA, avisos hidrológicos y de lluvia de SENAMHI, lluvia
 // medida en la cuenca), que siempre es el de hoy (no sigue el selector de día); sin señales, de azul
-// (sigue siendo una zona que podría inundarse). Todas llevan borde blanco y trazo oscuro: ámbar,
-// naranja y rojo son también los rellenos de las áreas de los avisos, y sin borde se perdían encima.
+// (sigue siendo una zona que podría inundarse): relleno suave del color y línea de 1 px en su tono
+// oscuro (map/palette.js ZONA_HEX y ZONA_OSCURO; el tono oscuro la separa del tinte de un aviso del
+// mismo color, que desde zoom 13 queda en 5 a 7 %).
 // Desde zoom 13 se ven los polígonos (con el aura suave debajo en zoom 13, donde aún miden pocos
 // píxeles) y desde zoom 14 el rótulo «zona que podría inundarse» junto al río; con el mapa más
-// alejado, si hay señales, un "aura" del color del nivel a lo largo del río (index.css:
+// alejado, si hay señales, un "aura" del color del nivel a lo largo del río (estilos/mapa.css:
 // [data-zoom-banda]). Con aviso hidrológico, o el río en alerta o emergencia, se marcan los centros
 // poblados que SENAMHI nombra en sus avisos del río.
 // Si SIFEC no pudo leer alguna fuente de esas señales (avisos hidrológicos o de lluvia de SENAMHI,
@@ -38,14 +39,14 @@ import { fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
 // no todo se pudo revisar y qué falló.
 //
 // Ríos del país con trazo de ANA (vista rio_cauce_mapa, lib/cauces.js; el Mashcón no se repite):
-//   - zonas estimadas (vista rio_cauce_zona_mapa, la genera el cargador de relieve: bajo_2m rayada y
-//     bajo_3m lisa tenue, mismos estilos y colores que las del Mashcón por el estado del río,
+//   - zonas estimadas (vista rio_cauce_zona_mapa, la genera el cargador de relieve: bajo_2m y bajo_3m,
+//     mismos estilos y colores que las del Mashcón por el estado del río,
 //     lib/cauces.js estadoRio: azul sin señales, ámbar atentos, naranja alerta, rojo emergencia). Se
 //     piden por los ríos cuya caja toca la vista desde zoom 12 (ZONAS_DESDE; nunca el país entero) y
 //     se ven desde zoom 13 como las del Mashcón. Si la vista aún no existe o el río no tiene zonas,
 //     no se dibuja nada y no falla.
 //   - la franja de atención (rio_cauce_mapa.franja: banda de 60, 120 o 250 m a cada lado del trazo
-//     según el largo del río) SOLO cuando el río está en alerta o emergencia: contorno punteado y
+//     según el largo del río) SOLO cuando el río está en alerta o emergencia: contorno punteado de 1 px y
 //     relleno muy suave del color del nivel, desde zoom 13 (antes mide 1-6 px; con el mapa alejado
 //     queda el aura de siempre a lo largo del cauce). Es referencial: marca el entorno inmediato del
 //     río a vigilar, NO es un mapa de inundación ni dice hasta dónde llegaría el agua.
@@ -53,6 +54,9 @@ import { fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
 //     círculo de 2,5 km alrededor. Un río muy bajo (vaciante) no enciende nada. Los centros poblados
 //     que SENAMHI nombra solo se conocen para el Mashcón (rio_vigilado.lugares_aviso).
 const RADIO_M = 2500;
+// gris de las muestras de la leyenda que solo dicen la forma (--muted-foreground en hex: la muestra le
+// suma la opacidad del relleno)
+const GRIS_MUESTRA = "#6B6B6B";
 const ACENTO = { atentos: 2, alerta: 3, emergencia: 4 };
 const ESPERA_VISTA_MS = 150; // tras moveend, antes de pedir las zonas de los ríos a la vista
 const MARGEN_VISTA = 0.2; // 20 % alrededor de la vista: un arrastre corto no vuelve a pedir
@@ -123,7 +127,7 @@ function popupZonaPais(rio, est, z) {
   return popupHtml({
     title: `${z.subtipo === "bajo_2m" ? "Zona baja junto al río" : "Zona algo más alta"} · ${minuscula(fila.nombre)}`,
     meta: [
-      TITULO_NIVEL[zona.nivel],
+      tituloZona(zona),
       aviso ? `aviso hidrológico ${cauce.color} (SENAMHI)` : t ? `${t.etiqueta} (ANA${peor ? `, ${peor.estacion}` : ""})` : null,
       z.area_km2 != null ? `${num(z.area_km2)} km²` : null,
       fila.departamento,
@@ -142,42 +146,32 @@ function popupZonaPais(rio, est, z) {
   });
 }
 
-// Estilo de cada zona por su tipo y subtipo (null: no se dibuja). bajo_1m queda dentro de bajo_2m.
-// `borde`: lleva debajo un borde blanco (ver arriba). bajo_3m (la franja exterior, más incierta)
-// va lisa con el tono oscuro del nivel, que se distingue sobre el área de un aviso del mismo color.
+// Estilo de cada zona por su tipo y subtipo (null: no se dibuja; bajo_1m queda dentro de bajo_2m).
+// Relleno suave del color del nivel y línea de 1 px en su tono oscuro: punteada en la estimación de SIFEC
+// con el relieve, continua en el estudio INDECI-PNUD 2005. Dentro de cada tipo, la zona más baja (bajo_2m)
+// o la de mayor inundación (mayor) lleva el relleno más fuerte; como cae dentro de la otra, los dos
+// rellenos se suman y se lee aún más intensa (sin rayado).
+const RELLENO = { estimada: { bajo_2m: 0.18, bajo_3m: 0.14 }, estudio: { mayor: 0.18, menor: 0.14 } };
+const PUNTEADO_ZONA = "4 3";
 function estilo(z, nivel) {
-  const tenue = nivel === "sin_senales";
-  if (z.tipo === "estimada" && z.subtipo === "bajo_3m")
-    return { stroke: false, fillColor: ZONA_OSCURO[nivel], fillOpacity: tenue ? 0.12 : 0.2 };
-  if (z.tipo === "estimada" && z.subtipo === "bajo_2m")
-    return {
-      borde: true, color: ZONA_OSCURO[nivel], weight: 2.5, opacity: 1,
-      fillColor: `url(#sifec-rayado-${nivel})`, fillOpacity: 1,
-    };
-  if (z.tipo === "estudio" && z.subtipo === "menor")
-    return {
-      borde: true, color: ZONA_OSCURO[nivel], weight: 2.5, opacity: 1, dashArray: "3 3",
-      fillColor: ZONA_HEX[nivel], fillOpacity: tenue ? 0.22 : 0.3,
-    };
-  if (z.tipo === "estudio" && z.subtipo === "mayor")
-    return { borde: true, color: ZONA_OSCURO[nivel], weight: 2.5, opacity: 1, fillColor: ZONA_HEX[nivel], fillOpacity: tenue ? 0.4 : 0.5 };
-  return null;
+  const relleno = RELLENO[z.tipo]?.[z.subtipo];
+  if (relleno == null) return null;
+  return {
+    color: ZONA_OSCURO[nivel],
+    weight: 1,
+    opacity: 1,
+    ...(z.tipo === "estimada" ? { dashArray: PUNTEADO_ZONA } : {}),
+    fillColor: ZONA_HEX[nivel],
+    fillOpacity: relleno,
+  };
 }
 
-// Dibuja un polígono de zona (con su borde blanco debajo si corresponde) en `group`.
+// Dibuja un polígono de zona en `group`.
 function dibujarZona(group, map, z, nivel, popup, clase = "") {
-  const { borde, ...s } = estilo(z, nivel) ?? {};
-  if (!s.fillColor) return;
-  const op = opcionesPopup(map, { acento: ACENTO[nivel] });
-  // borde blanco debajo: se lee también sobre el área de un aviso del mismo color
-  if (borde)
-    L.geoJSON(z.geojson, {
-      pane: "zonaRio",
-      interactive: false,
-      style: { className: `zona-pol${clase}`, color: "#fff", weight: 5.5, opacity: 0.95, fill: false },
-    }).addTo(group);
+  const s = estilo(z, nivel);
+  if (!s) return;
   L.geoJSON(z.geojson, { pane: "zonaRio", style: { className: `zona-pol${clase}`, ...s } })
-    .bindPopup(popup, op)
+    .bindPopup(popup, opcionesPopup(map, { acento: ACENTO[nivel] }))
     .addTo(group);
 }
 
@@ -248,21 +242,26 @@ export default {
   Icon: ShieldAlert,
   defaultVisible: true,
   refreshMs: 5 * 60_000, // señales de lluvia y avisos: cada 5 min
-  // la forma dice de dónde sale la zona (muestras en gris) y el color, el nivel de hoy
+  // la línea dice de dónde sale la zona (muestras en gris) y el color, el nivel de hoy
   legend: [
-    { forma: "rayado", color: "#6B6B6B", label: "Rayada: zona que podría inundarse si el río se desborda (estimación SIFEC con el relieve; también en los ríos del país que la tienen, desde zoom 13)" },
-    { zona: true, color: "#6B6B6B", label: "Lisa: zona inundable según el estudio INDECI-PNUD 2005 (Mashcón); tenue: terreno algo más alto, estimación con el relieve" },
-    { zona: true, color: ZONA_HEX.emergencia, label: "Rojo: el río pasó su nivel de emergencia (ANA) o hay aviso hidrológico rojo (SENAMHI)" },
-    { zona: true, color: ZONA_HEX.alerta, label: "Naranja: pasó su nivel de alerta (ANA) o hay aviso hidrológico naranja" },
-    { zona: true, color: ZONA_HEX.atentos, label: "Ámbar, atentos: señales de crecida o de lluvia fuerte en su cuenca" },
-    { zona: true, color: ZONA_HEX.sin_senales, label: "Azul: zona que podría inundarse si el río se desborda, hoy sin señales de crecida" },
-    { forma: "punto", color: "#0A0A0A", label: "Lugar que SENAMHI nombra como posible afectado (con aviso del río)" },
     {
-      forma: "linea",
+      forma: "rayado", // components/LayersPanel.jsx: relleno suave y borde punteado de 1 px
+      color: GRIS_MUESTRA,
+      label: "Línea punteada: zona que podría inundarse si el río se desborda (estimación SIFEC con el relieve; más tenue, terreno algo más alto; también en los ríos del país que la tienen, desde zoom 13)",
+    },
+    { zona: true, color: GRIS_MUESTRA, label: "Línea continua: zona inundable según el estudio INDECI-PNUD 2005 (Mashcón; más intensa, la de mayor inundación)" },
+    // la línea, en el tono oscuro de su nivel como en el mapa (estilo())
+    { zona: true, color: ZONA_HEX.emergencia, borde: ZONA_OSCURO.emergencia, label: "Rojo: el río pasó su nivel de emergencia (ANA) o hay aviso hidrológico rojo (SENAMHI)" },
+    { zona: true, color: ZONA_HEX.alerta, borde: ZONA_OSCURO.alerta, label: "Naranja: pasó su nivel de alerta (ANA) o hay aviso hidrológico naranja" },
+    { zona: true, color: ZONA_HEX.atentos, borde: ZONA_OSCURO.atentos, label: "Ámbar, atentos: señales de crecida o de lluvia fuerte en su cuenca" },
+    { zona: true, color: ZONA_HEX.sin_senales, borde: ZONA_OSCURO.sin_senales, label: "Azul: zona que podría inundarse si el río se desborda, hoy sin señales de crecida" },
+    { forma: "punto", label: "Lugar que SENAMHI nombra como posible afectado (con aviso del río)" },
+    {
+      forma: "aura",
       color: ZONA_HEX.alerta,
       label: "Aura a lo largo del cauce (mapa alejado): río del país que pasó su nivel de alerta o de emergencia (ANA) o con aviso hidrológico de SENAMHI; marca el río a vigilar",
     },
-    { forma: "franja", color: ZONA_HEX.alerta, label: `${FRASES_RIO_PAIS.franjaLeyenda}; solo con el río en alerta o emergencia, desde zoom 13` },
+    { forma: "franja", color: ZONA_HEX.alerta, borde: ZONA_OSCURO.alerta, label: `${FRASES_RIO_PAIS.franjaLeyenda}; solo con el río en alerta o emergencia, desde zoom 13` },
     { forma: "circulo", color: NIVEL_HEX.alerta, label: "Círculo: zona a vigilar alrededor de una estación en alerta cuyo río no tiene trazo cargado" },
   ],
   fuente:
@@ -316,7 +315,8 @@ export default {
         const principal = deRio.find((z) => z.subtipo === "bajo_2m") ?? deRio[0] ?? null;
         L.geoJSON(r.cauce, {
           pane: "zonaRio",
-          style: { className: "zona-aura", color: ZONA_HEX[nivel], opacity: 0.55, weight: 20 },
+          // grosor y opacidad por zoom: estilos/mapa.css .zona-aura (estos valores, solo de respaldo)
+          style: { className: "zona-aura", color: ZONA_HEX[nivel], opacity: 0.3, weight: 18 },
         })
           .bindPopup(popup(principal), op)
           .addTo(group);
@@ -325,12 +325,13 @@ export default {
       for (const z of deRio) dibujarZona(group, map, z, nivel, popup(z));
 
       // «zona que podría inundarse» escrito junto al río, del lado de abajo (el nombre del río va
-      // arriba), desde zoom 14: dice qué es la franja sin abrir la leyenda
+      // arriba), desde zoom 14: dice qué es la zona sin abrir la leyenda. A 17 px de la línea: con el
+      // cauce fino (estilos/mapa.css) queda junto al río, del otro lado que su nombre (rotuloLinea, -7)
       if (deRio.length && r.guia_rotulo?.type === "LineString") {
         const guia = r.guia_rotulo.coordinates.map(([lon, lat]) => [lat, lon]);
         const c = caudal?.lat != null ? [[caudal.lat, caudal.lon]] : [];
         rotuloLinea(map, guia, "zona que podría inundarse", {
-          pane: "rioCauce", dy: 23, clase: `zona-nombre n-${nivel}`, repetir: 1, evitar: c,
+          pane: "rioCauce", dy: 17, clase: `zona-nombre n-${nivel}`, repetir: 1, evitar: c,
         }).addTo(group);
       }
 
@@ -381,7 +382,7 @@ export default {
       if (!esFuerte(est)) continue;
       const nivel = est.cauce.estado; // alerta | emergencia
       fuertes.push(rio.fila.nombre);
-      const aura = L.polyline(aLatLngs(g.lejos), { pane: "zonaRio", className: "zona-aura nac", color: ZONA_HEX[nivel], opacity: 0.55, weight: 20 })
+      const aura = L.polyline(aLatLngs(g.lejos), { pane: "zonaRio", className: "zona-aura nac", color: ZONA_HEX[nivel], opacity: 0.3, weight: 18 })
         .bindPopup(() => popupAura(rio, est), opcionesPopup(map, { acento: ACENTO[nivel] }))
         .addTo(group);
       // la franja de atención (rio_cauce_mapa.franja) se pide por río solo aquí: si falla o la vista
@@ -391,7 +392,7 @@ export default {
           if (!f?.franja || !map.hasLayer(group)) return;
           L.geoJSON(f.franja, {
             pane: "zonaRio",
-            style: { className: "zona-franja nac", color: ZONA_OSCURO[nivel], weight: 1.5, opacity: 0.9, dashArray: "6 4", fillColor: ZONA_HEX[nivel], fillOpacity: 0.1 },
+            style: { className: "zona-franja nac", color: ZONA_OSCURO[nivel], weight: 1, opacity: 1, dashArray: PUNTEADO_ZONA, fillColor: ZONA_HEX[nivel], fillOpacity: 0.1 },
           })
             .bindPopup(() => popupFranja(rio, est, f.ancho_m), opcionesPopup(map, { acento: ACENTO[nivel] }))
             .addTo(group);

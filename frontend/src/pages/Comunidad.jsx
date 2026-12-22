@@ -69,6 +69,16 @@ export default function Comunidad() {
     setEstado((s) => ({ ...s, reportes: s.reportes?.map((r) => (r.id === nuevo.id ? { ...r, ...nuevo } : r)) ?? null }));
     setMisVotos((v) => ({ ...v, [nuevo.id]: voto }));
   };
+  // sin sesión, la acción principal de la pantalla es entrar (el botón de EntraPara): reportar queda al
+  // lado, sin el azul (una sola acción principal por pantalla)
+  const sinSesion = !cargandoSesion && !conSesion;
+  // la lista entra con un fundido solo si antes se vio su esqueleto (lo que ya estaba en la caché aparece
+  // sin más), como ContenidoConEstado
+  const conEsqueleto = estado.reportes == null && !estado.error;
+  const vioEsqueleto = useRef(false);
+  useEffect(() => {
+    if (conEsqueleto) vioEsqueleto.current = true;
+  }, [conEsqueleto]);
 
   return (
     <PanelPagina
@@ -79,43 +89,49 @@ export default function Comunidad() {
         <Button
           variant="ghost"
           size="icon"
-          className="h-9 w-9 aria-disabled:cursor-wait"
+          className="h-10 w-10 shrink-0 text-muted-foreground hover:text-foreground aria-disabled:cursor-wait sm:h-9 sm:w-9"
           onClick={() => !estado.cargando && actualizar()}
           aria-label={estado.cargando ? "Actualizando la lista" : "Actualizar la lista"}
           aria-disabled={estado.cargando || undefined}
           aria-busy={estado.cargando || undefined}
+          title="Actualizar la lista"
         >
-          <RefreshCw className={cn("h-4 w-4", estado.cargando && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
+          <RefreshCw className={cn(estado.cargando && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
         </Button>
       }
     >
-      <Button asChild className="mb-3 w-full">
+      <Button asChild variant={sinSesion ? "outline" : "default"} className="h-10 w-full">
         <Link to="/comunidad/nuevo">
           <Plus aria-hidden="true" />
           Reportar incidente
         </Link>
       </Button>
-      {!cargandoSesion && !conSesion && <EntraPara que="reportar, votar y comentar" compacto className="mb-3" />}
-      <p className="mb-3 text-xs text-muted-foreground">
+      {sinSesion && <EntraPara que="reportar, votar y comentar" compacto className="mt-3" />}
+      <p className="mt-4 text-[13px] leading-5 text-muted-foreground">
         {porGps ? "Distancias desde tu ubicación." : `Distancias desde ${ciudad.name} (la ciudad elegida).`} Primero los reportes con más apoyo de la comunidad y más cercanos.
       </p>
-      {estado.reportes == null && !estado.error && <EsqLista n={3} de={EsqReporte} />}
-      {estado.error && (
-        <ErrorCarga
-          texto={estado.reportes ? "No se pudo actualizar la lista: se muestra la última que llegó." : "No se pudieron cargar los reportes."}
-          onReintentar={() => aLoSumo(actualizar())}
-          compacto={Boolean(estado.reportes)}
-          className={cn(estado.reportes && "mb-2")}
-        />
-      )}
-      {/* "no hay reportes" solo con la lista leída y sin error: nunca junto al aviso de que falló */}
-      {estado.reportes != null && !estado.error && lista.length === 0 && (
-        <Vacio titulo="No hay reportes vigentes ahora" texto="Cada reporte dura 12 horas. Si ves algo en tu zona, repórtalo desde donde estás." />
-      )}
-      <div className="space-y-2">
-        {lista.map((r) => (
-          <TarjetaReporte key={r.id} r={r} miVoto={misVotos[r.id] ?? null} onCambio={alCambiar} onVerMapa={(x) => irAlMapa({ lat: x.lat, lon: x.lon, zoom: 16 })} />
-        ))}
+
+      <div className="mt-3">
+        {conEsqueleto && <EsqLista n={3} de={EsqReporte} />}
+        {estado.error && (
+          <ErrorCarga
+            texto={estado.reportes ? "No se pudo actualizar la lista: se muestra la última que llegó." : "No se pudieron cargar los reportes."}
+            onReintentar={() => aLoSumo(actualizar())}
+            compacto={Boolean(estado.reportes)}
+            className={cn(estado.reportes && "mb-2")}
+          />
+        )}
+        {/* "no hay reportes" solo con la lista leída y sin error: nunca junto al aviso de que falló */}
+        {estado.reportes != null && !estado.error && lista.length === 0 && (
+          <Vacio titulo="No hay reportes vigentes ahora" texto="Cada reporte dura 12 horas. Si ves algo en tu zona, repórtalo desde donde estás." />
+        )}
+        {lista.length > 0 && (
+          <div className={cn("space-y-2", vioEsqueleto.current && "esq-entra")}>
+            {lista.map((r) => (
+              <TarjetaReporte key={r.id} r={r} miVoto={misVotos[r.id] ?? null} onCambio={alCambiar} onVerMapa={(x) => irAlMapa({ lat: x.lat, lon: x.lon, zoom: 16 })} />
+            ))}
+          </div>
+        )}
       </div>
     </PanelPagina>
   );

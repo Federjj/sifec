@@ -5,6 +5,7 @@
 import { DIAS, diaCorto, diaMesCorto, diaSemana, fechaPeru } from "./tiempo.js";
 import { haversineKm } from "./geo.js";
 import { ENLACES_SENAMHI } from "../map/enlacesSenamhi.js";
+import { lectorFalla as lectorFallaDe, textoFalla } from "./salud.js";
 
 const DIA_MS = 86_400_000;
 const mayuscula = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : "");
@@ -161,20 +162,39 @@ export function franja(filas, codigo, hoy = fechaPeru()) {
 
 const emisionMax = (filas) => filas.reduce((m, f) => (f.emision && (!m || f.emision > m) ? f.emision : m), null);
 
-// Nota de atraso de la franja y de la capa, sin culpar a SENAMHI de lo que falla en SIFEC:
-//   - el lector de SIFEC falló (latido 'pronostico') y lo que hay es de antes de anoche: "SIFEC no
-//     pudo leer el pronóstico nuevo de SENAMHI; este es del mar 16 dic."
-//   - el lector anda bien y SENAMHI no publica uno nuevo hace más de 3 días: el texto de siempre
-//     (fines de semana y feriados).
-// null si no hay nada que decir (con un pronóstico de anoche o de hoy, aunque el lector falle).
-export function notaAtraso(emision, { lectorFalla = false, hoy = fechaPeru() } = {}) {
-  if (lectorFalla) {
-    if (!emision) return "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.";
-    if (emision < sumarDias(hoy, -1)) return `SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del ${diaMesCorto(emision, hoy)}.`;
-    return null;
+// Lo que se sabe del lector de SIFEC (latido 'pronostico'): "falla" (lo principal no se leyó o la tarea
+// se detuvo), "menor" (otra falla) u "ok" (anda bien o no se sabe). `salud`: lib/salud.js
+// saludDeLatidos; sin el latido del pronóstico vale `lectorFalla` (lib/salud.js lectorFalla).
+function estadoDelLector(salud, lectorFalla) {
+  const lector = salud?.pronostico;
+  if (!lector) return lectorFalla ? "falla" : "ok";
+  if (lectorFallaDe(salud, "pronostico")) return "falla";
+  return lector.ok ? "ok" : "menor";
+}
+
+// Nota de atraso de la franja y de la capa, sin culpar a SENAMHI de lo que falla en SIFEC (la app:
+// ArmadoInicio). Con `salud` (lib/salud.js saludDeLatidos) se mira el latido 'pronostico'; sin él,
+// `lectorFalla`:
+//   - el lector de SIFEC falló: se dice siempre, también con un pronóstico de anoche o de hoy (la app:
+//     ArmadoInicio, Salud.textoFalla): "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00." y,
+//     si lo que hay es de antes de anoche, "...; este es del mar 16 dic." ("no revisa", con la tarea
+//     detenida; sin el latido no se sabe desde cuándo: "SIFEC no pudo leer el pronóstico nuevo de SENAMHI")
+//   - SENAMHI no publica uno nuevo hace más de 3 días: si el lector anda bien (o no se sabe), el texto de
+//     siempre (fines de semana y feriados); con una falla menor, sin decir por qué.
+// null si no hay nada que decir.
+export function notaAtraso(emision, { salud = null, lectorFalla = false, hoy = fechaPeru() } = {}) {
+  const lector = estadoDelLector(salud, lectorFalla);
+  if (lector === "falla") {
+    const falla = salud?.pronostico
+      ? textoFalla(salud, "pronostico", { hoy, conDia: true }).replace(/\.$/, "")
+      : "SIFEC no pudo leer el pronóstico nuevo de SENAMHI";
+    // de uno de anoche o de hoy no se dice de cuándo es: lo dice "Emitido ..."
+    return emision && emision < sumarDias(hoy, -1) ? `${falla}; este es del ${diaMesCorto(emision, hoy)}.` : `${falla}.`;
   }
   if (atrasado(emision, hoy)) {
-    return `SENAMHI no publica un pronóstico más nuevo desde el ${diaMesCorto(emision, hoy)} (no lo actualiza los fines de semana ni feriados).`;
+    return lector === "menor"
+      ? `No hay un pronóstico de SENAMHI más nuevo desde el ${diaMesCorto(emision, hoy)}.`
+      : `SENAMHI no publica un pronóstico más nuevo desde el ${diaMesCorto(emision, hoy)} (no lo actualiza los fines de semana ni feriados).`;
   }
   return null;
 }
@@ -184,8 +204,9 @@ export function notaAtraso(emision, { lectorFalla = false, hoy = fechaPeru() } =
 // Sin GPS se usa la localidad de la ciudad elegida; con GPS, la más cercana (ok / cercana / lejos).
 // Además de {estado, localidad, dias, emision, atrasado}, devuelve otraLocalidad (con GPS, la
 // localidad del pronóstico no es la tuya: nombrarla) y notaAtraso (texto o null; `lectorFalla` =
-// el lector de SIFEC falló en su última vuelta, lib/salud.js lectorFalla(salud, "pronostico")).
-export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = fechaPeru(), lectorFalla = false }) {
+// el lector de SIFEC falló en su última vuelta, lib/salud.js lectorFalla(salud, "pronostico"); con
+// `salud`, lib/salud.js saludDeLatidos, la nota dice además desde cuándo: notaAtraso).
+export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = fechaPeru(), lectorFalla = false, salud = null }) {
   const vacio = { localidad: null, dias: [], emision: null, atrasado: false, otraLocalidad: false, notaAtraso: null };
   if (error) return { estado: "error", ...vacio };
   if (filas === undefined) return { estado: "cargando", ...vacio };
@@ -195,7 +216,7 @@ export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = f
   let otraLocalidad = false;
   if (porGps && userPos) {
     const c = localidadCercana(filas, userPos[0], userPos[1]);
-    if (!c) return { estado: "sin_datos", ...vacio, localidad: { nombre: ciudad?.name ?? "tu zona" }, notaAtraso: notaAtraso(null, { lectorFalla, hoy }) };
+    if (!c) return { estado: "sin_datos", ...vacio, localidad: { nombre: ciudad?.name ?? "tu zona" }, notaAtraso: notaAtraso(null, { salud, lectorFalla, hoy }) };
     ({ estado, otraLocalidad, ...localidad } = c);
   } else {
     const codigo = ciudad?.localidad;
@@ -216,19 +237,32 @@ export function pronosticoLocal({ filas, error, ciudad, porGps, userPos, hoy = f
     atrasado: atrasado(emision, hoy),
     otraLocalidad,
     // sin pronóstico propio (la vista descarta los de más de 5 días) la nota dice igual si el lector falló
-    notaAtraso: notaAtraso(estado === "sin_datos" ? null : emision, { lectorFalla, hoy }),
+    notaAtraso: notaAtraso(estado === "sin_datos" ? null : emision, { salud, lectorFalla, hoy }),
   };
+}
+
+// La nota de atraso de la franja (components/FranjaPronostico.jsx): la de pronosticoLocal rehecha con
+// `salud` (lib/salud.js saludDeLatidos; usePanorama p.salud) si trae el latido 'pronostico', para decir
+// desde cuándo falla el lector y no culpar a SENAMHI con una falla menor; sin él, la que ya trae `pron`.
+// `hoy`: el día de la franja (su primer día; sin días, el de hoy en Perú).
+export function notaAtrasoDe(pron, salud = null, { hoy = null } = {}) {
+  if (!pron) return null;
+  if (!salud?.pronostico || !["ok", "cercana", "lejos", "sin_datos"].includes(pron.estado)) return pron.notaAtraso ?? null;
+  const dia = hoy ?? pron.dias?.[0]?.fecha ?? fechaPeru();
+  return notaAtraso(pron.estado === "sin_datos" ? null : pron.emision ?? null, { salud, hoy: dia });
 }
 
 // Nota de la capa: "Hoy, mié 23: lluvia en 57 localidades, puede llover en 42, tormenta en 4,
 // sin lluvia en 174." (las categorías en cero no se nombran). `lectorFalla`: el lector de SIFEC
-// falló (latido 'pronostico'): la nota no culpa a SENAMHI.
-export function notaPronostico(filas, fecha, hoy = fechaPeru(), { lectorFalla = false } = {}) {
+// falló (latido 'pronostico'): la nota no culpa a SENAMHI. Con `salud` (lib/salud.js saludDeLatidos)
+// dice desde cuándo falla y, con una falla menor, no culpa a SENAMHI (notaAtraso).
+export function notaPronostico(filas, fecha, hoy = fechaPeru(), { lectorFalla = false, salud = null } = {}) {
   const deDia = (filas ?? []).filter((f) => f.fecha === fecha);
+  const lector = estadoDelLector(salud, lectorFalla);
   if (!deDia.length) {
-    return lectorFalla
-      ? "SIFEC no pudo leer el pronóstico nuevo de SENAMHI: no hay pronóstico por localidad para ese día."
-      : "SENAMHI no tiene pronóstico por localidad para ese día.";
+    if (lector === "ok") return "SENAMHI no tiene pronóstico por localidad para ese día.";
+    if (lector === "menor") return "No hay pronóstico por localidad para ese día.";
+    return `${notaAtraso(null, { salud, lectorFalla, hoy }).replace(/\.$/, "")}: no hay pronóstico por localidad para ese día.`;
   }
   const n = { lluvia: 0, posible: 0, tormenta: 0, nieve: 0, seco: 0 };
   for (const f of deDia) n[aspecto(f).tono]++;
@@ -243,8 +277,8 @@ export function notaPronostico(filas, fecha, hoy = fechaPeru(), { lectorFalla = 
     .map(([k, t], i) => `${t} ${n[k]}${i === 0 ? (n[k] === 1 ? " localidad" : " localidades") : ""}`);
   let texto = `${diaConFecha(fecha, hoy, true)}: ${partes.join(", ")}.`;
   const emision = emisionMax(deDia);
-  if (lectorFalla) {
-    const nota = notaAtraso(emision, { lectorFalla, hoy });
+  if (lector !== "ok") {
+    const nota = notaAtraso(emision, { salud, lectorFalla, hoy });
     if (nota) texto += ` ${nota}`;
   } else if (atrasado(emision, hoy)) {
     texto += ` Emitido el ${diaMesCorto(emision, hoy)}: SENAMHI no lo actualiza los fines de semana ni feriados.`;

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { CircleAlert, Download, MapPin } from "lucide-react";
 import PanelPagina from "@/components/PanelPagina";
 import GraficoSerie from "@/components/GraficoSerie";
 import { ErrorCarga, Vacio } from "@/components/EstadoCarga";
-import { EsqBloque, EsqLinea, EsqTarjeta } from "@/components/Esqueleto";
+import { ContenidoConEstado, EsqBloque, EsqLinea, EsqTarjeta } from "@/components/Esqueleto";
 import { Button } from "@/components/ui/button";
 import { getCaudales, getEstaciones, getHistoricoCaudal, getHistoricoLluvia, getPrimeraLecturaCaudal, getPrimeraLecturaLluvia } from "@/lib/queries";
 import { aLoSumo } from "@/lib/redTope";
@@ -35,6 +35,60 @@ const num = (v) => (v == null ? "" : cifra(v, 2));
 const FILAS_VISTA = 120;
 const ALTO_GRAFICO = 260; // GraficoSerie: viewBox de 260 de alto a 1 px por unidad
 const nombreRango = (id) => RANGOS.find((r) => r.id === id)?.label;
+
+// Celdas de la tabla: filas de 36 px con su línea fina (en celdas, no en filas, para que la cabecera fija
+// lleve la suya); los números a la derecha, en una columna.
+const TH = "sticky top-0 h-8 border-b border-border bg-card pr-3 text-xs font-medium text-muted-foreground last:pr-0";
+const TD = "h-9 border-b border-border pr-3 last:pr-0";
+
+// Un dato del resumen del río bajo el gráfico: qué es, el valor y, si lo hay, cuándo.
+function Dato({ titulo, valor, unidad, cuando }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{titulo}</dt>
+      <dd className="m-0 truncate text-sm font-medium leading-5 tabular-nums">
+        {valor}
+        {unidad ? <span className="font-normal text-muted-foreground"> {unidad}</span> : null}
+      </dd>
+      {cuando && <dd className="m-0 truncate text-xs tabular-nums text-muted-foreground">{cuando}</dd>}
+    </div>
+  );
+}
+
+// La silueta de lo que llega: la frase, el gráfico (su mismo alto), el resumen del río, la descarga y
+// las primeras filas de la tabla. Lleva su propio margen: ContenidoConEstado no le pasa el suyo.
+function EsqHistorico({ tipo }) {
+  return (
+    <EsqTarjeta etiqueta="Cargando el histórico…" className="mt-5">
+      <EsqLinea className="text-sm leading-5" />
+      <EsqLinea ancho="55%" className="text-sm leading-5" />
+      <EsqBloque alto={ALTO_GRAFICO} redondeo={8} className="mt-4 block w-full" />
+      {tipo === "rio" && (
+        <div className="mt-4 grid grid-cols-3 gap-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i}>
+              <EsqLinea ancho="55%" className="text-xs" />
+              <EsqLinea ancho="80%" className="text-sm leading-5" />
+              <EsqLinea ancho="65%" className="text-xs" />
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="mt-5 flex items-center gap-3">
+        <EsqBloque alto={36} ancho={144} redondeo={10} className="shrink-0" />
+        <EsqLinea ancho="80%" className="min-w-0 flex-1 text-xs" />
+      </div>
+      <div className="mt-4">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="flex h-9 items-center justify-between gap-4 border-b border-border">
+            <EsqLinea className="w-24 text-[13px]" />
+            <EsqLinea className="w-12 text-[13px]" />
+          </div>
+        ))}
+      </div>
+    </EsqTarjeta>
+  );
+}
 
 // Histórico de una estación (/historico?tipo=rio|lluvia&id=...&rio=...&rango=24h|7d|30d): gráfico
 // SVG propio, tabla y CSV. Río: lectura_caudal (ANA) con los umbrales de caudal_actual. Lluvia:
@@ -118,7 +172,6 @@ export default function Historico() {
   const vacio = estado.datos != null && (rio ? rio.puntos.length === 0 : lluvia ? lluvia.puntos.length === 0 : false);
   const res = rio ? resumenCaudal(rio.puntos) : null;
   const t = rio && estado.meta?.actual ? textoRio(estado.meta.actual) : null;
-  const atenuado = estado.cargando && estado.datos != null;
 
   const descargar = () => {
     if (!vista) return;
@@ -159,20 +212,30 @@ export default function Historico() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  // en el celular la página tapa el mapa: el siguiente paso es volver a él (desde lg el mapa está al lado)
+  const irAlMapa = (
+    <Button asChild variant="outline" className="mt-4 h-10 sm:h-9 lg:hidden">
+      <Link to="/">Ir al mapa</Link>
+    </Button>
+  );
+
   // sin parámetros, una sola indicación; con parámetros que no sirven, qué falta (sin repetirlo en el título)
   if (!q.ok) {
     return (
       <PanelPagina titulo={titulo}>
         {q.vacio ? (
-          <Vacio icono={MapPin} titulo="Elige una estación en el mapa" texto="Toca una estación de río o de lluvia y elige «Ver histórico»." />
+          <Vacio icono={MapPin} titulo="Elige una estación en el mapa" texto="Toca una estación de río o de lluvia y elige «Ver histórico».">
+            {irAlMapa}
+          </Vacio>
         ) : (
           <Vacio titulo="No se puede mostrar este histórico">
-            <ul className="mt-2 list-disc pl-5 text-left text-sm text-muted-foreground">
+            <ul className="mx-auto mt-2 max-w-[42ch] list-disc space-y-1 pl-5 text-left text-sm leading-5 text-muted-foreground">
               {q.errores.map((e) => (
                 <li key={e}>{e}</li>
               ))}
             </ul>
-            <p className="mt-2 text-sm text-muted-foreground">Entra desde el mapa: toca una estación de río o de lluvia y elige «Ver histórico».</p>
+            <p className="mx-auto mt-3 max-w-[42ch] text-sm leading-5 text-muted-foreground">Entra desde el mapa: toca una estación de río o de lluvia y elige «Ver histórico».</p>
+            {irAlMapa}
           </Vacio>
         )}
       </PanelPagina>
@@ -184,128 +247,157 @@ export default function Historico() {
 
   return (
     <PanelPagina titulo={titulo} subtitulo={subtitulo}>
-      <div role="group" aria-label="Rango" className="mb-3 inline-flex rounded-xl border border-border bg-card p-1">
-        {RANGOS.map((r) => (
-          <button
-            key={r.id}
-            type="button"
-            aria-pressed={q.rango === r.id}
-            onClick={() => cambiarRango(r.id)}
-            className={cn("rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors", q.rango === r.id ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground")}
-          >
-            {r.label}
-          </button>
-        ))}
+      <div role="group" aria-label="Rango" className="grid h-10 grid-cols-3 gap-0.5 rounded-lg bg-foreground/[0.06] p-0.5">
+        {RANGOS.map((r) => {
+          const activo = q.rango === r.id;
+          return (
+            <button
+              key={r.id}
+              type="button"
+              aria-pressed={activo}
+              onClick={() => cambiarRango(r.id)}
+              className={cn(
+                "rounded-md text-[13px] font-medium transition-colors duration-rapida",
+                activo ? "bg-card text-foreground shadow-chica" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {r.label}
+            </button>
+          );
+        })}
       </div>
       {q.avisos.map((a) => (
-        <p key={a} className="mb-2 flex items-start gap-1.5 text-xs text-foreground">
+        <p key={a} className="mt-3 flex items-start gap-2 text-xs text-foreground">
           <CircleAlert className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {a}
         </p>
       ))}
-      {estado.datos == null && !estado.error && (
-        <EsqTarjeta etiqueta="Cargando el histórico…">
-          <EsqLinea ancho="70%" className="mb-2 text-sm" />
-          <EsqBloque alto={ALTO_GRAFICO} redondeo={8} className="block w-full" />
-        </EsqTarjeta>
-      )}
-      {estado.error && <ErrorCarga texto="No se pudo cargar el histórico." onReintentar={() => aLoSumo(cargar())} />}
-      <div className={cn("transition-opacity duration-rapida", atenuado && "opacity-60")} aria-busy={atenuado || undefined}>
+
+      {/* consultando -> la silueta; no se pudo -> qué falló y Reintentar; al cambiar de rango, lo de antes
+          atenuado hasta que llega lo nuevo */}
+      <ContenidoConEstado
+        cargando={estado.cargando}
+        hayDatos={estado.datos != null}
+        error={
+          estado.error ? (
+            <ErrorCarga texto="No se pudo cargar el histórico de esta estación. Revisa tu conexión." onReintentar={() => aLoSumo(cargar())} className="mt-5" />
+          ) : null
+        }
+        esqueleto={<EsqHistorico tipo={q.tipo} />}
+        className="mt-5"
+      >
         {vacio && (
           <Vacio
             titulo={`No hay lecturas en ${nombreRango(vista?.rango) ?? "ese rango"}`}
             texto={
               estado.primera
                 ? `Hay datos desde el ${fechaLargaConAnio(estado.primera.fecha ?? estado.primera.medido_en)}; prueba con un rango más largo o una fecha más reciente.`
-                : "SIFEC todavía no tiene lecturas guardadas de esta estación."
+                : "SIFEC todavía no tiene lecturas guardadas de esta estación. Elige otra estación en el mapa."
             }
           />
         )}
         {!vacio && rio && (
           <>
-            <p className="mb-2 text-sm">
+            <p className="text-sm leading-5">
               {t ? (
                 estadoConFrase(t)
               ) : (
                 <>
-                  Último valor: <span className="tabular-nums">{num(res.ultimo.v)}</span> {rio.unidad ?? ""} (<span className="tabular-nums">{momentoCorto(res.ultimo.t)}</span>).
+                  Último valor: <span className="font-medium tabular-nums">{num(res.ultimo.v)}</span> {rio.unidad ?? ""} (
+                  <span className="tabular-nums">{momentoCorto(res.ultimo.t)}</span>).
                 </>
               )}
             </p>
-            <GraficoSerie
-              tipo="rio"
-              puntos={rio.puntos}
-              umbralAlerta={rio.umbralAlerta}
-              umbralEmergencia={rio.umbralEmergencia}
-              unidad={rio.unidad ?? ""}
-              desdeMs={vista.desde.ms}
-              hastaMs={vista.ahora}
-              rango={vista.rango}
-              resumen={`Caudal de la estación ${q.id}: último ${num(res.ultimo.v)}, máximo ${num(res.max.v)}, mínimo ${num(res.min.v)} ${rio.unidad ?? ""} en ${nombreRango(vista.rango)}.`}
-            />
-            <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-              Máximo {num(res.max.v)} ({momentoCorto(res.max.t)}) · mínimo {num(res.min.v)} ({momentoCorto(res.min.t)}) · {rio.puntos.length} {rio.puntos.length === 1 ? "lectura" : "lecturas"}.
-              {rio.umbralAlerta == null && " ANA no publica nivel de alerta para esta estación."}
-            </p>
+            <div className="mt-4">
+              <GraficoSerie
+                tipo="rio"
+                puntos={rio.puntos}
+                umbralAlerta={rio.umbralAlerta}
+                umbralEmergencia={rio.umbralEmergencia}
+                unidad={rio.unidad ?? ""}
+                desdeMs={vista.desde.ms}
+                hastaMs={vista.ahora}
+                rango={vista.rango}
+                resumen={`Caudal de la estación ${q.id}: último ${num(res.ultimo.v)}, máximo ${num(res.max.v)}, mínimo ${num(res.min.v)} ${rio.unidad ?? ""} en ${nombreRango(vista.rango)}.`}
+              />
+            </div>
+            <dl className="mt-4 grid grid-cols-3 gap-3">
+              <Dato titulo="Máximo" valor={num(res.max.v)} unidad={rio.unidad} cuando={momentoCorto(res.max.t)} />
+              <Dato titulo="Mínimo" valor={num(res.min.v)} unidad={rio.unidad} cuando={momentoCorto(res.min.t)} />
+              <Dato titulo={rio.puntos.length === 1 ? "Lectura" : "Lecturas"} valor={rio.puntos.length} />
+            </dl>
+            {rio.umbralAlerta == null && <p className="mt-3 text-xs text-muted-foreground">ANA no publica nivel de alerta para esta estación.</p>}
           </>
         )}
         {!vacio && lluvia && (
           <>
-            <p className="mb-2 text-sm">
-              En {nombreRango(vista.rango)} cayeron <span className="tabular-nums">{num(Math.round(lluvia.totalMm * 10) / 10)}</span> mm en total; la hora con más lluvia
-              tuvo <span className="tabular-nums">{num(lluvia.maxMm)}</span> mm.
+            <p className="text-sm leading-5">
+              En {nombreRango(vista.rango)} cayeron <span className="font-medium tabular-nums">{num(Math.round(lluvia.totalMm * 10) / 10)}</span> mm en total; la
+              hora con más lluvia tuvo <span className="font-medium tabular-nums">{num(lluvia.maxMm)}</span> mm.
               {lluvia.horasConDato < lluvia.puntos.length && ` ${lluvia.puntos.length - lluvia.horasConDato} horas sin dato de lluvia.`}
             </p>
-            <GraficoSerie
-              tipo="lluvia"
-              puntos={lluvia.puntos}
-              desdeMs={vista.desde.ms}
-              hastaMs={vista.ahora}
-              rango={vista.rango}
-              resumen={`Lluvia por hora de la estación ${q.id}: ${num(lluvia.totalMm)} mm en total, máximo ${num(lluvia.maxMm)} mm en una hora.`}
-            />
+            <div className="mt-4">
+              <GraficoSerie
+                tipo="lluvia"
+                puntos={lluvia.puntos}
+                desdeMs={vista.desde.ms}
+                hastaMs={vista.ahora}
+                rango={vista.rango}
+                resumen={`Lluvia por hora de la estación ${q.id}: ${num(lluvia.totalMm)} mm en total, máximo ${num(lluvia.maxMm)} mm en una hora.`}
+              />
+            </div>
           </>
         )}
         {!vacio && estado.datos != null && (
           <>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" onClick={descargar} disabled={estado.cargando}>
+            <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2">
+              <Button variant="outline" className="h-10 sm:h-9" onClick={descargar} disabled={estado.cargando}>
                 <Download aria-hidden="true" />
                 Descargar CSV
               </Button>
-              <span className="text-xs text-muted-foreground">Fuente: {q.tipo === "rio" ? "ANA" : "SENAMHI"} · horas de Perú · guardado por SIFEC.</span>
+              <span className="text-xs text-muted-foreground">Fuente: {q.tipo === "rio" ? "ANA" : "SENAMHI"} · horas de Perú · guardado por SIFEC</span>
             </div>
-            <table className="mt-3 w-full text-left text-xs">
+            <table className="mt-4 w-full border-separate border-spacing-0 text-left text-[13px] leading-5">
               <caption className="sr-only">Lecturas del rango elegido, de la más nueva a la más vieja</caption>
-              <thead className="text-muted-foreground">
-                <tr className="border-b border-border">
-                  <th className="py-1 pr-2 font-medium">Hora</th>
+              <thead>
+                <tr>
+                  <th scope="col" className={TH}>
+                    Hora
+                  </th>
                   {rio ? (
                     <>
-                      <th className="py-1 pr-2 font-medium">{rio.unidad ?? "Valor"}</th>
-                      <th className="py-1 font-medium">Estado</th>
+                      <th scope="col" className={cn(TH, "text-right")}>
+                        {rio.unidad ?? "Valor"}
+                      </th>
+                      <th scope="col" className={TH}>
+                        Estado
+                      </th>
                     </>
                   ) : (
                     <>
-                      <th className="py-1 pr-2 font-medium">mm</th>
-                      <th className="py-1 font-medium">°C</th>
+                      <th scope="col" className={cn(TH, "text-right")}>
+                        mm
+                      </th>
+                      <th scope="col" className={cn(TH, "text-right")}>
+                        °C
+                      </th>
                     </>
                   )}
                 </tr>
               </thead>
               <tbody>
                 {visibles.map((p) => (
-                  <tr key={p.t} className="border-b border-border/60">
-                    <td className="whitespace-nowrap py-1 pr-2 tabular-nums">{momentoCorto(p.t)}</td>
+                  <tr key={p.t}>
+                    <td className={cn(TD, "whitespace-nowrap tabular-nums")}>{momentoCorto(p.t)}</td>
                     {rio ? (
                       <>
-                        <td className="py-1 pr-2 tabular-nums">{num(p.v)}</td>
-                        <td className="py-1 text-muted-foreground">{p.estado ?? ""}</td>
+                        <td className={cn(TD, "text-right tabular-nums")}>{num(p.v)}</td>
+                        <td className={cn(TD, "text-muted-foreground")}>{p.estado ?? ""}</td>
                       </>
                     ) : (
                       <>
-                        <td className="py-1 pr-2 tabular-nums">{p.mm == null ? "sin dato" : num(p.mm)}</td>
-                        <td className="py-1 tabular-nums">{p.temp == null ? "" : num(p.temp)}</td>
+                        <td className={cn(TD, "text-right tabular-nums", p.mm == null && "text-muted-foreground")}>{p.mm == null ? "sin dato" : num(p.mm)}</td>
+                        <td className={cn(TD, "text-right tabular-nums")}>{p.temp == null ? "" : num(p.temp)}</td>
                       </>
                     )}
                   </tr>
@@ -313,13 +405,13 @@ export default function Historico() {
               </tbody>
             </table>
             {filasTabla.length > FILAS_VISTA && !verTodo && (
-              <Button variant="ghost" size="sm" className="mt-2" onClick={() => setVerTodo(true)}>
+              <Button variant="outline" className="mt-4 h-10 w-full sm:h-9" onClick={() => setVerTodo(true)}>
                 Mostrar las <span className="tabular-nums">{filasTabla.length}</span> lecturas
               </Button>
             )}
           </>
         )}
-      </div>
+      </ContenidoConEstado>
     </PanelPagina>
   );
 }

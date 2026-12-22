@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Cross, ExternalLink, Flame, MapPin, Mountain, Phone, Shield } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { Cross, ExternalLink, Flame, MapPin, Shield } from "lucide-react";
 import { EsqAcudir, EsqLinea } from "@/components/Esqueleto";
 import { ErrorCarga } from "@/components/EstadoCarga";
 import { EMERGENCIAS } from "@/data/emergencias";
@@ -23,6 +23,9 @@ import { cn } from "@/lib/utils";
 // bomberos más cercanos (tabla punto_acudir), con distancia, teléfono y "Ver en el mapa". Arriba,
 // los números de emergencia; abajo, la recomendación general de INDECI sobre la zona segura y de
 // dónde sale cada dato. Sin lat/lon solo se ven los números.
+// Sin cajas: va dentro de una sección de "Tu zona" (Seccion), que ya es la superficie; los puntos son
+// filas separadas por una línea fina, con el ícono de su tipo en el gris del texto (el color de cada
+// tipo queda para su marcador del mapa).
 // Estados: la primera búsqueda -> EsqAcudir; al moverse el punto (el GPS se afina, otra ciudad) la
 // lista ya dibujada se queda, atenuada y con aria-busy, con las distancias ya medidas desde el punto
 // nuevo, hasta que llega la búsqueda nueva (no vuelve al esqueleto ni salta); no se pudo buscar ->
@@ -31,46 +34,51 @@ import { cn } from "@/lib/utils";
 // terminada.
 //   lat, lon      desde dónde se mide (GPS o el centro de la ciudad elegida)
 //   desde         opcional: cómo decirlo ("desde el centro de Cajamarca", "desde tu ubicación")
-//   compacto      menos texto (para la tarjeta del inicio)
+//   compacto      menos texto (para "Tu zona")
 //   onVerEnMapa   ({ lat, lon, clave }) centra el mapa y enciende la capa "acudir"
 const ICONO = { salud: Cross, comisaria: Shield, bomberos: Flame };
 const URGENTES = ["105", "116", "106"];
 const CORTO = { 105: "Policía", 116: "Bomberos", 106: "SAMU" };
 
+// "105 Policía" no se parte; el punto que separa va pegado al anterior (espacio duro), así una línea
+// nueva nunca empieza con "·"
 function LineaEmergencia() {
   const lista = URGENTES.map((n) => EMERGENCIAS.find((e) => e.numero === n)).filter(Boolean);
   return (
-    <p className="text-sm font-semibold leading-snug">
-      Si hay emergencia:{" "}
+    <p className="text-sm leading-6">
+      <span className="font-medium">Si hay emergencia:</span>{" "}
       {lista.map((e, i) => (
-        <span key={e.numero}>
-          {i > 0 && <span className="text-muted-foreground"> · </span>}
-          <TelefonoCopiable numero={e.numero} titulo={`${e.nota ? `${e.servicio}. ${e.nota}` : e.servicio} (tocar para copiar)`} />{" "}
-          <span className="font-normal">{CORTO[e.numero]}</span>
-        </span>
+        <Fragment key={e.numero}>
+          {i > 0 && <span className="text-muted-foreground">{"\u00a0· "}</span>}
+          <span className="whitespace-nowrap">
+            <TelefonoCopiable
+              numero={e.numero}
+              titulo={`${e.nota ? `${e.servicio}. ${e.nota}` : e.servicio} (tocar para copiar)`}
+              className="font-semibold"
+            />{" "}
+            {CORTO[e.numero]}
+          </span>
+        </Fragment>
       ))}
     </p>
   );
 }
 
-// Lista completa de números (cuando no hay desde dónde medir).
+// Lista completa de números (cuando no hay desde dónde medir): a la izquierda quién, a la derecha el
+// número (o los números, uno por línea).
 function Numeros({ compacto }) {
   const lista = compacto ? EMERGENCIAS.filter((e) => e.ambito === "nacional") : EMERGENCIAS;
   return (
-    <ul className="mt-2 divide-y divide-border rounded-xl border border-border bg-card text-sm">
+    <ul className="mt-3 divide-y divide-border">
       {lista.map((e) => (
-        <li key={`${e.ambito}-${e.numero}`} className="flex items-start gap-2 px-3 py-2">
-          <Phone className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 flex-1">
-            <span className="block leading-snug">{e.servicio}</span>
-            {e.nota && <span className="block text-xs text-muted-foreground">{e.nota}</span>}
+        <li key={`${e.ambito}-${e.numero}`} className="flex items-start justify-between gap-4 py-2.5 first:pt-0">
+          <span className="min-w-0">
+            <span className="block text-sm leading-5">{e.servicio}</span>
+            {e.nota && <span className="mt-0.5 block text-xs leading-4 text-muted-foreground">{e.nota}</span>}
           </span>
-          <span className="shrink-0 whitespace-nowrap text-right font-semibold">
-            {telefonos(e.numero).map((t, i) => (
-              <span key={t}>
-                {i > 0 && <br />}
-                <TelefonoCopiable numero={t} />
-              </span>
+          <span className="flex shrink-0 flex-col items-end text-sm font-medium leading-5">
+            {telefonos(e.numero).map((t) => (
+              <TelefonoCopiable key={t} numero={t} className="whitespace-nowrap" />
             ))}
           </span>
         </li>
@@ -79,41 +87,40 @@ function Numeros({ compacto }) {
   );
 }
 
-function Tarjeta({ p, onVerEnMapa, compacto }) {
+function Punto({ p, onVerEnMapa, compacto }) {
   const Icono = ICONO[p.tipo] ?? MapPin;
   const tels = telefonos(p.telefono);
+  // "Hospital · a 1,2 km · atiende 24 h" y, con espacio, la dirección (o el distrito)
+  const meta = [
+    tituloTipo(p),
+    textoDistancia(p.distancia_m),
+    p.atiende_24h === true ? "atiende 24 h" : null,
+    compacto ? null : p.direccion || p.distrito,
+  ].filter(Boolean);
   const ver = () => {
     onVerEnMapa?.({ lat: p.lat, lon: p.lon, clave: p.clave });
     // la capa del mapa (map/layers/acudir.js) abre el popup de este punto cuando lo dibuja
     window.dispatchEvent(new CustomEvent("sifec:acudir-ver", { detail: { clave: p.clave } }));
   };
   return (
-    <li className="flex items-start gap-3 px-3 py-3">
-      <span className="ac-icono" style={{ background: TIPO_ACUDIR[p.tipo]?.color }} aria-hidden="true">
-        <Icono />
-      </span>
+    <li className="flex items-start gap-3 py-3 first:pt-0">
+      <Icono className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          {tituloTipo(p)}
-          {p.atiende_24h === true && <span className="rounded bg-muted px-1 text-foreground">24 h</span>}
-        </p>
-        <p className="text-sm font-semibold leading-snug">{p.nombre}</p>
-        <p className="text-xs text-muted-foreground">
-          <span className="tabular-nums">{textoDistancia(p.distancia_m)}</span>
-          {!compacto && p.direccion && <> · {p.direccion}</>}
-          {!compacto && !p.direccion && p.distrito && <> · {p.distrito}</>}
-        </p>
-        <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <p className="text-sm font-medium leading-5">{p.nombre}</p>
+        <p className="text-[13px] leading-5 tabular-nums text-muted-foreground">{meta.join(" · ")}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] leading-5">
           {tels.length ? (
-            tels.slice(0, 2).map((t) => (
-              <TelefonoCopiable key={t} numero={t} className="font-medium" />
-            ))
+            tels.slice(0, 2).map((t) => <TelefonoCopiable key={t} numero={t} className="font-medium" />)
           ) : (
             <span className="text-muted-foreground">Sin teléfono en la fuente</span>
           )}
           {onVerEnMapa && (
-            <button type="button" onClick={ver} className="inline-flex items-center gap-1 font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground">
-              <MapPin className="h-4 w-4" aria-hidden="true" />
+            // enlace callado; el área de toque crece (::before) sin mover la fila
+            <button
+              type="button"
+              onClick={ver}
+              className="relative rounded-sm text-muted-foreground underline decoration-foreground/25 underline-offset-2 transition-colors duration-rapida before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] hover:text-foreground hover:decoration-foreground"
+            >
               Ver en el mapa
             </button>
           )}
@@ -168,7 +175,7 @@ export default function AcudirCercanos({ lat, lon, desde, compacto = false, onVe
       <LineaEmergencia />
       {!hayPunto && (
         <>
-          <p className="mt-1 text-xs text-muted-foreground">Elige tu ciudad o activa tu ubicación para ver qué hay cerca de ti.</p>
+          <p className="mt-1 text-[13px] leading-5 text-muted-foreground">Elige tu ciudad o activa tu ubicación para ver qué hay cerca de ti.</p>
           <Numeros compacto={compacto} />
         </>
       )}
@@ -181,63 +188,59 @@ export default function AcudirCercanos({ lat, lon, desde, compacto = false, onVe
               : "No se pudo buscar lo que hay cerca. Revisa tu conexión."
           }
           onReintentar={reintentar}
-          className="mt-2"
+          className="mt-3"
         />
       )}
-      {primeraCarga && <EsqAcudir />}
+      {/* el esqueleto y la lista arrancan a la misma altura (mt-3, primera fila sin aire arriba) */}
+      {primeraCarga && <EsqAcudir className="mt-3" />}
       {hayPunto && cercanos.length > 0 && (
         <ul
           aria-busy={(!alDia && !estado.error) || undefined}
           className={cn(
-            "mt-2 divide-y divide-border rounded-xl border border-border bg-card transition-opacity motion-reduce:transition-none",
+            "mt-3 divide-y divide-border transition-opacity motion-reduce:transition-none",
             !alDia && "opacity-60"
           )}
         >
           {cercanos.map((p) => (
-            <Tarjeta key={p.clave} p={p} onVerEnMapa={onVerEnMapa} compacto={compacto} />
+            <Punto key={p.clave} p={p} onVerEnMapa={onVerEnMapa} compacto={compacto} />
           ))}
         </ul>
       )}
       {alDia && cercanos.length === 0 && (
-        <p className="mt-2 rounded-xl border border-dashed border-border px-3 py-3 text-sm">
-          No tenemos puntos registrados a menos de {RADIO_KM} km; llama al 105 o 116.
-        </p>
+        <p className="mt-3 text-sm leading-5">No tenemos puntos registrados a menos de {RADIO_KM} km; llama al 105 o 116.</p>
       )}
       {alDia && cercanos.length > 0 && faltan.length > 0 && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-3 text-[13px] leading-5 text-muted-foreground">
           Sin {faltan.map((t) => TIPO_ACUDIR[t].label.toLowerCase()).join(" ni ")} registrados a menos de {RADIO_KM} km.
         </p>
       )}
       {hayPunto && (cercanos.length > 0 || primeraCarga) && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-3 text-[13px] leading-5 text-muted-foreground">
           Distancias en línea recta {desde ?? "desde el punto elegido (tu ubicación o la ciudad)"}.
         </p>
       )}
-      <p className="mt-2 flex items-start gap-2 text-xs leading-snug">
-        <Mountain className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span>
-          <span className="font-semibold">{ZONA_SEGURA.texto}</span>{" "}
-          <a
-            href={ZONA_SEGURA.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={ZONA_SEGURA.detalle}
-            className="inline-flex items-center gap-1 text-muted-foreground underline decoration-dotted underline-offset-2"
-          >
-            {compacto ? "INDECI" : ZONA_SEGURA.fuente}
-            <ExternalLink className="h-4 w-4" aria-hidden="true" />
-          </a>
-          {!compacto && <span className="block text-muted-foreground">{NOTA_MUNICIPALIDAD}</span>}
-          {compacto && <span className="text-muted-foreground"> {NOTA_MUNICIPALIDAD}</span>}
-        </span>
+      <p className="mt-3 text-[13px] leading-5">
+        <span className="font-medium">{ZONA_SEGURA.texto}</span>{" "}
+        <a
+          href={ZONA_SEGURA.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={ZONA_SEGURA.detalle}
+          className="inline-flex items-baseline gap-1 rounded-sm text-muted-foreground underline decoration-foreground/25 underline-offset-2 transition-colors duration-rapida hover:text-foreground hover:decoration-foreground"
+        >
+          {compacto ? "INDECI" : ZONA_SEGURA.fuente}
+          <ExternalLink className="h-3.5 w-3.5 shrink-0 self-center" aria-hidden="true" />
+        </a>
+        {!compacto && <span className="block text-muted-foreground">{NOTA_MUNICIPALIDAD}</span>}
+        {compacto && <span className="text-muted-foreground"> {NOTA_MUNICIPALIDAD}</span>}
       </p>
       {hayPunto && fuentes ? (
-        <p className="mt-2 text-xs leading-snug text-muted-foreground">
+        <p className="mt-2 text-xs leading-4 text-muted-foreground">
           Fuentes: {fuentes}
           {compacto ? "; toca un punto en el mapa para ver la suya." : "."}
         </p>
       ) : primeraCarga ? (
-        <EsqLinea ancho="70%" className="mt-2 text-xs leading-snug" />
+        <EsqLinea ancho="70%" className="mt-2 text-xs leading-4" />
       ) : null}
     </section>
   );

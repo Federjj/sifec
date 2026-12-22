@@ -1,4 +1,4 @@
-// El botón del pie de la hoja "Tu zona ahora" que lleva a la página Alertas (components/StatusPanel.jsx):
+// El botón del pie de "Tu zona" que lleva a la página Alertas (components/PanelZona.jsx):
 // qué dice y si se puede tocar. Módulo puro (node --test).
 // El número del botón es el de todo el país (p.cuantasTotal). "No hay alertas ahora" solo se dice si
 // SIFEC pudo revisar sus fuentes: los ríos de ANA y la lluvia medida (lib/vacioAlertas.js

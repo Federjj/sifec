@@ -12,6 +12,7 @@ import {
   franja,
   localidadCercana,
   notaAtraso,
+  notaAtrasoDe,
   notaPronostico,
   pronosticoLocal,
   temps,
@@ -179,8 +180,9 @@ test("nota de atraso: no culpa a SENAMHI si el que falla es el lector de SIFEC",
   // el lector falló: lo dice SIFEC, con el día de lo que se muestra
   assert.equal(notaAtraso("2026-12-16", { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del mié 16 dic.");
   assert.equal(notaAtraso("2026-12-14", { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del lun 14 dic.");
-  // con el de anoche no hay nada que decir
-  assert.equal(notaAtraso("2026-12-17", { hoy, lectorFalla: true }), null);
+  // con el de anoche o el de hoy también se dice (la app: ArmadoInicio), sin decir de cuándo es
+  assert.equal(notaAtraso("2026-12-17", { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.");
+  assert.equal(notaAtraso(hoy, { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.");
   assert.equal(notaAtraso(null, { hoy, lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI.");
   assert.equal(notaAtraso(null, { hoy }), null);
   // de otro año, con el año
@@ -200,4 +202,67 @@ test("nota de atraso: no culpa a SENAMHI si el que falla es el lector de SIFEC",
   assert.equal(notaPronostico(viejas, hoy, hoy, { lectorFalla: true }), "Hoy, vie 18: lluvia en 1 localidad. SIFEC no pudo leer el pronóstico nuevo de SENAMHI; este es del lun 14 dic.");
   assert.equal(notaPronostico(viejas, hoy, hoy), "Hoy, vie 18: lluvia en 1 localidad. Emitido el lun 14 dic: SENAMHI no lo actualiza los fines de semana ni feriados.");
   assert.equal(notaPronostico(viejas, "2026-12-20", hoy, { lectorFalla: true }), "SIFEC no pudo leer el pronóstico nuevo de SENAMHI: no hay pronóstico por localidad para ese día.");
+});
+
+test("nota de atraso con el latido 'pronostico': desde cuándo falla el lector de SIFEC; con una falla menor, sin explicar", () => {
+  const hoy = "2026-12-18";
+  const ts = "2026-12-18T13:00:00Z"; // 08:00 en Perú
+  const ok = { pronostico: { ts, ok: true, fallas: [], desde: null, viejo: false } };
+  const falla = { pronostico: { ts, ok: false, fallas: ["pagina"], desde: ts, viejo: false } };
+  const parado = { pronostico: { ts: "2026-12-17T21:35:00Z", ok: false, fallas: [], desde: "2026-12-17T21:35:00Z", viejo: true } };
+  const menor = { pronostico: { ts, ok: false, fallas: ["localidades:3/1800"], desde: null, viejo: false } };
+  const finde = "SENAMHI no publica un pronóstico más nuevo desde el lun 14 dic (no lo actualiza los fines de semana ni feriados).";
+  // el lector anda bien, o no se sabe (sin su latido): el atraso es de SENAMHI
+  assert.equal(notaAtraso("2026-12-14", { hoy, salud: ok }), finde);
+  assert.equal(notaAtraso("2026-12-14", { hoy, salud: {} }), finde);
+  // el lector falló (pagina, catalogo): lo dice SIFEC, desde cuándo (la app: Tiempo.momentoFrase)
+  assert.equal(notaAtraso("2026-12-14", { hoy, salud: falla }), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00; este es del lun 14 dic.");
+  assert.equal(notaAtraso("2026-12-16", { hoy, salud: falla }), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00; este es del mié 16 dic.");
+  assert.equal(notaAtraso(null, { hoy, salud: falla }), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.");
+  // con el de anoche o el de hoy también (la app: ArmadoInicio dice siempre Salud.textoFalla)
+  assert.equal(notaAtraso("2026-12-17", { hoy, salud: falla }), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.");
+  assert.equal(notaAtraso(hoy, { hoy, salud: parado }), "SIFEC no revisa el pronóstico de SENAMHI desde ayer a las 16:35.");
+  // sin saber desde cuándo, la hora de su última revisión con el día (la app: Tiempo.diaHora)
+  assert.equal(notaAtraso(hoy, { hoy, salud: { pronostico: { ...falla.pronostico, desde: null } } }), "SIFEC no pudo leer el pronóstico de SENAMHI en su última revisión (hoy 08:00).");
+  // la tarea detenida: "no revisa"
+  assert.equal(notaAtraso("2026-12-14", { hoy, salud: parado }), "SIFEC no revisa el pronóstico de SENAMHI desde ayer a las 16:35; este es del lun 14 dic.");
+  // una falla menor: el atraso, sin culpar a SENAMHI ni a SIFEC
+  assert.equal(notaAtraso("2026-12-14", { hoy, salud: menor }), "No hay un pronóstico de SENAMHI más nuevo desde el lun 14 dic.");
+  assert.equal(notaAtraso("2026-12-16", { hoy, salud: menor }), null);
+  // el latido manda sobre la bandera
+  assert.equal(notaAtraso("2026-12-14", { hoy, salud: ok, lectorFalla: true }), finde);
+
+  // en la franja: pronosticoLocal con la salud, y notaAtrasoDe con la de usePanorama (FranjaPronostico)
+  const filas = [fila({ fecha: hoy, emision: "2026-12-14" })];
+  const ciudad = { name: "Cajamarca", localidad: "06-0011" };
+  assert.equal(pronosticoLocal({ filas, ciudad, hoy, salud: falla, lectorFalla: true }).notaAtraso, "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00; este es del lun 14 dic.");
+  assert.equal(pronosticoLocal({ filas, ciudad, hoy, salud: menor }).notaAtraso, "No hay un pronóstico de SENAMHI más nuevo desde el lun 14 dic.");
+  const pron = pronosticoLocal({ filas, ciudad, hoy });
+  assert.equal(pron.notaAtraso, finde);
+  assert.equal(notaAtrasoDe(pron, falla), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00; este es del lun 14 dic.");
+  assert.equal(notaAtrasoDe(pron, menor), "No hay un pronóstico de SENAMHI más nuevo desde el lun 14 dic.");
+  assert.equal(notaAtrasoDe(pron, ok), finde);
+  // sin la salud (o sin el latido del pronóstico), la nota que ya trae
+  assert.equal(notaAtrasoDe(pron, null), finde);
+  assert.equal(notaAtrasoDe(pron, {}), finde);
+  assert.equal(notaAtrasoDe({ ...pron, notaAtraso: "x" }, {}), "x");
+  const sinDatos = pronosticoLocal({ filas, ciudad: { name: "Lima", localidad: "15-0001" }, hoy });
+  assert.equal(sinDatos.estado, "sin_datos");
+  assert.equal(notaAtrasoDe(sinDatos, falla, { hoy }), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.");
+  assert.equal(notaAtrasoDe(sinDatos, ok, { hoy }), null);
+  assert.equal(notaAtrasoDe(pronosticoLocal({ filas: undefined }), falla), null);
+  assert.equal(notaAtrasoDe(null, falla), null);
+  // con el pronóstico de anoche, la franja también dice que el lector falla
+  const deAnoche = [fila({ fecha: hoy, emision: "2026-12-17" })];
+  assert.equal(notaAtrasoDe(pronosticoLocal({ filas: deAnoche, ciudad, hoy }), falla), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.");
+  assert.equal(notaAtrasoDe(pronosticoLocal({ filas: deAnoche, ciudad, hoy }), ok), null);
+
+  // en la capa
+  assert.equal(notaPronostico(deAnoche, hoy, hoy, { salud: falla }), "Hoy, vie 18: lluvia en 1 localidad. SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.");
+  assert.equal(notaPronostico(filas, hoy, hoy, { salud: falla }), "Hoy, vie 18: lluvia en 1 localidad. SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00; este es del lun 14 dic.");
+  assert.equal(notaPronostico(filas, hoy, hoy, { salud: menor }), "Hoy, vie 18: lluvia en 1 localidad. No hay un pronóstico de SENAMHI más nuevo desde el lun 14 dic.");
+  assert.equal(notaPronostico(filas, hoy, hoy, { salud: ok }), "Hoy, vie 18: lluvia en 1 localidad. Emitido el lun 14 dic: SENAMHI no lo actualiza los fines de semana ni feriados.");
+  assert.equal(notaPronostico(filas, "2026-12-20", hoy, { salud: falla }), "SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00: no hay pronóstico por localidad para ese día.");
+  assert.equal(notaPronostico(filas, "2026-12-20", hoy, { salud: menor }), "No hay pronóstico por localidad para ese día.");
+  assert.equal(notaPronostico(filas, "2026-12-20", hoy, { salud: ok }), "SENAMHI no tiene pronóstico por localidad para ese día.");
 });

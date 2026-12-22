@@ -17,4 +17,6 @@ export const ENLACES_SENAMHI = {
   estaciones: `${OBSERVATORIO_SENAMHI}/investigadores/red-estaciones`,
   // nowcasting: lluvia en las próximas horas (aviso de lluvia de muy corto plazo)
   nowcasting: `${OBSERVATORIO_SENAMHI}/gestion-riesgo-desastres/aviso-lluvia-muy-corto-plazo`,
+  // red hidrométrica: nivel de los ríos en sus estaciones («Monitoreo hidrológico»; lib/hidroSenamhi.js)
+  monitoreoHidrologico: `${OBSERVATORIO_SENAMHI}/investigadores/agua/monitoreo-hidrologico`,
 };

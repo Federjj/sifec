@@ -4,17 +4,19 @@ import { getIncidentesRio, getRiosVigilados } from "@/lib/queries";
 import { agruparIncidentes, anioCorto } from "@/lib/zonaRio";
 import { escapeHtml } from "../markers";
 import { iconoIncidente } from "../marcadores";
+import { PASADO_HEX } from "../palette";
 import { opcionesPopup, popupIncidentes } from "../popups";
 
 // Desbordes y daños pasados de los ríos vigilados (tabla rio_incidente, primero el Mashcón): solo
 // los que nombran al río en su fuente (ANA, INDECI, SENAMHI, municipio, prensa, tesis), cada uno
-// con su enlace. Un rombo gris oscuro con el año ("×2" si junta más de uno): con cada zoom se juntan
-// los que en pantalla quedarían encimados (a menos de RADIO_PX del más nuevo del grupo) y el popup
-// los lista todos. El acomodo (map/acomodo.js) corre el rombo que quedaría bajo el disco de un río,
-// una insignia u otro rombo, con una línea fina hasta su punto. Los que solo tienen el distrito y
-// las crecidas medidas en la estación no van en el mapa (las crecidas se citan en el popup de la
-// zona). Con el mapa alejado (zoom 11 o menos) no se ven.
-const RADIO_PX = 26; // un rombo mide 24 px
+// con su enlace. Un rombo hueco en grafito (lo pasado nunca lleva un color de nivel) con cuántos junta
+// ("×2") o, si es uno solo, su año desde zoom 14: con cada zoom se juntan los que en pantalla
+// quedarían encimados (a menos de RADIO_PX del más nuevo del grupo) y el popup los lista todos. El
+// acomodo (map/acomodo.js) corre el rombo que quedaría bajo el disco de un río, una insignia u otro
+// rombo, con una línea fina hasta su punto. Los que solo tienen el distrito y las crecidas medidas en
+// la estación no van en el mapa (las crecidas se citan en el popup de la zona). Con el mapa alejado
+// (zoom 11 o menos) no se ven.
+const RADIO_PX = 18; // un rombo mide 16 px (11 girados 45 grados)
 const minuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 const metrosPorPixel = (lat, zoom) => (156543.03 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
 const anio = (i) => Number(String(i.fecha ?? i.fecha_texto ?? "").match(/(\d{4})/)?.[1]) || null;
@@ -47,7 +49,7 @@ export default {
   label: "Desbordes y daños pasados",
   Icon: History,
   defaultVisible: true,
-  legend: [{ forma: "rombo", color: "#404040", label: "Desborde, erosión o puente caído documentado (con su año)" }],
+  legend: [{ forma: "rombo", color: PASADO_HEX, label: "Desborde, erosión o puente caído documentado (de cerca, con su año)" }],
   fuente:
     "Solo incidentes que nombran al río Mashcón en su fuente: ANA, INDECI, SENAMHI, Municipalidad Provincial de " +
     "Cajamarca, Red Integrada de Salud Cajamarca, DesInventar, RPP, SOLTV y tesis UNC. Cada rombo cita la suya.",
@@ -74,7 +76,7 @@ export default {
         const tooltip = `${i.titulo} (${i.fecha_texto})${n > 1 ? ` y ${n - 1} más` : ""}`;
         // debajo de los discos de los ríos y del pronóstico (lo de hoy va encima de lo pasado)
         const m = L.marker([g.lat, g.lon], { icon: iconoIncidente({ anio: anioCorto(i), n }), keyboard: true, zIndexOffset: -500 })
-          .bindTooltip(escapeHtml(tooltip), { className: "tip", direction: "top", offset: [0, -14] })
+          .bindTooltip(escapeHtml(tooltip), { className: "tip", direction: "top", offset: [0, -10] })
           .bindPopup(() => popupIncidentes(g.incidentes, rio), opcionesPopup(map))
           .on("add", (e) => e.target.getElement()?.setAttribute("aria-label", tooltip))
           .addTo(rombos);

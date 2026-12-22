@@ -9,7 +9,8 @@
 //   consultando   todavía no llegó el latido (primera carga)
 //   fallo         la consulta falló (sin latido, o las alertas no se pudieron actualizar)
 //   atrasado      el worker no actualiza hace rato (desactualizado o fallasFuentes 'sifec')
-//   ana           actualizado, pero ANA no respondió en la última vuelta
+//   ana           actualizado, pero ANA no respondió en la última vuelta o, con el relevo de ANA detenido
+//                 (fallasFuentes 'relevo'), SIFEC no actualiza sus ríos: la falla es nuestra, no de ANA
 //   ok            "Actualizado 18:48"
 import { deCuando, desdeCuando, fechaPeru, horaPeru } from "./tiempo.js";
 
@@ -36,6 +37,7 @@ export function lineaEstado(
     return { tipo: "fallo", texto: ultimoOk ? `No se pudo actualizar: lo que ves es ${deCuando(ultimoOk, hoy)}` : "No se pudo actualizar" };
   }
   const hora = horaPeru(actualizado, hoy);
+  if (fallas.some((f) => f?.codigo === "relevo")) return { tipo: "ana", texto: `Actualizado ${hora} · SIFEC no actualiza los ríos de ANA` };
   if (fallas.some((f) => f?.codigo === "ana")) return { tipo: "ana", texto: `Actualizado ${hora} · ANA no respondió` };
   return { tipo: "ok", texto: `Actualizado ${hora}` };
 }

@@ -14,7 +14,7 @@ const TooltipContent = React.forwardRef(
         sideOffset={sideOffset}
         className={cn(
           // solo aparece y se va (sin zoom ni desplazamiento): un tooltip no es un evento
-          "z-[1200] overflow-hidden rounded-md bg-foreground px-3 py-1.5 text-xs text-background animate-in fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 motion-reduce:animate-none",
+          "z-[1300] max-w-64 overflow-hidden rounded-md bg-foreground px-2.5 py-1.5 text-xs text-background animate-in fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 motion-reduce:animate-none",
           className
         )}
         {...props}

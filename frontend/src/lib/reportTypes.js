@@ -1,24 +1,26 @@
 // Tipos de reporte ciudadano (estilo Waze). Única fuente de la taxonomía en el
 // frontend: los ids y subtipos deben coincidir con el CHECK de report.tipo y
 // report.subtipo en la BD (supabase/migrations/20260922191903_comunidad_uuid_y_permisos.sql).
+// Los colores solo distinguen el tipo (el ícono lo dice): ninguno es verde, amarillo, naranja ni rojo de
+// los niveles, para que un bache no se lea como una alerta.
 export const REPORT_TYPES = [
-  { id: "inundacion", label: "Inundación", color: "#3B3BEB" },
-  { id: "huayco", label: "Huayco / deslizamiento", color: "#EB3B3B" },
-  { id: "lluvia_intensa", label: "Lluvia intensa", color: "#3BEBEB" },
-  { id: "via_bloqueada", label: "Vía bloqueada", color: "#111111" },
+  { id: "inundacion", label: "Inundación", color: "#2563A8" },
+  { id: "huayco", label: "Huayco o deslizamiento", color: "#85573B" },
+  { id: "lluvia_intensa", label: "Lluvia intensa", color: "#2B7F98" },
+  { id: "via_bloqueada", label: "Vía bloqueada", color: "#3F3F46" },
   {
     id: "atasco",
     label: "Atasco",
-    color: "#EBEB3B",
+    color: "#75609C",
     subtipos: [
       { id: "leve", label: "Leve" },
       { id: "moderado", label: "Moderado" },
       { id: "detenido", label: "Detenido" },
     ],
   },
-  { id: "bache", label: "Bache", color: "#F58E27" },
-  { id: "accidente", label: "Accidente", color: "#DB0404" },
-  { id: "otro", label: "Otro", color: "#6B7280" },
+  { id: "bache", label: "Bache", color: "#6E6A5E" },
+  { id: "accidente", label: "Accidente", color: "#96365A" },
+  { id: "otro", label: "Otro", color: "#71717A" },
 ];
 
 export const REPORT_TYPE = Object.fromEntries(REPORT_TYPES.map((t) => [t.id, t]));

@@ -1,11 +1,12 @@
 import { CloudRain } from "lucide-react";
 import { getLatido } from "@/lib/queries";
 import { MESES_CORTOS } from "@/lib/tiempo";
-import { sldLluvia, wmsSenamhi } from "../senamhi";
+import { CLASES_LLUVIA_MM, sldLluvia, wmsSenamhi } from "../senamhi";
 
 // Lluvia observada de ayer y de los últimos 7 días en todo el Perú: la superficie que
 // interpola SENAMHI con cientos de estaciones (no la calculamos nosotros). Se pinta con un
-// estilo propio: transparente donde casi no llovió.
+// estilo propio (map/senamhi.js sldLluvia): transparente donde casi no llovió y, desde ahí, las
+// clases de lluvia de la paleta, las mismas de la leyenda.
 const CAPAS = {
   ayer: { capa: "monitoreo_meteorologico:prec_1", cortes: [1, 5, 15, 30], titulo: "en el último día procesado" },
   semana: { capa: "monitoreo_meteorologico:prec_1_ac07d", cortes: [5, 25, 75, 150], titulo: "en los últimos 7 días procesados" },
@@ -19,11 +20,12 @@ const dia = (iso) => {
 
 const leyenda = (opcion) => {
   const [c1, c2, c3, c4] = CAPAS[opcion].cortes;
+  const [ligera, moderada, fuerte, muyFuerte] = CLASES_LLUVIA_MM;
   return [
-    { color: "#95CEF4", label: `${c1} a ${c2} mm`, zona: true },
-    { color: "#3BA5EB", label: `${c2} a ${c3} mm`, zona: true },
-    { color: "#3B3BEB", label: `${c3} a ${c4} mm`, zona: true },
-    { color: "#7B2FBE", label: `más de ${c4} mm`, zona: true },
+    { color: ligera, label: `${c1} a ${c2} mm`, zona: true },
+    { color: moderada, label: `${c2} a ${c3} mm`, zona: true },
+    { color: fuerte, label: `${c3} a ${c4} mm`, zona: true },
+    { color: muyFuerte, label: `más de ${c4} mm`, zona: true },
   ];
 };
 

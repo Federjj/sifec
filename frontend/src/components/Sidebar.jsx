@@ -1,26 +1,26 @@
 import { useContext } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
+  ChartLine,
+  CircleAlert,
+  CircleUser,
+  Clock,
+  CloudOff,
+  LogIn,
   Map,
+  MessageCircle,
+  Radio,
+  Smartphone,
+  ThermometerSun,
   TriangleAlert,
   Users,
-  MessageSquare,
-  User,
-  LogIn,
-  Radio,
-  BarChart3,
-  Smartphone,
-  CloudOff,
-  Clock,
-  CircleAlert,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import TelefonoCopiable from "@/components/TelefonoCopiable";
 import MarcaSifec from "@/components/MarcaSifec";
-import { Rotulo } from "@/components/Rotulo";
 import ErrorBoundary, { AvisoFallo } from "@/components/ErrorBoundary";
 import { EsqContexto, EsqLista } from "@/components/Esqueleto";
 import { ContextoApp } from "@/components/ContextoApp";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { lineaEstado } from "@/lib/lineaEstado";
 import { useSesion } from "@/hooks/useSesion";
@@ -32,42 +32,65 @@ const ICONO_ESTADO = { sin_conexion: CloudOff, consultando: Radio, fallo: Circle
 
 const NAV = [
   { to: "/", label: "Mapa", Icon: Map, end: true },
-  { to: "/alertas", label: "Alertas", Icon: TriangleAlert, badgeKey: "alertCount" },
+  { to: "/alertas", label: "Alertas", Icon: TriangleAlert, contador: true },
+  { to: "/historico", label: "Histórico", Icon: ChartLine },
+  { elNino: true, label: "El Niño", Icon: ThermometerSun },
   { to: "/comunidad", label: "Comunidad", Icon: Users },
-  { to: "/chat", label: "Chat", Icon: MessageSquare },
-  { to: "/cuenta", label: "Cuenta", Icon: User },
+  { to: "/chat", label: "Chat", Icon: MessageCircle },
 ];
 
-// Una línea del contexto El Niño: la palabra primero, el número y la fuente en chico. Mientras se
-// consulta, su esqueleto (nunca "Sin dato" antes de saberlo; el anuncio lo hace la lista); si la
-// consulta falló, lo dice.
+// Fila de la navegación: 36 px con su texto desde xl; entre md y xl la barra es un riel de íconos (40 x
+// 40) y el texto queda para el lector de pantalla y el globo. La elegida va sobre una superficie apenas
+// más oscura con su línea fina: el azul queda para lo que se puede tocar en la página.
+const FILA =
+  "relative flex h-10 w-10 items-center justify-center gap-3 rounded-lg text-sm font-medium transition-colors duration-rapida xl:h-9 xl:w-full xl:justify-start xl:px-3";
+const activa = (si) =>
+  si ? "bg-foreground/[0.06] text-foreground shadow-[inset_0_0_0_1px_hsl(var(--foreground)/0.06)]" : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground";
+// ¿La ruta actual es esta sección? Con `end`, solo la ruta exacta. Los enlaces son Link con la clase ya
+// armada: dentro del globo (TooltipTrigger asChild) Radix Slot junta className como texto, y la clase
+// en forma de función de un NavLink quedaba escrita tal cual y la fila elegida no se marcaba.
+const esActiva = (pathname, to, end) => (end ? pathname === to : pathname === to || pathname.startsWith(`${to}/`));
+
+// El globo con el nombre solo hace falta en el riel (desde xl el nombre está escrito).
+function Globo({ texto, children }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right" sideOffset={8} className="xl:hidden">
+        {texto}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const ETIQUETA = "sr-only xl:not-sr-only xl:min-w-0 xl:truncate";
+
+// Un dato del contexto El Niño: qué es, la palabra y, si está atrasado, que puede haber algo más nuevo.
+// El número y la fuente van en el panel de El Niño (y en el título). Mientras se consulta, su esqueleto
+// (nunca "Sin dato" antes de saberlo; el anuncio lo hace la lista); si la consulta falló, lo dice.
 function Contexto({ titulo, valor, detalle, aviso, cargando = false, error = false }) {
   if (valor == null && cargando) return <EsqContexto etiqueta={null} />;
   return (
-    <div className="rounded-lg border border-border bg-card px-3 py-2">
-      <div className="text-xs text-muted-foreground">{titulo}</div>
-      <div className={cn("text-sm font-semibold", valor == null && "font-medium text-muted-foreground")}>
+    <div title={detalle || undefined}>
+      <dt className="text-xs text-muted-foreground">{titulo}</dt>
+      <dd className={cn("m-0 text-[13px] leading-[18px]", valor == null ? "text-muted-foreground" : "font-medium")}>
         {valor ?? (error ? "No se pudo consultar" : "Sin dato")}
-      </div>
-      {detalle && <div className="mt-0.5 text-xs text-muted-foreground">{detalle}</div>}
-      {aviso && <div className="mt-0.5 text-xs text-foreground">{aviso}</div>}
+      </dd>
+      {aviso && <dd className="m-0 text-xs text-muted-foreground">{aviso}</dd>}
     </div>
   );
 }
 
-// Barra lateral (desde md). Lee del contexto de la app (si lo hay) lo que la línea de estado y las
-// tarjetas de El Niño necesitan saber de la carga: qué falló, desde cuándo y qué sigue en camino.
-export default function Sidebar({
-  alertCount = 0,
-  enfen,
-  mar,
-  pacifico,
-  actualizado,
-  desactualizado,
-  sinConexion,
-  onElNino,
-}) {
-  const { conSesion, nombre, cargando } = useSesion();
+// Barra lateral (desde md): marca, secciones, cómo viene El Niño en tres palabras y un pie quieto con el
+// estado de los datos, los teléfonos y la cuenta. Lee del contexto de la app (si lo hay) lo que la línea
+// de estado y El Niño necesitan saber de la carga: qué falló, desde cuándo y qué sigue en camino.
+export default function Sidebar({ alertCount = 0, enfen, mar, pacifico, actualizado, desactualizado, sinConexion, onElNino }) {
+  const { conSesion, nombre } = useSesion();
+  const { pathname } = useLocation();
+  const enlace = (to, end) => {
+    const si = esActiva(pathname, to, end);
+    return { to, "aria-current": si ? "page" : undefined, className: cn(FILA, activa(si)) };
+  };
   const p = useContext(ContextoApp)?.p ?? null;
   const errores = p?.errores ?? {};
   const linea = lineaEstado({
@@ -95,82 +118,63 @@ export default function Sidebar({
     return k === "indices" ? !indicesListos : true;
   };
   const todoEnCamino = enfen == null && mar == null && pacifico == null && enCamino("enfen") && enCamino("indices");
+  const cuenta = conSesion ? nombre || "Mi cuenta" : "Iniciar sesión";
+  const IconoCuenta = conSesion ? CircleUser : LogIn;
+
   return (
-    <aside className="hidden h-screen w-72 flex-none flex-col overflow-hidden border-r border-border bg-background md:flex">
-      {/* Marca: la gota del ícono de la app y el nombre en un solo color */}
-      <div className="px-5 pb-4 pt-5">
-        <div className="flex items-center gap-3">
-          <MarcaSifec tamano={32} className="shrink-0" />
-          <div className="min-w-0">
-            <div className="text-base font-semibold leading-5">SIFEC</div>
-            <div className="text-xs text-muted-foreground">Ríos, lluvia y El Niño · Perú</div>
-          </div>
-        </div>
-        <p className="mt-2 text-xs text-muted-foreground">{SUBTITULO_SIFEC}</p>
-      </div>
+    <TooltipProvider delayDuration={200}>
+      <aside className="hidden h-full w-riel flex-none flex-col items-center overflow-hidden border-r border-border bg-background md:flex xl:w-barra xl:items-stretch">
+        <Link
+          to="/"
+          className="mt-3 flex h-10 w-10 shrink-0 items-center justify-center gap-3 rounded-lg xl:mx-3 xl:mt-4 xl:h-9 xl:w-auto xl:justify-start xl:px-2"
+          aria-label="SIFEC, ir al mapa"
+        >
+          <MarcaSifec tamano={28} className="shrink-0" />
+          <span className="hidden text-base font-semibold tracking-[-0.01em] xl:inline">SIFEC</span>
+        </Link>
 
-      {/* Navegacion */}
-      <nav className="px-3 flex flex-col gap-1" aria-label="Secciones">
-        {NAV.map(({ to, label, Icon, badgeKey, end }) => {
-          const badge = badgeKey === "alertCount" ? alertCount : 0;
-          return (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
-                  isActive
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <Icon className="h-[18px] w-[18px] shrink-0" />
-                  <span className="min-w-0 truncate">{to === "/cuenta" && conSesion && nombre ? nombre : label}</span>
-                  {/* contador neutro: el rojo y el naranja son de los niveles */}
-                  {badge > 0 ? (
-                    <span
-                      className={cn(
-                        "ml-auto grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-xs font-medium tabular-nums",
-                        isActive ? "bg-background text-foreground" : "bg-foreground text-background"
-                      )}
-                    >
-                      {badge}
+        <nav className="mt-4 flex flex-col gap-0.5 xl:px-3" aria-label="Secciones">
+          {NAV.map(({ to, label, Icon, contador, elNino, end }) => {
+            if (elNino)
+              return (
+                <Globo key="el-nino" texto="El Niño en gráficos">
+                  <button type="button" onClick={onElNino} className={cn(FILA, activa(false))}>
+                    <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                    <span className={ETIQUETA}>{label}</span>
+                  </button>
+                </Globo>
+              );
+            const n = contador ? alertCount : 0;
+            return (
+              <Globo key={to} texto={n > 0 ? `${label} (${n})` : label}>
+                <Link {...enlace(to, end)}>
+                  <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                  <span className={ETIQUETA}>{label}</span>
+                  {/* cuántas alertas hay en el país: un número quieto (el rojo y el naranja son de los niveles) */}
+                  {n > 0 && (
+                    <span className="absolute right-0.5 top-0.5 text-[11px] font-medium leading-4 tabular-nums text-muted-foreground xl:static xl:ml-auto xl:text-xs">
+                      {n}
+                      <span className="sr-only"> en el país</span>
                     </span>
-                  ) : null}
-                </>
-              )}
-            </NavLink>
-          );
-        })}
-      </nav>
+                  )}
+                </Link>
+              </Globo>
+            );
+          })}
+        </nav>
 
-      {/* Pie: estado de los datos y contexto El Niño en palabras (datos reales). Con su propio límite
-          de error: si falla, la navegación de arriba sigue. */}
-      <div className="mt-auto min-h-0 overflow-y-auto overscroll-contain border-t border-border p-4">
-        <ErrorBoundary nombre="el resumen de El Niño" fallback={(f) => <AvisoFallo {...f} nombre="el resumen de El Niño" compacto className="mb-3" />}>
-          {/* el rótulo de la sección (components/Rotulo.jsx); el ícono va del color del texto */}
-          <Rotulo
-            as="p"
-            icono={<IconoEstado className="mt-px h-4 w-4 shrink-0" aria-hidden="true" />}
-            className={cn("mb-3 items-start tabular-nums", !lineaNeutra && "text-foreground")}
-          >
-            {linea.texto}
-          </Rotulo>
-          <div className="flex flex-col gap-2">
+        {/* El Niño en tres palabras: con su propio límite de error, si falla la navegación sigue */}
+        <div className="con-scroll mt-6 hidden min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 xl:block">
+          <ErrorBoundary nombre="el resumen de El Niño" fallback={(f) => <AvisoFallo {...f} nombre="el resumen de El Niño" compacto />}>
             {todoEnCamino ? (
-              <EsqLista n={3} de={EsqContexto} />
+              <EsqLista n={3} de={EsqContexto} className="space-y-3" />
             ) : (
-              <>
+              <dl className="m-0 space-y-3">
                 <Contexto
                   titulo={enfen ? `${enfen.quien} (ENFEN)` : "Sistema de alerta ENFEN"}
                   valor={enfen?.corto}
                   detalle={enfen?.fuente}
-                  aviso={enfen?.atrasado ? "Puede haber un comunicado más nuevo." : null}
+                  aviso={enfen?.atrasado ? "Puede haber un comunicado más nuevo" : null}
                   cargando={enCamino("enfen")}
                   error={Boolean(errores.enfen)}
                 />
@@ -189,49 +193,47 @@ export default function Sidebar({
                   cargando={enCamino("indices")}
                   error={Boolean(errores.indices)}
                 />
-              </>
+              </dl>
             )}
-            <Button variant="outline" size="sm" className="w-full" onClick={onElNino}>
-              <BarChart3 className="h-4 w-4" />
-              Ver El Niño en gráficos
-            </Button>
+          </ErrorBoundary>
+        </div>
+        <div className="flex-1 xl:hidden" />
+
+        <div className="mb-3 mt-4 flex flex-col items-center gap-0.5 xl:items-stretch xl:px-3">
+          <div className="hidden space-y-1 px-3 pb-3 text-xs text-muted-foreground xl:block">
+            <p className={cn("flex items-start gap-2 tabular-nums", !lineaNeutra && "text-foreground")}>
+              <IconoEstado className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0">{linea.texto}</span>
+            </p>
+            <p>
+              Emergencias: <TelefonoCopiable numero="105" className="font-medium text-foreground" titulo="Policía: tocar para copiar" /> Policía,{" "}
+              <TelefonoCopiable numero="116" className="font-medium text-foreground" titulo="Bomberos: tocar para copiar" /> Bomberos
+            </p>
           </div>
-        </ErrorBoundary>
-        <p className="my-3 text-xs text-muted-foreground">
-          Emergencias:{" "}
-          <span className="font-medium text-foreground">
-            <TelefonoCopiable numero="105" /> (Policía) · <TelefonoCopiable numero="116" /> (Bomberos)
-          </span>
-        </p>
-        {conSesion ? (
-          <Button asChild variant="outline" className="w-full">
-            <Link to="/cuenta">
-              <User className="h-4 w-4" />
-              <span className="truncate">{nombre ?? "Mi cuenta"}</span>
+          <Globo texto={linea.texto}>
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label={linea.texto}
+              className={cn("grid h-10 w-10 place-items-center rounded-lg xl:hidden", lineaNeutra ? "text-muted-foreground" : "text-foreground")}
+            >
+              <IconoEstado className="h-[18px] w-[18px]" aria-hidden="true" />
+            </span>
+          </Globo>
+          <Globo texto="Descargar la app">
+            <Link {...enlace("/app")}>
+              <Smartphone className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+              <span className={ETIQUETA}>Descargar la app</span>
             </Link>
-          </Button>
-        ) : (
-          <Button asChild className="w-full" disabled={cargando}>
-            <Link to="/cuenta">
-              <LogIn className="h-4 w-4" />
-              Iniciar sesión
+          </Globo>
+          <Globo texto={cuenta}>
+            <Link {...enlace("/cuenta")}>
+              <IconoCuenta className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+              <span className={ETIQUETA}>{cuenta}</span>
             </Link>
-          </Button>
-        )}
-        {/* Acceso a la página /app (descargar el APK de la app Android) */}
-        <NavLink
-          to="/app"
-          className={({ isActive }) =>
-            cn(
-              "mt-2 flex w-full items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-              isActive ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
-            )
-          }
-        >
-          <Smartphone className="h-4 w-4" />
-          Descargar la app
-        </NavLink>
-      </div>
-    </aside>
+          </Globo>
+        </div>
+      </aside>
+    </TooltipProvider>
   );
 }

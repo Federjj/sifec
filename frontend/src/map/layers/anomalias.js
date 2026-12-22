@@ -8,7 +8,9 @@ import { popupHtml } from "../markers";
 const num = (v) => cifra(v, 2); // coma decimal, como en toda la web (lib/formato.js)
 
 // Lluvia del mes por estación frente a lo normal (SENAMHI/IDESEP, tabla mapa). Se usan
-// las clases oficiales de SENAMHI (campo PORCENTAJE) traducidas a palabras.
+// las clases oficiales de SENAMHI (campo PORCENTAJE) traducidas a palabras, con sus colores
+// (lib/lenguaje.js CLASES_ANOMALIA: tierra si llovió menos, azul si llovió más). El borde blanco
+// de 1 px separa los puntos que se tocan.
 export default {
   id: "anom",
   grupo: "Lluvia",
@@ -27,7 +29,7 @@ export default {
       L.circleMarker([lat, lon], {
         radius: 7,
         color: "#fff",
-        weight: 1.5,
+        weight: 1,
         fillColor: t.clase.color,
         fillOpacity: 0.9,
       })

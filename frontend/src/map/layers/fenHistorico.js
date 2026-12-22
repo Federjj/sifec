@@ -3,6 +3,7 @@ import { History } from "lucide-react";
 import { getMapaFEN } from "@/lib/queries";
 import { DEFECTO_FEN, OPCIONES_FEN, etiquetaFEN, migrarValorFEN, partirFEN } from "@/lib/fen";
 import { popupHtml } from "../markers";
+import { AGUA_HEX, CERCA_NORMAL_HEX, LLUVIA_HEX, SECO_HEX, SIN_DATO_HEX } from "../palette";
 import { FUENTE_SENAMHI } from "../senamhi";
 
 // Mapas de eventos El Niño pasados: cuánto más (o menos) llovió que lo normal en mm acumulados
@@ -11,18 +12,20 @@ import { FUENTE_SENAMHI } from "../senamhi";
 // y trimestre, así que el selector ofrece "El Niño 1997-1998, dic a feb", "... ene a mar", etc.
 // (lib/fen.js). Los meses exactos que muestran la nota y el popup salen de la BD (columna `meses`).
 
-// Rangos de SENAMHI ("300 - 550", "< -800", "> 2,500") agrupados en 6 clases por su punto medio.
+// Rangos de SENAMHI ("300 - 550", "< -800", "> 2,500") agrupados en 8 clases por su punto medio.
 // "Cerca de lo normal" es solo +-30 mm: en la costa desértica 30 a 60 mm más ya es mucho
-// (en Chiclayo llueven ~30 mm en todo un año normal).
+// (en Chiclayo llueven ~30 mm en todo un año normal). Colores: los de la lluvia frente a lo normal
+// (map/palette.js SECO_HEX, también en la capa de anomalías) y, donde llovió más, los azules del agua
+// y de la lluvia de la paleta, del más claro al más oscuro.
 const CLASES = [
-  { hasta: -300, color: "#8C510A", label: "Mucha menos lluvia (más de 300 mm menos)" },
-  { hasta: -60, color: "#D8B365", label: "Menos lluvia (60 a 300 mm menos)" },
-  { hasta: -30, color: "#F0DDB0", label: "Algo menos de lluvia (30 a 60 mm menos)" },
-  { hasta: 30, color: "#E5E5E5", label: "Cerca de lo normal (hasta 30 mm de diferencia)" },
-  { hasta: 60, color: "#D4ECFA", label: "Algo más de lluvia (30 a 60 mm más)" },
-  { hasta: 300, color: "#95CEF4", label: "Más lluvia (60 a 300 mm más)" },
-  { hasta: 1000, color: "#3B3BEB", label: "Mucha más lluvia (300 a 1000 mm más)" },
-  { hasta: Infinity, color: "#7B2FBE", label: "Muchísima más lluvia (más de 1000 mm más)" },
+  { hasta: -300, color: SECO_HEX.fuerte, label: "Mucha menos lluvia (más de 300 mm menos)" },
+  { hasta: -60, color: SECO_HEX.medio, label: "Menos lluvia (60 a 300 mm menos)" },
+  { hasta: -30, color: SECO_HEX.leve, label: "Algo menos de lluvia (30 a 60 mm menos)" },
+  { hasta: 30, color: CERCA_NORMAL_HEX, label: "Cerca de lo normal (hasta 30 mm de diferencia)" },
+  { hasta: 60, color: AGUA_HEX.suave, label: "Algo más de lluvia (30 a 60 mm más)" },
+  { hasta: 300, color: LLUVIA_HEX.ligera, label: "Más lluvia (60 a 300 mm más)" },
+  { hasta: 1000, color: LLUVIA_HEX.moderada, label: "Mucha más lluvia (300 a 1000 mm más)" },
+  { hasta: Infinity, color: LLUVIA_HEX.fuerte, label: "Muchísima más lluvia (más de 1000 mm más)" },
 ];
 
 // Un solo renderer canvas por mapa: Leaflet lo agrega al mapa (no al grupo) y no lo quita al
@@ -83,7 +86,7 @@ export default {
       renderer: renderer(map), // miles de polígonos: canvas es mucho más liviano que SVG
       style: (f) => {
         const c = clase(f.properties?.RANGO);
-        return { stroke: false, fillColor: c?.color ?? "#9CA3AF", fillOpacity: c?.hasta === 30 ? 0.25 : 0.6 };
+        return { stroke: false, fillColor: c?.color ?? SIN_DATO_HEX, fillOpacity: c?.hasta === 30 ? 0.25 : 0.6 };
       },
       onEachFeature: (f, capa) =>
         capa.bindPopup(

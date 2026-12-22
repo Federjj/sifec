@@ -1,0 +1,850 @@
+/* El mapa: Leaflet, los marcadores (HTML dentro de un divIcon), los ríos y las zonas.
+
+   Una forma por cosa, para que se distingan sin depender del color:
+     cuadrado de esquinas redondas  aviso de SENAMHI (relleno del color de su nivel)
+     círculo con aro                estación de río (aro del color de su estado)
+     ícono suelto                   pronóstico de una localidad
+     rombo                          desborde pasado
+     punto azul                     tu ubicación
+   Los rótulos son texto con contorno blanco, sin caja: solo un río en alerta o emergencia lleva una.
+
+   El ícono de Leaflet mide 0x0 y todo se dibuja alrededor del punto, corrido por --dx/--dy
+   (map/acomodo.js). Los tamaños por escala ([data-escala]: pais, region, local) son los de acomodo.js. */
+
+.leaflet-container {
+  background: #EEF0F2;
+  font-family: inherit;
+}
+/* controles de Leaflet: la misma superficie que los demás controles del mapa */
+.leaflet-bar,
+.leaflet-touch .leaflet-bar {
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 2px 8px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
+}
+.leaflet-control-zoom a,
+.leaflet-touch .leaflet-control-zoom a {
+  width: 34px;
+  height: 34px;
+  background: hsl(var(--card)) !important;
+  color: hsl(var(--foreground)) !important;
+  border-color: hsl(var(--border)) !important;
+  font: 400 18px/32px Geist, system-ui, sans-serif !important;
+  transition: background-color var(--dur-rapida) var(--ease);
+}
+.leaflet-control-zoom a:hover {
+  background: hsl(var(--accent)) !important;
+}
+.leaflet-control-zoom a.leaflet-disabled {
+  color: hsl(0 0% 70%) !important;
+}
+.leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.78) !important;
+  color: hsl(var(--muted-foreground)) !important;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 6px !important;
+  border-top-left-radius: 6px;
+}
+.leaflet-control-attribution a {
+  color: hsl(var(--muted-foreground)) !important;
+}
+/* atribución corta (map/baseMap.js Atribucion): una línea plegada; "más" la despliega */
+.leaflet-control-attribution.atrib-corta {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: calc(100vw - 16px);
+  white-space: nowrap;
+}
+.leaflet-control-attribution.atrib-corta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.leaflet-control-attribution .atrib-mas {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0 2px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+/* los controles de Leaflet van debajo de los paneles de la app (chips, capas y hoja: 600 y más) */
+.leaflet-top,
+.leaflet-bottom {
+  z-index: 590;
+}
+/* en el celular suben sobre la hoja (hooks/useAltoHoja.js publica --hoja-alto) mientras queden al menos
+   160 px de mapa; el zoom no va: se hace con los dedos */
+@media (max-width: 1023px) {
+  .leaflet-bottom {
+    bottom: min(var(--hoja-alto, 0px), calc(100% - 160px));
+  }
+  .leaflet-control-zoom {
+    display: none;
+  }
+}
+
+/* con el mapa cerca (zoom 13 o más) el área de un aviso cubre toda la pantalla: queda como un tinte y la
+   dicen su borde y su insignia (los panes llevan la opacidad en línea, MapView: hace falta !important) */
+[data-zoom-banda="z13"] .leaflet-aviso2-pane,
+[data-zoom-banda="z14"] .leaflet-aviso2-pane,
+[data-zoom-banda="z16"] .leaflet-aviso2-pane {
+  opacity: 0.05 !important;
+}
+[data-zoom-banda="z13"] .leaflet-aviso3-pane,
+[data-zoom-banda="z14"] .leaflet-aviso3-pane,
+[data-zoom-banda="z16"] .leaflet-aviso3-pane {
+  opacity: 0.06 !important;
+}
+[data-zoom-banda="z13"] .leaflet-aviso4-pane,
+[data-zoom-banda="z14"] .leaflet-aviso4-pane,
+[data-zoom-banda="z16"] .leaflet-aviso4-pane {
+  opacity: 0.07 !important;
+}
+
+/* ---------- piezas comunes de los marcadores ---------- */
+.mkr {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+/* glifo como imagen (map/iconos.js ESTILO_GLIFOS pone cada una): decodificado una vez y reusado en
+   cientos de marcadores. .glifo-mono lo pinta de un solo color (el de la insignia) con una máscara. */
+.glifo-img {
+  display: block;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+.glifo-mono {
+  background-color: currentColor;
+  background-image: none !important;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
+}
+.ins-cuerpo,
+.loc-cuerpo,
+.rio-cuerpo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
+}
+/* el área de toque es más grande que el dibujo */
+.ins-cuerpo::before,
+.loc-cuerpo::before,
+.rio-cuerpo::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 9999px;
+}
+.mk-ins:hover .ins-cuerpo,
+.mk-loc:hover .loc-cuerpo,
+.mk-rio:hover .rio-cuerpo {
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(1.06);
+}
+/* rótulos: texto con contorno blanco */
+.loc-rot,
+.rio-rot,
+.lug-rot,
+.inc-anio,
+.inc-n {
+  white-space: nowrap;
+  color: hsl(var(--foreground));
+  text-shadow: 0 0 2px #fff, 0 0 3px #fff, 1px 0 0 #fff, -1px 0 0 #fff, 0 1px 0 #fff, 0 -1px 0 #fff;
+}
+/* el ícono mide 0x0: el foco del teclado se marca en el dibujo, no en el punto */
+.leaflet-marker-icon:has(> .mkr):focus {
+  outline: none;
+}
+.leaflet-marker-icon:focus-visible .ins-cuerpo,
+.leaflet-marker-icon:focus-visible .loc-cuerpo,
+.leaflet-marker-icon:focus-visible .rio-cuerpo {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 3px;
+}
+.es-oculto > * {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mkr * {
+    transition: none !important;
+  }
+}
+
+/* ---------- avisos de SENAMHI: insignia del color del nivel con el glifo del fenómeno ---------- */
+.mk-ins .ins-cuerpo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--c);
+  color: var(--sobre);
+  box-shadow: 0 0 0 1.5px #fff, 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.mk-ins .ins-cuerpo .glifo-img {
+  width: 18px;
+  height: 18px;
+}
+/* "2 avisos" o "24 h", debajo */
+.ins-chip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(17px + var(--dy, 0px)));
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font: 500 11px/15px Geist, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.1);
+  white-space: nowrap;
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
+}
+.ins-chip:empty {
+  display: none;
+}
+[data-escala="pais"] .mk-ins .ins-cuerpo {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+[data-escala="pais"] .mk-ins .ins-cuerpo .glifo-img {
+  width: 14px;
+  height: 14px;
+}
+[data-escala="pais"] .ins-chip {
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(14px + var(--dy, 0px)));
+}
+
+/* ---------- pronóstico por localidad: el glifo en un disco blanco, y su nombre ---------- */
+.mk-loc .loc-cuerpo {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.mk-loc .loc-cuerpo .glifo-img {
+  width: 17px;
+  height: 17px;
+}
+.mk-loc.loc-seco .loc-cuerpo {
+  width: 20px;
+  height: 20px;
+}
+.mk-loc.loc-seco .loc-cuerpo .glifo-img {
+  width: 14px;
+  height: 14px;
+}
+/* "tendencia a": posible, no seguro (el gris es PRONOSTICO_HEX.aro_posible de map/palette.js) */
+.mk-loc.posible .loc-cuerpo {
+  box-shadow: none;
+  border: 1.5px dashed #8E99A8;
+}
+[data-escala="local"] .mk-loc .loc-cuerpo {
+  width: 28px;
+  height: 28px;
+}
+[data-escala="local"] .mk-loc .loc-cuerpo .glifo-img {
+  width: 19px;
+  height: 19px;
+}
+[data-escala="local"] .mk-loc.loc-seco .loc-cuerpo {
+  width: 24px;
+  height: 24px;
+}
+/* en vista país, y donde no cabe, un punto del color de su clase */
+[data-escala="pais"] .mk-loc .loc-cuerpo,
+[data-escala] .mk-loc.es-punto .loc-cuerpo {
+  width: 8px;
+  height: 8px;
+  background: var(--c);
+  border: 0;
+  box-shadow: 0 0 0 1.5px #fff;
+}
+[data-escala="pais"] .mk-loc.loc-seco .loc-cuerpo {
+  width: 5px;
+  height: 5px;
+  box-shadow: 0 0 0 1px #fff;
+}
+[data-escala="pais"] .mk-loc .loc-cuerpo .glifo-img,
+.mk-loc.es-punto .loc-cuerpo .glifo-img {
+  display: none;
+}
+/* tu localidad: aro azul marino (también cuando es un punto) */
+.mk-loc.tuya .loc-cuerpo,
+.mk-loc.tuya.posible .loc-cuerpo {
+  border: 0;
+  box-shadow: 0 0 0 2px hsl(var(--primary)), 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+[data-escala="pais"] .mk-loc.tuya .loc-cuerpo,
+[data-escala] .mk-loc.tuya.es-punto .loc-cuerpo {
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px hsl(var(--primary));
+}
+.loc-rot {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(calc(18px + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
+  font: 500 12px/16px Geist, system-ui, sans-serif;
+}
+.loc-rot .t {
+  color: hsl(var(--muted-foreground));
+  font-weight: 400;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.mk-loc.con-rot .loc-rot {
+  display: block;
+}
+.mk-loc.rot-izq .loc-rot {
+  transform: translate(calc(-100% - 18px + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
+}
+.mk-loc.tuya .loc-rot {
+  font-weight: 600;
+}
+
+/* ---------- estaciones de río: disco blanco con aro del color del estado ---------- */
+.rio-cuerpo {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2.5px solid var(--c);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.rio-cuerpo .glifo-img {
+  width: 14px;
+  height: 14px;
+}
+[data-escala="region"] .rio-cuerpo {
+  width: 20px;
+  height: 20px;
+  border-width: 2px;
+}
+[data-escala="region"] .rio-cuerpo .glifo-img {
+  width: 11px;
+  height: 11px;
+}
+[data-escala="pais"] .rio-cuerpo,
+[data-escala] .mk-rio.es-punto .rio-cuerpo {
+  width: 9px;
+  height: 9px;
+  border: 0;
+  background: var(--c);
+  box-shadow: 0 0 0 1.5px #fff, 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+[data-escala="pais"] .rio-cuerpo .glifo-img,
+.mk-rio.es-punto .rio-cuerpo .glifo-img {
+  display: none;
+}
+/* rótulo de dos líneas (el río; su estado y su medida) a 6 px del disco: colocar.js usa lo mismo */
+.rio-rot {
+  --sep: 19px; /* la mitad del disco más 6 */
+  --sepv: 17px; /* la mitad del disco más 4 */
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  flex-direction: column;
+  transform: translate(calc(var(--sep) + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
+  font: 600 12px/14px Geist, system-ui, sans-serif;
+  transition: opacity var(--dur-rapida) var(--ease), transform var(--dur-rapida) var(--ease);
+}
+[data-escala="region"] .rio-rot {
+  --sep: 16px;
+  --sepv: 14px;
+}
+[data-escala="pais"] .rio-rot {
+  --sep: 11px;
+  --sepv: 9px;
+}
+.rio-rot .e {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--g);
+}
+.rio-rot .v {
+  color: hsl(var(--muted-foreground));
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+/* la medida, solo a escala local */
+[data-escala="region"] .rio-rot .v,
+[data-escala="pais"] .rio-rot .v {
+  display: none;
+}
+.mk-rio.con-rot .rio-rot {
+  display: flex;
+}
+.mk-rio.rot-izq .rio-rot {
+  align-items: flex-end;
+  transform: translate(calc(-100% - var(--sep) + var(--dx, 0px)), calc(-50% + var(--dy, 0px)));
+}
+.mk-rio.rot-arr .rio-rot {
+  align-items: center;
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(-100% - var(--sepv) + var(--dy, 0px)));
+}
+.mk-rio.rot-aba .rio-rot {
+  align-items: center;
+  transform: translate(calc(-50% + var(--dx, 0px)), calc(var(--sepv) + var(--dy, 0px)));
+}
+/* en alerta o emergencia: disco lleno, el aro late tres veces y el rótulo va en una placa del color del
+   estado. --sobre lo pone map/marcadores.js: casi negro sobre el naranja, blanco sobre el rojo (la ola
+   del disco lleno va en esa misma tinta, OLA_SOBRE_URI). Lleno se distingue de un disco blanco con aro
+   naranja (un río muy bajo) también cuando el acomodo no le encuentra lugar al rótulo. */
+.mk-rio.fuerte .rio-cuerpo {
+  background: var(--c);
+  border-color: var(--c);
+  box-shadow: 0 0 0 1.5px #fff, 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+.mk-rio.fuerte .rio-rot {
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--c);
+  color: var(--sobre);
+  text-shadow: none;
+  box-shadow: 0 0 0 1.5px #fff, 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.mk-rio.fuerte .rio-rot .e,
+.mk-rio.fuerte .rio-rot .v {
+  color: inherit;
+}
+.mk-rio.fuerte .rio-cuerpo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid var(--c);
+  animation: pulso-anillo var(--pulso) var(--ease) 3 both;
+  pointer-events: none;
+}
+
+/* ---------- los demás marcadores ---------- */
+/* estaciones de SENAMHI (map/markers.js markerIcon) */
+.mk {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+}
+.mk svg {
+  width: 13px;
+  height: 13px;
+}
+/* con el mapa alejado se achican (map/acomodo.js ESCALA_MK usa el mismo factor) */
+[data-escala="region"] .mk {
+  scale: 0.75;
+}
+[data-escala="pais"] .mk {
+  scale: 0.5;
+}
+/* reportes de vecinos: gota; la esquina en punta, girada -45 grados, queda justo sobre el punto */
+.mkpin {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+}
+.mkpin svg {
+  width: 14px;
+  height: 14px;
+  transform: rotate(45deg);
+}
+/* tu ubicación: el punto azul de siempre, con un aro que se abre 3 veces al aparecer */
+.mkself {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #2563EB;
+  border: 3px solid #fff;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.mkself::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 2px solid #2563EB;
+  animation: pulso-anillo var(--pulso) var(--ease) 3 both;
+  pointer-events: none;
+}
+@keyframes pulso-anillo {
+  from { transform: scale(1); opacity: 0.7; }
+  to { transform: scale(2.6); opacity: 0; }
+}
+/* a dónde acudir (map/layers/acudir.js) */
+.mk-acudir {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 9999px;
+  background: var(--c, hsl(var(--muted-foreground)));
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+}
+.mk-acudir svg {
+  width: 13px;
+  height: 13px;
+}
+.mk-acudir.ac-otro {
+  border-radius: 7px; /* las oficinas (Defensa Civil, municipalidad) se distinguen por la forma */
+}
+
+/* desborde o daño pasado (layers/desbordes.js): rombo de 11 px, hueco y en grafito. El ícono mide 24x24
+   (lo que se toca) y no recibe toques: los recibe .inc, que el acomodo corre (--dx/--dy) si quedaría
+   tapado, con una línea fina hasta su punto. Al lado, cuántos junta o (desde zoom 14) su año. */
+.leaflet-marker-icon.mk-inc,
+.leaflet-marker-icon.mk-inc.leaflet-interactive {
+  pointer-events: none;
+}
+.mk-inc .inc {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translate(var(--dx, 0px), var(--dy, 0px));
+  transition: transform var(--dur-rapida) var(--ease);
+}
+.mk-inc .inc-linea {
+  display: none;
+  position: absolute;
+  left: 12px;
+  top: 11.5px;
+  width: var(--len, 0px);
+  height: 1px;
+  background: theme("colors.pasado");
+  transform-origin: 0 50%;
+  transform: rotate(var(--ang, 0rad));
+  pointer-events: none;
+}
+.mk-inc .inc-linea::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  top: -1.5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: theme("colors.pasado");
+  box-shadow: 0 0 0 1px #fff;
+}
+.mk-inc .inc.corrido .inc-linea {
+  display: block;
+}
+.mk-inc .inc-rombo {
+  position: absolute;
+  left: 6.5px;
+  top: 6.5px;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: #fff;
+  border: 2px solid theme("colors.pasado");
+  transform: rotate(45deg);
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.mk-inc .inc-n,
+.mk-inc .inc-anio {
+  position: absolute;
+  left: 22px;
+  top: 5px;
+  font: 500 11px/14px Geist, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: theme("colors.pasado");
+}
+.mk-inc .inc-anio {
+  display: none;
+}
+[data-zoom-banda="z14"] .mk-inc .inc-anio,
+[data-zoom-banda="z16"] .mk-inc .inc-anio {
+  display: block;
+}
+/* lugar que SENAMHI nombra en sus avisos del río (layers/zonasRio.js) */
+.mk-lugar .lug-punto {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: hsl(var(--foreground));
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.mk-lugar .lug-rot {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  font: 500 11px/16px Geist, system-ui, sans-serif;
+  pointer-events: none;
+}
+/* con el mapa alejado no se ven; el nombre del lugar, desde zoom 14 */
+[data-zoom-banda="z10"] .mk-inc,
+[data-zoom-banda="z10"] .mk-lugar,
+[data-zoom-banda="z12"] .mk-lugar .lug-rot,
+[data-zoom-banda="z13"] .mk-lugar .lug-rot {
+  display: none;
+}
+.leaflet-marker-icon.mk-inc:focus-visible .inc-rombo {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+.leaflet-marker-icon.mk-lugar:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* tooltip al pasar el mouse */
+.leaflet-tooltip.tip {
+  border-radius: 8px;
+  border: 1px solid hsl(var(--border));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 2px 8px rgba(0, 0, 0, 0.06);
+  color: hsl(var(--popover-foreground));
+  font-size: 0.75rem;
+  line-height: 1rem;
+  padding: 4px 8px;
+  max-width: 260px;
+  white-space: normal;
+  width: max-content;
+}
+.leaflet-tooltip.tip::before {
+  display: none;
+}
+
+/* ---------- ríos (layers/rios.js): halo, cauce y nombre sobre la línea ----------
+   El grosor lo pone la banda de zoom (MapView: data-zoom-banda = z10 | z12 | z13 | z14 | z16); el CSS le
+   gana al atributo stroke-width del SVG. */
+.rio-halo,
+.rio-cauce,
+.rio-luz,
+.zona-aura,
+.zona-franja {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* el halo blanco asoma 1 px a cada lado del cauce, a todo zoom: separa el río del mapa sin engrosarlo */
+.rio-halo {
+  stroke-opacity: 0.85;
+}
+[data-zoom-banda="z10"] .rio-halo { stroke-width: 4px; }
+[data-zoom-banda="z10"] .rio-cauce { stroke-width: 2px; }
+[data-zoom-banda="z12"] .rio-halo { stroke-width: 4.5px; }
+[data-zoom-banda="z12"] .rio-cauce { stroke-width: 2.5px; }
+[data-zoom-banda="z13"] .rio-halo { stroke-width: 5px; }
+[data-zoom-banda="z13"] .rio-cauce { stroke-width: 3px; }
+[data-zoom-banda="z14"] .rio-halo { stroke-width: 5.5px; }
+[data-zoom-banda="z14"] .rio-cauce { stroke-width: 3.5px; }
+[data-zoom-banda="z16"] .rio-halo { stroke-width: 7px; }
+[data-zoom-banda="z16"] .rio-cauce { stroke-width: 5px; }
+
+/* luz debajo del halo (layers/rios.js luzDe), del color del nivel de la zona del río: ámbar, puede subir;
+   naranja o rojo, alerta o emergencia. Es lo único de SIFEC que late sin parar, y solo mientras rige un
+   aviso sobre el río o su cuenca (.sin-aviso: la señal es solo la lluvia medida o el río cerca de su nivel
+   de alerta; queda quieta). La leyenda y el tooltip lo dicen con texto. */
+.rio-luz {
+  stroke-width: 16px;
+  animation: rio-luz 2.8s ease-in-out infinite;
+}
+.rio-luz.sin-aviso {
+  animation: none;
+  stroke-opacity: 0.4;
+}
+@keyframes rio-luz {
+  0%, 100% { stroke-opacity: 0.2; }
+  50% { stroke-opacity: 0.6; }
+}
+[data-zoom-banda="z10"] .rio-luz { stroke-width: 10px; }
+[data-zoom-banda="z12"] .rio-luz { stroke-width: 12px; }
+[data-zoom-banda="z13"] .rio-luz { stroke-width: 14px; }
+[data-zoom-banda="z16"] .rio-luz { stroke-width: 20px; }
+[data-escala="pais"] .rio-luz,
+[data-escala="region"] .rio-luz {
+  stroke-width: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rio-luz {
+    animation: none;
+    stroke-opacity: 0.45;
+  }
+}
+/* el nombre del río, sobre su línea, en tinta de agua */
+.rio-nombre,
+.zona-nombre {
+  font: 500 12px/1 Geist, system-ui, sans-serif;
+  letter-spacing: 0.03em;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.rio-nombre {
+  fill: theme("colors.agua.tinta");
+}
+/* nombre sobre la línea desde zoom 13; afluentes desde zoom 12; faja marginal desde zoom 14 */
+[data-zoom-banda="z10"] .rio-nombre,
+[data-zoom-banda="z12"] .rio-nombre,
+[data-zoom-banda="z10"] .rio-afluente,
+[data-zoom-banda="z10"] .rio-faja,
+[data-zoom-banda="z12"] .rio-faja,
+[data-zoom-banda="z13"] .rio-faja {
+  display: none;
+}
+
+/* ríos del país con trazo de ANA (.rio-nac): con el mapa en vista país (zoom 6 o menos) los que no están
+   en alerta van en una línea fina sin halo, en azul claro; los grises (sin dato, medidos solo por
+   SENAMHI, sin estación) siguen en gris: SIFEC no puede decir cómo están. En región (7 y 8), más finos.
+   El nombre (.nac) lo escribe la capa solo desde zoom 10. */
+[data-escala="pais"] .rio-halo.rio-nac:not(.fuerte),
+[data-escala="pais"] .rio-luz.rio-nac:not(.fuerte) {
+  display: none;
+}
+[data-escala="pais"] .rio-cauce.rio-nac:not(.fuerte) {
+  stroke-width: 1.25px;
+  stroke-opacity: 0.9;
+}
+[data-escala="pais"] .rio-cauce.rio-nac:not(.fuerte):not(.sin-dato):not(.sin-estacion) {
+  stroke: theme("colors.agua.afluente");
+}
+[data-escala="pais"] .rio-halo.rio-nac.fuerte { stroke-width: 4.5px; }
+[data-escala="pais"] .rio-cauce.rio-nac.fuerte { stroke-width: 2.5px; }
+[data-escala="region"] .rio-halo.rio-nac { stroke-width: 3.5px; }
+[data-escala="region"] .rio-cauce.rio-nac { stroke-width: 1.75px; }
+[data-escala="region"] .rio-cauce.rio-nac.fuerte { stroke-width: 2.5px; }
+/* río sin estación de medición: punteado a todo zoom, nunca del color de un nivel. Extremos rectos: con
+   los redondos el punteado se cerraba en una línea continua. */
+.rio-cauce.sin-estacion {
+  stroke-linecap: butt;
+  stroke-dasharray: 6 5;
+}
+[data-zoom-banda="z10"] .rio-nombre.nac,
+[data-zoom-banda="z12"] .rio-nombre.nac {
+  display: inline;
+}
+
+/* ---------- zonas que un río podría afectar (layers/zonasRio.js) ----------
+   Desde zoom 13 los polígonos (con el aura suave debajo: ahí aún miden pocos píxeles); más lejos, si hay
+   señales, el aura a lo largo del río. El rótulo, desde zoom 14. */
+.zona-aura {
+  display: none;
+}
+[data-zoom-banda="z10"] .zona-aura {
+  display: inline;
+  stroke-width: 12px;
+}
+[data-zoom-banda="z12"] .zona-aura {
+  display: inline;
+  stroke-width: 18px;
+}
+[data-zoom-banda="z13"] .zona-aura {
+  display: inline;
+  stroke-width: 22px;
+  stroke-opacity: 0.2;
+}
+[data-zoom-banda="z10"] .zona-pol,
+[data-zoom-banda="z12"] .zona-pol {
+  display: none;
+}
+.zona-aura.nac {
+  display: inline;
+  stroke-width: 22px;
+  stroke-opacity: 0.2;
+}
+[data-zoom-banda="z10"] .zona-aura.nac {
+  stroke-width: 12px;
+  stroke-opacity: 0.32;
+}
+[data-zoom-banda="z12"] .zona-aura.nac {
+  stroke-width: 18px;
+  stroke-opacity: 0.3;
+}
+[data-escala="pais"] .zona-aura.nac {
+  stroke-width: 6px;
+  stroke-opacity: 0.35;
+}
+/* franja punteada de atención de los ríos del país: desde zoom 13 (antes mide 1 a 6 px), y ahí
+   reemplaza al aura */
+[data-zoom-banda="z10"] .zona-franja,
+[data-zoom-banda="z12"] .zona-franja {
+  display: none;
+}
+[data-zoom-banda="z13"] .zona-aura.con-franja {
+  display: none;
+}
+.zona-nombre {
+  font-size: 11px;
+  fill: theme("colors.agua.tinta");
+}
+.zona-nombre.n-atentos { fill: theme("colors.tinta.aviso"); }
+.zona-nombre.n-alerta { fill: theme("colors.tinta.alerta"); }
+.zona-nombre.n-emergencia { fill: theme("colors.tinta.emergencia"); }
+[data-zoom-banda="z10"] .zona-nombre,
+[data-zoom-banda="z12"] .zona-nombre,
+[data-zoom-banda="z13"] .zona-nombre {
+  display: none;
+}
+
+/* ---------- el mapa mientras llega (components/EsqMapa.jsx) ----------
+   Papel de carta con su cuadrícula y la luz de los demás esqueletos, hasta que cargan las primeras
+   imágenes del mapa base. */
+.esq-mapa {
+  background-color: #EEF0F2;
+  background-image:
+    linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.75) 50%, transparent 100%),
+    linear-gradient(rgba(40, 60, 90, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(40, 60, 90, 0.05) 1px, transparent 1px);
+  background-size: 60vw 100%, 96px 96px, 96px 96px;
+  background-repeat: no-repeat, repeat, repeat;
+  background-attachment: fixed;
+  animation: esq-mapa 1.6s linear infinite;
+  transition: opacity var(--dur-base) var(--ease), visibility 0s linear var(--dur-base);
+}
+.esq-mapa.listo {
+  opacity: 0;
+  visibility: hidden;
+  animation-play-state: paused;
+}
+@keyframes esq-mapa {
+  from { background-position: -60vw 0, 0 0, 0 0; }
+  to { background-position: 160vw 0, 0 0, 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .esq-mapa,
+  .mkself::after,
+  .mk-rio.fuerte .rio-cuerpo::after {
+    animation: none;
+  }
+  .mkself::after,
+  .mk-rio.fuerte .rio-cuerpo::after {
+    opacity: 0;
+  }
+}

@@ -23,7 +23,7 @@ import { nombreEstacion, nombreRioAna, unidadRio } from "./lenguaje.js";
 import { deCuando, fechaPeru, momentoPeru } from "./tiempo.js";
 import { claveRio } from "./zonaRio.js";
 import { NIVEL_HEX } from "../map/palette.js";
-import { OBSERVATORIO_SENAMHI } from "../map/enlacesSenamhi.js";
+import { ENLACES_SENAMHI } from "../map/enlacesSenamhi.js";
 
 const HORA_MS = 3_600_000;
 
@@ -43,8 +43,8 @@ export const TENDENCIA_SENAMHI = {
   descenso: "bajando",
 };
 // La página del observatorio donde SENAMHI publica esta red («Monitoreo hidrológico»; la misma que cita
-// backend/connectors/senamhi_hidrometria.py en WEB).
-export const ENLACE_MONITOREO_SENAMHI = `${OBSERVATORIO_SENAMHI}/investigadores/agua/monitoreo-hidrologico`;
+// backend/connectors/senamhi_hidrometria.py en WEB): la de map/enlacesSenamhi.js.
+export const ENLACE_MONITOREO_SENAMHI = ENLACES_SENAMHI.monitoreoHidrologico;
 // La línea de la fuente en los popups.
 export const FUENTE_RED_HIDRO = "SENAMHI, red hidrométrica";
 
@@ -184,7 +184,7 @@ export function fichaSinEstacion(fila) {
     resumen: `${nombre} ${NO_TIENE_ESTACION} (ni de ANA ni de SENAMHI): SIFEC no puede decir si está tranquilo o crecido.`,
     filas: [],
     nota: [
-      "Para saber si puede crecer, mira los avisos de SENAMHI por lluvias en su zona (capa «Avisos de SENAMHI») y lo que digan las autoridades del lugar.",
+      "Para saber si puede crecer, mira los avisos de SENAMHI por lluvias en su zona (capa «Avisos de lluvia de SENAMHI») y lo que digan las autoridades del lugar.",
       fila?.fuente ? `SIFEC dibuja el cauce con el trazo de ${fila.fuente}${lic ? ` (${lic})` : ""}.` : null,
     ],
     enlace: fila?.fuente_url ? { href: fila.fuente_url, texto: "Ver la fuente del trazo" } : null,

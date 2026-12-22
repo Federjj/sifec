@@ -6,9 +6,12 @@
 // que fallaba era el lector de SIFEC: en un sistema de alerta es un falso negativo. Aquí se eligen,
 // de las fallas de lib/salud.js (los mismos textos que la hoja "Tu zona ahora" y Alertas), las que
 // tocan a cada capa:
-//   avisos  el lector de avisos de SENAMHI (también el del aviso de lluvia de 24 h)
-//   rio     el lector de avisos hidrológicos de SENAMHI y la ingesta de ANA (atrasada o caída)
-//   zona    lo mismo que rio más el de avisos (las señales de la zona salen de los tres)
+//   avisos       el lector de avisos de SENAMHI (también el del aviso de lluvia de 24 h)
+//   avisosClima  el lector de avisos de SENAMHI, sin el de 24 h (es de lluvia: no toca a los de
+//                calor, frío y viento)
+//   rio          el lector de avisos hidrológicos de SENAMHI y la lectura de ANA (atrasada o caída: ANA
+//                sin responder, el relevo de ANA o la ingesta detenidos)
+//   zona         lo mismo que rio más el de avisos (las señales de la zona salen de los tres)
 // Con varias tareas caídas a la vez (el worker entero) va un solo texto, el de lib/salud.js.
 // El pronóstico usa lib/pronostico.js notaPronostico con lectorFalla (ver layers/pronostico.js).
 // La red hidrométrica de SENAMHI (capa hidroSenamhi, latido 'hidrometria') tiene su propia función,
@@ -18,8 +21,9 @@ import { desdeCuando, fechaPeru, horaPeru } from "../lib/tiempo.js";
 
 const FUENTES = {
   avisos: { servicios: ["avisos"], codigos: ["avisos", "aviso24h"] },
-  rio: { servicios: ["rios", "ingesta"], codigos: ["rios", "ana"] },
-  zona: { servicios: ["rios", "avisos", "ingesta"], codigos: ["rios", "avisos", "ana"] },
+  avisosClima: { servicios: ["avisos"], codigos: ["avisos"] },
+  rio: { servicios: ["rios", "ingesta"], codigos: ["rios", "ana", "relevo"] },
+  zona: { servicios: ["rios", "avisos", "ingesta"], codigos: ["rios", "avisos", "ana", "relevo"] },
 };
 
 // Fallas que no impiden leer lo principal de la fuente: con solo estas, "no hay avisos" sigue
@@ -27,7 +31,7 @@ const FUENTES = {
 // valores de la hora o con un nivel desconocido los niveles de las demás estaciones siguen valiendo.
 const MENORES = new Set(["aviso24h", "hidro_valores", "hidro_nivel"]);
 
-// [{ codigo, texto }] de lo que no se pudo leer para la capa `capa` ("avisos" | "rio" | "zona"),
+// [{ codigo, texto }] de lo que no se pudo leer para la capa `capa` (una clave de FUENTES),
 // sin repetir; [] si todo anda bien o si no hay latido (sin latido no se afirma nada).
 //   latidos    filas de la tabla latido (lib/queries.js getLatido) o null si no se pudo pedir
 //   anaUltima  la lectura de ANA más nueva que tiene la capa (lib/salud.js lecturaMasNueva), para
@@ -37,7 +41,7 @@ export function fallasCapa(latidos, capa, { anaUltima = null, ahora = Date.now()
   if (!f || !Array.isArray(latidos) || !latidos.length) return [];
   const salud = saludDeLatidos(latidos, ahora);
   const atrasada = f.servicios.includes("ingesta") && anaAtrasada(salud, anaUltima, ahora);
-  const todas = fallasDeSalud(salud, { anaUltima, atrasada, hoy: fechaPeru(ahora) });
+  const todas = fallasDeSalud(salud, { anaUltima, atrasada, hoy: fechaPeru(ahora), conDia: true });
   const caida = f.servicios.some((s) => salud[s]?.viejo);
   const out = [];
   for (const x of todas) {
@@ -71,15 +75,17 @@ export function avisosSinConfirmar(latidos, ahora = Date.now()) {
   return lectorSinConfirmar(saludDeLatidos(latidos, ahora), "avisos");
 }
 
-// Nota de la capa de avisos cuando no hay ninguno para el día elegido: con el lector caído no se
+// Nota de una capa de avisos cuando no hay ninguno para el día elegido: con el lector caído no se
 // dice "No hay avisos" (sería un falso negativo), se dice qué falló; sin poder confirmar su última
-// revisión (`sinConfirmar`), se dice lo que SIFEC tiene y que no se pudo comprobar.
-export function notaSinAvisos(para, fallas = [], { sinConfirmar = false } = {}) {
+// revisión (`sinConfirmar`), se dice lo que SIFEC tiene y que no se pudo comprobar. `de` acota de qué
+// avisos habla ("de lluvia"): cada capa muestra solo los suyos y no puede decir que no hay ninguno.
+export function notaSinAvisos(para, fallas = [], { sinConfirmar = false, de = "" } = {}) {
   if (fallaPrincipal(fallas)) return notaConFallas("", fallas);
+  const avisos = de ? `avisos de SENAMHI ${de}` : "avisos de SENAMHI";
   if (sinConfirmar) {
-    return notaConFallas(`SIFEC no tiene avisos de SENAMHI para ${para}. No se pudo comprobar cuándo los revisó por última vez.`, fallas);
+    return notaConFallas(`SIFEC no tiene ${avisos} para ${para}. No se pudo comprobar cuándo los revisó por última vez.`, fallas);
   }
-  return notaConFallas(`No hay avisos de SENAMHI para ${para}.`, fallas);
+  return notaConFallas(`No hay ${avisos} para ${para}.`, fallas);
 }
 
 // Nota de la capa de zonas: si ningún río vigilado tiene señales pero alguna fuente de esas
@@ -116,7 +122,7 @@ export function fallasHidroSenamhi(latidos, { ahora = Date.now() } = {}) {
   if (!s) return [];
   const hoy = fechaPeru(ahora);
   if (s.viejo) {
-    const worker = fallasDeSalud(salud, { hoy }).find((x) => x.codigo === "sifec");
+    const worker = fallasDeSalud(salud, { hoy, conDia: true }).find((x) => x.codigo === "sifec");
     if (worker) return [{ codigo: "sifec", texto: worker.texto }];
     return [
       {

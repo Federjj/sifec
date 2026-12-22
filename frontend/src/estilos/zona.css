@@ -1,0 +1,135 @@
+/* "Tu zona" (components/PanelZona.jsx, TuZona.jsx, HojaZona.jsx) y sus gráficos.
+
+   La firma de SIFEC es la regla limnimétrica, la que se lee a la orilla del río: la escala del nivel
+   (.escala), la regla del río (.regla) y la referencia de lluvia usan sus mismas marcas. */
+
+/* Tonos por nivel (lib/zonaAhora.js TONOS, map/palette.js): --nv relleno, --nv-tinta texto sobre fondo
+   claro, --nv-sobre texto sobre el relleno. El tinte va sobre la tarjeta opaca. */
+.tz-normal { --nv: theme("colors.nivel.normal"); --nv-tinta: theme("colors.tinta.normal"); --nv-sobre: theme("colors.sobre.normal"); }
+.tz-aviso { --nv: theme("colors.nivel.aviso"); --nv-tinta: theme("colors.tinta.aviso"); --nv-sobre: theme("colors.sobre.aviso"); }
+.tz-alerta { --nv: theme("colors.nivel.alerta"); --nv-tinta: theme("colors.tinta.alerta"); --nv-sobre: theme("colors.sobre.alerta"); }
+.tz-emergencia { --nv: theme("colors.nivel.emergencia"); --nv-tinta: theme("colors.tinta.emergencia"); --nv-sobre: theme("colors.sobre.emergencia"); }
+.tz-sin_dato { --nv: theme("colors.nivel.sin_dato"); --nv-tinta: theme("colors.tinta.sin_dato"); --nv-sobre: theme("colors.sobre.sin_dato"); }
+.tz-tinta { color: var(--nv-tinta); }
+.tz-relleno { background: var(--nv); color: var(--nv-sobre); }
+button.tz-relleno:hover,
+a.tz-relleno:hover { background: color-mix(in srgb, var(--nv) 90%, #000); }
+.tz-suave { background: color-mix(in srgb, var(--nv) 9%, hsl(var(--card))); }
+.tz-num { font-variant-numeric: tabular-nums; }
+
+/* ---------- la escala del nivel ----------
+   Una regla acostada: marcas finas arriba y cuatro tramos; el nivel sube hasta el suyo. */
+.escala-marcas {
+  height: 6px;
+  background-image:
+    repeating-linear-gradient(90deg, hsl(var(--foreground) / 0.28) 0 1px, transparent 1px 25%),
+    repeating-linear-gradient(90deg, hsl(var(--foreground) / 0.14) 0 1px, transparent 1px 5%);
+  background-size: 100% 100%, 100% 3px;
+  background-position: 0 0, 0 100%;
+  background-repeat: no-repeat;
+}
+.escala-tramo {
+  height: 6px;
+  border-radius: 2px;
+  background: hsl(var(--foreground) / 0.09);
+  transition: background-color var(--dur-base) var(--ease);
+}
+.escala-tramo.lleno {
+  background: var(--nv);
+}
+
+/* ---------- la regla del río (MedidorCaudal.jsx) ----------
+   Una mira de pie: el agua sube hasta lo que mide ANA, con sus marcas y los niveles de alerta y de
+   emergencia al costado. El agua es azul siempre; el peligro lo dicen la franja de color y la palabra. */
+.regla {
+  position: relative;
+  width: 44px;
+  height: 176px;
+  border-radius: 8px;
+  background: hsl(var(--card));
+  box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.14);
+  overflow: hidden;
+}
+.regla-agua {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(theme("colors.agua.DEFAULT"), theme("colors.agua.tinta"));
+  transform-origin: bottom;
+  transform: scaleY(var(--f, 0));
+  transition: transform var(--dur-dato) var(--ease);
+}
+/* la superficie: con el río muy bajo el agua es de un pixel y sin esta línea no se vería dónde está */
+.regla-superficie {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  margin-bottom: -1px;
+  background: theme("colors.agua.tinta");
+  transition: bottom var(--dur-dato) var(--ease);
+}
+.regla-tramo {
+  position: absolute;
+  right: 0;
+  width: 5px;
+}
+/* las marcas, encima del agua: se leen sobre blanco y sobre azul */
+.regla-marca {
+  position: absolute;
+  left: 0;
+  height: 1px;
+  background: hsl(var(--foreground) / 0.5);
+}
+.regla-marca.en-agua { background: rgba(255, 255, 255, 0.7); }
+/* sin medición reciente: la mira vacía, en el gris de lo que no se sabe (sin agua, sin marcas) */
+.regla-vacia {
+  background: hsl(var(--muted));
+  box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.08);
+}
+
+/* barras de lluvia (BarrasLluvia.jsx): crecen con scale, escalonadas 40 ms */
+.bl-barra {
+  transform-origin: left;
+  transform: scaleX(var(--f, 0));
+  transition: transform var(--dur-barra) var(--ease);
+}
+.bl-hora {
+  transform-origin: bottom;
+  transform: scaleY(var(--f, 0));
+  transition: transform var(--dur-barra) var(--ease);
+}
+
+/* ---------- la hoja del celular (HojaZona.jsx) ----------
+   Siempre asoma con lo primero que hay que leer (--pico, lo mide el componente); arrastrarla o tocarla la
+   abre. Se mueve solo con transform. */
+.hoja {
+  height: min(88dvh, calc(100% - 56px));
+  transform: translateY(calc(100% - var(--pico, 132px)));
+  transition: transform var(--dur-base) var(--ease);
+  will-change: transform;
+}
+.hoja.abierta { transform: translateY(0); }
+.hoja.arrastrando { transition: none; }
+.hoja-asa {
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: hsl(var(--foreground) / 0.18);
+}
+
+/* bienvenida del GPS: el aro se abre 3 veces y para (@keyframes pulso-anillo, mapa.css) */
+.gps-disco { position: relative; }
+.gps-disco::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  opacity: 0;
+  animation: pulso-anillo var(--pulso) var(--ease) 3 both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gps-disco::after { animation: none; }
+}

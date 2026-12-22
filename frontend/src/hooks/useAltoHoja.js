@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 
-// Publica el alto de la hoja inferior en <html style="--hoja-alto"> para que, en el celular, los
-// controles de Leaflet (zoom y atribución, abajo a la derecha) suban y no queden tapados
-// (index.css: .leaflet-bottom). Se mide con ResizeObserver: una vez por cambio de altura, no por
-// cuadro. Desde lg la hoja es una tarjeta a la izquierda y la variable no se usa.
+// Publica cuánto tapa la hoja inferior (components/HojaZona.jsx recogida, o la bienvenida del GPS) en
+// <html style="--hoja-alto"> para que, en el celular, la atribución de Leaflet suba y no quede tapada
+// (estilos/mapa.css: .leaflet-bottom). Se mide con ResizeObserver: una vez por cambio de altura, no por
+// cuadro. Desde lg "Tu zona" es una columna al lado del mapa y la variable no se usa.
 export function useAltoHoja(ref) {
   useEffect(() => {
     const el = ref.current;

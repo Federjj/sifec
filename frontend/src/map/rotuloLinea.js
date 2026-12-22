@@ -16,8 +16,9 @@ import { conMemoria, elegirLugares, medioTexto } from "./rotuloBusqueda";
 //     y en todo el texto, no más de 90°. La guía se suaviza antes (Chaikin, 2 pasadas): sus vértices
 //     cada ~120 m son quiebres que con el mapa alejado no dejaban lugar;
 //   - en el sentido que se lea de izquierda a derecha.
-// `dy` lo corre a un lado de la línea (negativo: arriba) y `clase` es la clase del texto. El del
-// río se ve solo desde zoom 13 (index.css: .rio-nombre por [data-zoom-banda]). Al quitar la guía
+// `dy` lo corre a un lado de la línea (negativo: arriba; -7 deja las letras justo sobre el borde blanco
+// del cauce fino) y `clase` es la clase del texto. El del Mashcón se ve desde zoom 13 y el de los ríos del
+// país (.nac) desde zoom 10 (estilos/mapa.css: .rio-nombre por [data-zoom-banda]). Al quitar la guía
 // del mapa (se apaga la capa o se vuelve a dibujar) se suelta el evento y se borra el texto.
 //
 // Costo: getPointAtLength es lo más caro de cada zoom y de cada arrastre (era la mitad del tiempo
@@ -66,7 +67,7 @@ export function rotuloLinea(
   map,
   latlngs,
   texto,
-  { evitar = [], pane = "rios", repetir = 2, lejosPx = 90, entrePx = 260, dy = -9, clase = "rio-nombre" } = {}
+  { evitar = [], pane = "rios", repetir = 2, lejosPx = 90, entrePx = 260, dy = -7, clase = "rio-nombre" } = {}
 ) {
   // noClip: el trazo entero (no solo la parte a la vista), así el largo y los lugares no saltan
   const guia = L.polyline(suavizar(latlngs), { pane, stroke: false, fill: false, interactive: false, noClip: true });

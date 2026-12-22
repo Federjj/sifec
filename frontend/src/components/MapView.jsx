@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import L from "leaflet";
 import { createBaseMap } from "@/map/baseMap";
-import { SVG } from "@/map/markers";
 import { bandaDeZoom, crearAcomodo, escalaDeZoom } from "@/map/acomodo";
 
 // Anfitrión del mapa: crea el mapa base y un L.layerGroup por capa. Cada capa se
@@ -16,7 +15,16 @@ import { bandaDeZoom, crearAcomodo, escalaDeZoom } from "@/map/acomodo";
 // listo, error o atrasada) para que la página marque el botón de capas y avise sobre el mapa;
 // `recarga` ({ id, vez }) vuelve a pedir una capa encendida (el "Reintentar" de ese aviso) y
 // `ocupado` pone aria-busy en el mapa mientras alguna capa encendida carga por primera vez.
+// El mapa base (las imágenes de fondo) avisa con onBase(estado), "listo" o "error", para que la página
+// quite su esqueleto (components/EsqMapa.jsx) o diga que no cargó.
 const REINTENTOS_MS = [5_000, 15_000, 60_000];
+// "listo" cuando termina su primera vista con al menos una imagen, o 3 s después de la primera (una
+// imagen que no termina de llegar no deja el esqueleto sobre las áreas de los avisos); "error" si a
+// los 15 s no llegó ninguna o si fallaron 6 sin que llegara ninguna (sin conexión, el servidor de
+// teselas caído o el dominio sin autorizar). Si después llega una, "listo" otra vez.
+const ESPERA_BASE_MS = 15_000;
+const ESPERA_TRAS_PRIMERA_MS = 3_000;
+const FALLAS_BASE = 6;
 
 // Un refresco que trae exactamente los mismos datos no vuelve a dibujar la capa: rehacer los 130
 // discos de los ríos o los 236 del pronóstico cada 10 o 30 min costaba ~100 ms de tirón (y cerraba
@@ -35,7 +43,7 @@ function huellaDe(datos, opcion) {
 
 // Márgenes para encuadrar algo en lo que queda libre del mapa: debajo de los chips de arriba
 // (data-tapa-mapa="arriba") que caen sobre la mitad central del ancho (ahí queda lo encuadrado; los
-// botones de las esquinas no cuentan) y encima del panel de estado (data-tapa-mapa="abajo").
+// botones de las esquinas no cuentan) y encima de la hoja de tu zona (data-tapa-mapa="abajo").
 function margenesLibres(map) {
   const m = map.getContainer().getBoundingClientRect();
   const [x0, x1] = [m.left + m.width * 0.25, m.right - m.width * 0.25];
@@ -59,16 +67,17 @@ function margenesLibres(map) {
 }
 
 // Panes de las áreas: el relleno de los avisos va en uno por nivel, con la transparencia en el
-// pane (dos amarillos superpuestos no se oscurecen); los bordes encima; las zonas que un río
-// podría afectar sobre los avisos (el toque cae en la zona, y su popup cita el aviso); el
-// nowcasting más arriba; los ríos resaltados sobre las demás líneas (overlayPane, 400) y debajo
-// de los marcadores: el halo y los afluentes, encima la faja marginal (casi toda cae dentro del
-// ancho del halo: debajo de él no se vería) y arriba el cauce con su nombre.
+// pane (dos amarillos superpuestos no se oscurecen): un tinte suave, del 14 al 18 % (desde zoom 13
+// estilos/mapa.css lo baja más); los bordes encima; las zonas que un río podría afectar sobre los
+// avisos (el toque cae en la zona, y su popup cita el aviso); el nowcasting más arriba; los ríos
+// resaltados sobre las demás líneas (overlayPane, 400) y debajo de los marcadores: el halo y los
+// afluentes, encima la faja marginal (casi toda cae dentro del ancho del halo: debajo de él no se
+// vería) y arriba el cauce con su nombre.
 const PANES = [
   ["areas", 350], // eventos El Niño pasados
-  ["aviso2", 350, 0.3],
-  ["aviso3", 351, 0.4],
-  ["aviso4", 352, 0.4],
+  ["aviso2", 350, 0.14],
+  ["aviso3", 351, 0.16],
+  ["aviso4", 352, 0.18],
   ["avisoBorde", 353],
   ["zonaRio", 356],
   ["nowcast", 380],
@@ -77,7 +86,19 @@ const PANES = [
   ["rioCauce", 412],
 ];
 
-export default function MapView({ layers, visible, opciones = {}, focus, userPos, onNota, onEstado, recarga, ocupado = false, localidadUsuario }) {
+export default function MapView({
+  layers,
+  visible,
+  opciones = {},
+  focus,
+  userPos,
+  onNota,
+  onEstado,
+  onBase,
+  recarga,
+  ocupado = false,
+  localidadUsuario,
+}) {
   const elRef = useRef(null);
   const ctxRef = useRef(null);
   const userMkRef = useRef(null);
@@ -85,6 +106,8 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
   onNotaRef.current = onNota;
   const onEstadoRef = useRef(onEstado);
   onEstadoRef.current = onEstado;
+  const onBaseRef = useRef(onBase);
+  onBaseRef.current = onBase;
 
   // init (una vez)
   useEffect(() => {
@@ -95,7 +118,7 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
       pane.style.zIndex = z;
       if (opacidad != null) pane.style.opacity = opacidad;
     }
-    // tamaño de insignias y discos por zoom (index.css: [data-escala]) y grosor de los ríos
+    // tamaño de insignias y discos por zoom (estilos/mapa.css: [data-escala]) y grosor de los ríos
     // resaltados y qué se ve de sus zonas ([data-zoom-banda])
     const escala = () => {
       const el = map.getContainer();
@@ -105,7 +128,7 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
     escala();
     map.on("zoomend", escala);
     // un <details> que se abre o se cierra dentro de un popup cambia su alto; y con un popup
-    // abierto, en pantallas angostas los chips de arriba se apartan (index.css: html[data-popup])
+    // abierto, en pantallas angostas los chips de arriba se apartan (estilos/popups.css: html[data-popup])
     map.on("popupopen", ({ popup }) => {
       document.documentElement.dataset.popup = "";
       popup
@@ -142,8 +165,42 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
       },
     };
     ctxRef.current = ctx;
+
+    // El mapa base: su esqueleto se va cuando termina la primera vista o a los 3 s de la primera imagen
+    // (Leaflet avisa "load" también si todas fallaron: por eso cuenta las que llegaron). Solo se avisa
+    // si cambia.
+    let estadoBase = "cargando";
+    let llegadas = 0;
+    let fallas = 0;
+    let trasPrimera;
+    const avisarBase = (estado) => {
+      if (!ctx.vivo || estado === estadoBase) return;
+      estadoBase = estado;
+      onBaseRef.current?.(estado);
+    };
+    base.teselas.on({
+      tileload: () => {
+        llegadas++;
+        if (estadoBase === "error") avisarBase("listo"); // volvió la conexión
+        else if (llegadas === 1) trasPrimera = setTimeout(() => avisarBase("listo"), ESPERA_TRAS_PRIMERA_MS);
+      },
+      tileerror: () => {
+        fallas++;
+        if (!llegadas && fallas >= FALLAS_BASE) avisarBase("error");
+      },
+      load: () => {
+        if (llegadas) avisarBase("listo");
+      },
+    });
+    // a los 15 s, lo que haya: con alguna imagen (y otras que no terminan de llegar) el mapa se ve
+    const esperaBase = setTimeout(() => {
+      if (estadoBase === "cargando") avisarBase(llegadas ? "listo" : "error");
+    }, ESPERA_BASE_MS);
+
     return () => {
       ctx.vivo = false;
+      clearTimeout(esperaBase);
+      clearTimeout(trasPrimera);
       observador?.disconnect();
       Object.values(ctx.timers).forEach(clearInterval);
       ctx.acomodo.destruir();
@@ -153,7 +210,7 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
     };
   }, []); // las capas son constantes (map/layers/index.js)
 
-  // tu localidad: su disco lleva aro negro y su nombre siempre se ve
+  // tu localidad: su disco lleva aro azul marino y su nombre siempre se ve
   useEffect(() => {
     ctxRef.current?.acomodo.usuario(localidadUsuario ?? null);
   }, [localidadUsuario]);
@@ -201,7 +258,7 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
     else map.setView([focus.lat, focus.lon], focus.zoom ?? map.getZoom());
   }, [focus]);
 
-  // marcador de "tu ubicación"
+  // marcador de "tu ubicación": el punto azul (estilos/mapa.css .mkself, 18 px, su aro lo dibuja el CSS)
   useEffect(() => {
     const map = ctxRef.current?.map;
     if (!map) return;
@@ -211,14 +268,10 @@ export default function MapView({ layers, visible, opciones = {}, focus, userPos
     }
     if (userPos) {
       userMkRef.current = L.marker(userPos, {
-        icon: L.divIcon({
-          className: "",
-          html: `<div class="mkself">${SVG.nav}</div>`,
-          iconSize: [32, 32],
-          iconAnchor: [16, 16],
-        }),
+        icon: L.divIcon({ className: "", html: '<div class="mkself"></div>', iconSize: [18, 18], iconAnchor: [9, 9], popupAnchor: [0, -10] }),
         zIndexOffset: 1000,
       })
+        .on("add", (e) => e.target.getElement()?.setAttribute("aria-label", "Tu ubicación"))
         .addTo(map)
         .bindPopup("Tu ubicación");
     }

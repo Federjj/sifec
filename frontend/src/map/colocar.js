@@ -1,9 +1,11 @@
 // Acomodo en pantalla de las insignias de los avisos, los discos del pronóstico y los discos de los
 // ríos (puro: sin Leaflet; lo usa map/acomodo.js con las posiciones en píxeles de la vista actual).
 //
-// items: [{id, x, y, w, h, prioridad, tipo:"usuario"|"rio"|"insignia"|"rombo"|"disco", clave?, candidatos?:[{dx,dy}], rotulo?:{w,h}, fuerte?, vigilado?}]
+// items: [{id, x, y, w, h, prioridad, tipo:"usuario"|"rio"|"insignia"|"rombo"|"disco", clave?, candidatos?:[{dx,dy}], rotulo?:{w,h}, fuerte?, vigilado?, chipJunto?:{w,h}}]
 //   tipo "rio": disco de una estación de río; `fuerte` = en alerta o emergencia (ANA); `vigilado` =
 //   el río tiene mapa de zonas (no pasa a punto si puede correrse).
+//   tipo "insignia": `chipJunto` = lo que crece su caja si junta otro aviso (otra `clave`) y su chip
+//   pasa a decir "N avisos": el ancho de ese chip y el alto que le falta (0 si ya tenía uno).
 //   tipo "rombo": desborde pasado (layers/desbordes.js); nunca se oculta.
 // devuelve Map id -> {estado:"visible"|"punto"|"oculto"|"fusionado", dx, dy, en?, fusionados:[ids], rotulo:"der"|"izq"|"arr"|"aba"|null}
 //
@@ -34,7 +36,8 @@
 // insignias y los rótulos las evitan (un disco bajo un panel igual queda tapado: no se toca).
 // `fijos` (opcional): cajas {x, y, w, h} de los marcadores de otras capas (estaciones, desbordes...);
 // un disco encima pasa a punto y los rótulos los evitan (las insignias de los avisos no se mueven).
-const SEPARACION_ROTULO = 18; // del centro del disco al borde del rótulo (el CSS usa lo mismo)
+// Las distancias de los rótulos son las de estilos/mapa.css (.loc-rot, .rio-rot --sep y --sepv).
+const SEPARACION_ROTULO = 18; // del centro del disco del pronóstico al borde de su rótulo
 
 const porPrioridad = (a, b) => b.prioridad - a.prioridad;
 // lugares alrededor de un rombo tapado: arriba, derecha, abajo, izquierda y diagonales, a 30, 40 y 52 px
@@ -55,13 +58,13 @@ export function colocar(items, { margen = 2, ancho = Infinity, obstaculos = [], 
   const cabe = (c) => c.x - c.w / 2 >= 0 && c.x + c.w / 2 <= ancho;
   const cajaRotulo = (it, r, lado) => {
     const tipo = it.tipo === "rio" ? "rotulo-rio" : "rotulo";
-    // arriba o abajo (solo ríos): centrado, a 4 px del borde del disco (el CSS usa lo mismo)
+    // arriba o abajo (solo ríos): centrado, a 4 px del borde del disco (--sepv: 17 px del centro a
+    // escala local)
     if (lado === "arr" || lado === "aba") {
       const cy = it.y + r.dy + (lado === "aba" ? 1 : -1) * (it.h / 2 + 4 + it.rotulo.h / 2);
       return { x: it.x + r.dx, y: cy, w: it.rotulo.w, h: it.rotulo.h, id: `${it.id}:rotulo`, tipo };
     }
-    // el disco de río mide hasta 40 px: su rótulo empieza a 6 px de su borde (26 px a escala local;
-    // el CSS usa lo mismo)
+    // el rótulo de un río empieza a 6 px del borde de su disco (--sep: 19 px del centro a escala local)
     const sep = it.tipo === "rio" ? it.w / 2 + 6 : SEPARACION_ROTULO;
     const cx = it.x + r.dx + (lado === "der" ? 1 : -1) * (sep + it.rotulo.w / 2);
     return { x: cx, y: it.y + r.dy, w: it.rotulo.w, h: it.rotulo.h, id: `${it.id}:rotulo`, tipo };
@@ -118,6 +121,15 @@ export function colocar(items, { margen = 2, ancho = Infinity, obstaculos = [], 
       r.estado = "fusionado";
       r.en = otra.id;
       res.get(otra.id).fusionados.push(it.id);
+      // con otro aviso junto, su chip dice "N avisos" (map/acomodo.js juntar): su caja crece hasta
+      // cubrirlo, y lo que se coloca después no queda debajo del chip
+      const base = insignias.find((i) => i.id === otra.id);
+      if (base?.chipJunto && it.clave !== base.clave && !otra.conChip) {
+        otra.y += base.chipJunto.h / 2;
+        otra.h += base.chipJunto.h;
+        otra.w = Math.max(otra.w, base.chipJunto.w);
+        otra.conChip = true;
+      }
       continue;
     }
     let lugar = libreInsignia(c) ? { dx: 0, dy: 0 } : (it.candidatos ?? []).find((d) => libreInsignia(caja(it, d.dx, d.dy)));
@@ -212,5 +224,16 @@ export function colocar(items, { margen = 2, ancho = Infinity, obstaculos = [], 
   return res;
 }
 
-// Ancho de un rótulo "Cajamarca 21°/10°" en píxeles (aproximado: 7 px por letra más el relleno).
-export const anchoRotulo = (texto) => 7 * texto.length + 26;
+// Ancho de un rótulo en píxeles (texto suelto con contorno blanco, sin caja), aproximado por letra:
+// Geist mide unos 0,52 em por letra («Cajamarca 21°/10°» a 12 px, 105 px); 0,55 em y 8 px dejan aire
+// para el contorno y los nombres con letras anchas. `px`: el tamaño de la letra (estilos/mapa.css).
+export const anchoRotulo = (texto, px = 12) => 0.55 * px * texto.length + 8;
+
+// Ancho del rótulo de dos líneas de un río (estilos/mapa.css .rio-rot) a partir de su texto en una
+// línea, «río · estado» o «río · estado medida» (layers/rios.js): arriba el río en 12 px, abajo lo
+// demás en 11; manda la más larga.
+export function anchoRotuloRio(texto) {
+  const i = texto.lastIndexOf(" · ");
+  if (i < 0) return anchoRotulo(texto);
+  return Math.max(anchoRotulo(texto.slice(0, i)), anchoRotulo(texto.slice(i + 3), 11));
+}

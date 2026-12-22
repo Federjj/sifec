@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Deja un .gz al lado de cada .js/.css/.svg/.json/.html del build que pese 1 KB o más: nginx lo sirve
@@ -21,6 +21,9 @@ function precomprimir() {
       salida = c.build.outDir;
     },
     closeBundle() {
+      // Rollup llama a closeBundle también cuando el build falla antes de escribir: sin la carpeta de
+      // salida, el "no existe" de aquí tapaba el error verdadero (un import roto, por ejemplo).
+      if (!existsSync(salida)) return;
       const archivos = [];
       const recorrer = (dir) => {
         for (const n of readdirSync(dir)) {

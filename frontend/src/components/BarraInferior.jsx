@@ -1,51 +1,50 @@
 import { NavLink } from "react-router-dom";
-import { Map, MessageSquare, TriangleAlert, User, Users } from "lucide-react";
+import { CircleUser, Map, MessageCircle, TriangleAlert, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSesion } from "@/hooks/useSesion";
 
 const PESTANAS = [
   { to: "/", label: "Mapa", Icon: Map, end: true },
-  { to: "/alertas", label: "Alertas", Icon: TriangleAlert, badge: true },
+  { to: "/alertas", label: "Alertas", Icon: TriangleAlert, contador: true },
   { to: "/comunidad", label: "Comunidad", Icon: Users },
-  { to: "/chat", label: "Chat", Icon: MessageSquare },
-  { to: "/cuenta", label: "Cuenta", Icon: User },
+  { to: "/chat", label: "Chat", Icon: MessageCircle },
+  { to: "/cuenta", label: "Cuenta", Icon: CircleUser },
 ];
 
-// Barra de navegación de 5 pestañas para pantallas más angostas que md (donde no hay barra
-// lateral): 56 px de alto, debajo del mapa (no lo tapa ni tapa el panel de estado), con el
-// contador de alertas y, con sesión, el nombre de la persona en la pestaña Cuenta. Etiquetas de
-// 12 px; el contador en la escala neutra (el rojo y el naranja son de los niveles), con un aro del
-// color del fondo para separarlo de la pastilla de la pestaña activa.
+// Barra de navegación de 5 pestañas para pantallas más angostas que md (donde no hay barra lateral): 56
+// px más el margen seguro del teléfono, debajo del mapa. La pestaña activa se dice con la tinta y una
+// superficie suave detrás del ícono. El contador de alertas del país va en el azul de la marca (el rojo
+// y el naranja son de los niveles), con un aro del color del fondo que lo separa del ícono.
 export default function BarraInferior({ alertCount = 0 }) {
   const { conSesion, nombre } = useSesion();
   return (
     <nav
       aria-label="Secciones"
-      className="flex h-14 flex-none items-stretch border-t border-border bg-background pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="flex h-[calc(3.5rem+env(safe-area-inset-bottom))] flex-none items-stretch border-t border-border bg-card pb-[env(safe-area-inset-bottom)] md:hidden"
     >
-      {PESTANAS.map(({ to, label, Icon, end, badge }) => (
+      {PESTANAS.map(({ to, label, Icon, end, contador }) => (
         <NavLink
           key={to}
           to={to}
           end={end}
           className={({ isActive }) =>
             cn(
-              "relative flex flex-1 flex-col items-center justify-center gap-1 text-xs font-medium leading-none",
+              "relative flex flex-1 flex-col items-center justify-center gap-0.5 text-xs font-medium leading-4 transition-colors duration-rapida",
               isActive ? "text-foreground" : "text-muted-foreground"
             )
           }
         >
           {({ isActive }) => (
             <>
-              <span className={cn("grid h-7 w-12 place-items-center rounded-full", isActive && "bg-primary text-primary-foreground")}>
-                <Icon className="h-[18px] w-[18px]" />
+              <span className={cn("relative grid h-7 w-12 place-items-center rounded-full transition-colors duration-rapida", isActive && "bg-foreground/[0.07]")}>
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                {contador && alertCount > 0 && (
+                  <span className="absolute left-7 top-0 h-4 min-w-4 rounded-full bg-primary px-1 text-center text-[11px] font-medium leading-4 tabular-nums text-primary-foreground ring-2 ring-card">
+                    {alertCount}
+                  </span>
+                )}
               </span>
               <span className="max-w-[4.5rem] truncate">{to === "/cuenta" && conSesion && nombre ? nombre : label}</span>
-              {badge && alertCount > 0 && (
-                <span className="absolute left-1/2 top-0.5 ml-2 h-5 min-w-5 rounded-full bg-foreground px-1.5 text-center text-xs font-medium leading-5 tabular-nums text-background ring-2 ring-background">
-                  {alertCount}
-                </span>
-              )}
             </>
           )}
         </NavLink>

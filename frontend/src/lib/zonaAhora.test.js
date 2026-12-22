@@ -218,7 +218,7 @@ test("titular: degradaciones (sin datos, error, fuente caída, sin cobertura)", 
   // sin cobertura: nunca verde
   const nada = titularCorto({ ...P_CALMA, nivelLocal: "sin_dato" }, [], "Madre de Dios");
   assert.equal(nada.nivel, "sin_dato");
-  assert.match(nada.texto, /todavía no vigila/);
+  assert.equal(nada.texto, "En Madre de Dios, SIFEC no tiene ríos con nivel de alerta ni estaciones de lluvia que pueda revisar.");
   // calma sin río vigilado
   assert.equal(titularCorto(P_CALMA, [], "Lima").texto, "Tranquilo en Lima: no hay alertas de ríos ni avisos de SENAMHI.");
 });
@@ -492,7 +492,7 @@ test("rios1: el medidor usa la estación más cercana con nivel de alerta, no la
   assert.equal(z.principal.rio.estacion_ana, "Taruca");
   assert.equal(z.medidor.c.estacion, "Taruca");
   assert.ok(z.medidor.km > 12 && z.medidor.km < 15);
-  assert.equal(z.caudal.estacion, "Taruca"); // la forma de antes, para StatusPanel
+  assert.equal(z.caudal.estacion, "Taruca"); // la forma de antes, para PanelZona
   assert.equal(z.nivel, "normal");
   assert.equal(z.titular.texto, "Tranquilo en Huánuco: el río Huallaga está tranquilo y no hay avisos de SENAMHI.");
   // a ~33 km de Tingo María, sobre el río: la estación más cercana se nombra con su distancia
@@ -677,12 +677,22 @@ test("alertas2: el aviso de lluvia vale donde está la persona (dentroDe), solo 
   const fuera = calcularZona({ p, trazados: [], origen: LIMA, depto: "Lima", ciudad: "Lima", avisos: [naranjaOeste], ahora: AHORA });
   assert.equal(fuera.nivel, "normal");
   assert.equal(fuera.titular.texto, "Tranquilo en Lima: no hay alertas de ríos y el aviso de SENAMHI por lluvias no cubre el centro de la ciudad.");
-  // con los avisos de SENAMHI sin leer en la última revisión, la calma no afirma nada de los avisos
-  // (el aviso conocido sigue como contexto y la nota dice que no se pudieron leer)
+  // con los avisos de SENAMHI sin leer en la última revisión no hay calma (la app: Semaforo.nivelZona): el
+  // titular dice qué falló y lo que se sabe de los ríos, y el aviso conocido sigue como contexto
   const salud = { avisos: { ts: AHORA.toISOString(), ok: false, fallas: ["tabla"], desde: null } };
   const caidos = calcularZona({ p: { ...p, salud }, trazados: [], origen: LIMA, depto: "Lima", ciudad: "Lima", avisos: [naranjaOeste], ahora: AHORA });
-  assert.equal(caidos.titular.texto, "Tranquilo en Lima: no hay alertas de ríos.");
+  assert.equal(caidos.nivel, "sin_dato");
+  assert.equal(caidos.etiqueta, "Sin datos");
+  assert.equal(caidos.titular.origen, "fuente_caida");
+  assert.equal(
+    caidos.titular.texto,
+    "SIFEC no pudo leer los avisos de SENAMHI en su última revisión (hoy 02:00): puede haber avisos nuevos que no se muestran. " +
+      "En Lima, ANA no tiene estaciones de ríos con nivel de alerta; SIFEC revisa la lluvia de sus estaciones de SENAMHI."
+  );
   assert.equal(caidos.chips.at(-1).clave, "contexto");
+  // una falla menor (una parte no se leyó) mantiene la calma, pero no afirma nada de los avisos
+  const menor = calcularZona({ p: { ...p, salud: { avisos: { ...salud.avisos, fallas: ["lluvia24h"] } } }, trazados: [], origen: LIMA, depto: "Lima", ciudad: "Lima", avisos: [naranjaOeste], ahora: AHORA });
+  assert.equal(menor.titular.texto, "Tranquilo en Lima: no hay alertas de ríos.");
   // sin el polígono que explica el nivel del departamento, se mantiene el del departamento
   assert.equal(calcularZona({ p, trazados: [], origen: LIMA, depto: "Lima", avisos: [amarilloAqui], ahora: AHORA }).nivel, "alerta");
   // sin ríos medidos (forma vieja de p, sin nivelSinAvisos) no se pinta verde
@@ -769,10 +779,9 @@ test("rios16 y unslop1: artículo de la quebrada, rótulos en tipo oración y te
   const quebrada = { ...RIO, nombre: "Quebrada Ingenio", trazado: true };
   assert.equal(chipsDistancia({ metrosRio: 2_000, zona: null }, quebrada)[0].despues, " de la quebrada Ingenio (trazo de ANA)");
   for (const t of Object.values(ETIQUETA_NIVEL)) assert.notEqual(t, t.toUpperCase());
-  assert.equal(TONOS.alerta.sobre, "#1F2937");
-  assert.equal(TONOS.sin_dato.sobre, "#1F2937");
+  // texto oscuro sobre los rellenos claros; blanco solo sobre el rojo
+  for (const n of ["normal", "aviso", "alerta", "sin_dato"]) assert.equal(TONOS[n].sobre, "#171717");
   assert.equal(TONOS.emergencia.sobre, "#FFFFFF");
-  assert.equal(TONOS.alerta.relleno, "#F58E27"); // los rellenos no cambian (decisión pendiente)
 });
 
 test("río medido hoy sin nivel de alerta de ANA: no se dice 'sin ríos' ni 'Sin datos' mientras carga", () => {
@@ -813,11 +822,22 @@ test("fuentes y notas: la hora de los ríos es la de la medición; las fuentes c
   assert.deepEqual(notasZona({ fallasFuentes: fallas }), ["SIFEC no pudo leer los avisos de SENAMHI.", "ANA no respondió en la última actualización."]);
   assert.equal(notasZona({ fallasFuentes: fallas }, { hayRio: true }).length, 3);
   assert.deepEqual(notasZona({}), []);
-  // con los avisos de SENAMHI sin leer, la calma no afirma "no hay avisos"
+  // con los avisos de SENAMHI sin leer no hay calma: el titular dice qué falló y lo que se sabe de los ríos
+  // (la app: Semaforo.fraseZona), y la nota no lo repite
   const salud = { avisos: { ts: "2026-12-18T19:48:00Z", ok: false, fallas: ["tabla"], desde: null } };
-  const z = calcularZona({ p: { ...P_CALMA, salud, fallasFuentes: fallas.slice(0, 1) }, rios: [MASHCON_V], trazados: [], caudales: [CAUDAL], origen: [-7.16, -78.498], depto: "Cajamarca", ahora: AHORA });
-  assert.equal(z.titular.texto, "Tranquilo en Cajamarca: el río Mashcón está tranquilo.");
-  assert.deepEqual(z.notas, ["SIFEC no pudo leer los avisos de SENAMHI."]);
+  const mashcon = { ...CAUDAL, departamento: "Cajamarca" };
+  const z = calcularZona({ p: { ...P_CALMA, salud, fallasFuentes: fallas.slice(0, 1) }, rios: [MASHCON_V], trazados: [], caudales: [mashcon], origen: [-7.16, -78.498], depto: "Cajamarca", ahora: AHORA });
+  assert.equal(z.nivel, "sin_dato");
+  assert.equal(z.titular.origen, "fuente_caida");
+  assert.equal(
+    z.titular.texto,
+    "SIFEC no pudo leer los avisos de SENAMHI. Ningún río de ANA está en alerta en Cajamarca: su estación con nivel de alerta, medida en las últimas 30 horas, no lo pasa."
+  );
+  assert.deepEqual(z.notas, []);
+  // con una falla menor el río medido sigue sosteniendo la calma, sin "no hay avisos"
+  const menor = { avisos: { ...salud.avisos, fallas: ["lluvia24h"] } };
+  const m = calcularZona({ p: { ...P_CALMA, salud: menor }, rios: [MASHCON_V], trazados: [], caudales: [mashcon], origen: [-7.16, -78.498], depto: "Cajamarca", ahora: AHORA });
+  assert.equal(m.titular.texto, "Tranquilo en Cajamarca: el río Mashcón está tranquilo.");
 });
 
 // ---------------------------------------------------------------------------
@@ -835,8 +855,9 @@ const avisoSobreLima = (nivel) => ({
   geojson: { type: "Polygon", coordinates: [[[-77.1, -12.2], [-76.9, -12.2], [-76.9, -11.9], [-77.1, -11.9], [-77.1, -12.2]]] },
 });
 
-test("ANA atrasada (salud): una lectura vale 6 h, no 30, y la tarjeta dice que ANA no envía datos", () => {
-  assert.equal(LECTURA_ATRASADA_H, 6);
+test("ANA atrasada (salud): una lectura vale 3 h, no 30, y la tarjeta dice que ANA no envía datos", () => {
+  // la ventana del titular del servidor con ANA caída (titular.py FRESCO_H)
+  assert.equal(LECTURA_ATRASADA_H, 3);
   const chosica10 = lecturaDeHace(CHOSICA, 10);
   const trazados = riosTrazados(aligerar([RIMAC]), [chosica10], [], [], { conSinLectura: true });
   // con ANA al día, una lectura de hace 10 h vale (la ventana es de 30 h)
@@ -861,6 +882,13 @@ test("ANA atrasada (salud): una lectura vale 6 h, no 30, y la tarjeta dice que A
   const conBandera = calcularZona({ p: { ...P_LIMA, anaAtrasada: true }, trazados, caudales: [chosica10], origen: LIMA, depto: "Lima", ahora: AHORA });
   assert.equal(conBandera.nivel, "sin_dato");
   assert.match(conBandera.titular.texto, /\(último dato del río: .+\)\.$/); // otra medición que la más nueva del país
+  // una de hace 4 h tampoco vale con ANA atrasada (con la ventana de 6 h la tarjeta seguía en verde); al día, sí
+  const chosica4 = lecturaDeHace(CHOSICA, 4);
+  const trazados4 = riosTrazados(aligerar([RIMAC]), [chosica4], [], [], { conSinLectura: true });
+  const z4 = calcularZona({ p: { ...P_LIMA, anaAtrasada: true }, trazados: trazados4, caudales: [chosica4], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(z4.nivel, "sin_dato");
+  assert.equal(z4.medidor.fresca, false);
+  assert.equal(calcularZona({ p: P_LIMA, trazados: trazados4, caudales: [chosica4], origen: LIMA, depto: "Lima", ahora: AHORA }).nivel, "normal");
 });
 
 test("avisos hidrológicos sin ubicar: se espera la tabla de estaciones; si falló, cuentan como 'atentos' y lo dicen", () => {
@@ -1259,12 +1287,430 @@ test("lo que viene: una línea con la previsión de SENAMHI si sube el nivel de 
   assert.equal(proximaZona({ avisos: [{ ...manana, inicio: EN(80) }], origen: LIMA, depto: "Lima", ahora: AHORA }), null);
 });
 
-test("ANA sin enviar datos: el estado del río vigilado se recalcula con la ventana de 6 h (una lectura de hace 8 h no es 'sin señales')", () => {
-  const c = lecturaDeHace(CAUDAL, 8);
+test("ANA sin enviar datos: el estado del río vigilado se recalcula con la ventana de 3 h (una lectura de hace 4 h no es 'sin señales')", () => {
+  const c = lecturaDeHace(CAUDAL, 4);
   const vig = { rio: RIO, estado: estadoZona({ caudal: c, ahora: AHORA }), senal: { avisos_lluvia: [], lluvia_cuenca: [], avisos_hidro: [] } };
   assert.equal(vig.estado.sinMedicion, false); // con la de 30 h, vale
   const z = calcularZona({ p: { ...P_CALMA, anaAtrasada: true }, rios: [vig], trazados: [], caudales: [c], origen: [-7.16, -78.498], depto: "Cajamarca", ahora: AHORA });
   assert.equal(z.principal.estado.sinMedicion, true);
   assert.equal(z.principal.estado.t, null);
   assert.notEqual(z.nivel, "normal");
+});
+
+// ---------------------------------------------------------------------------
+// Ríos de ANA de la zona en el orden de la app (dominio/Semaforo.kt RiosZona): la lluvia sola sostiene la
+// calma solo sin estaciones de ANA, una estación de nivel bajo no es cobertura, los lectores de SENAMHI
+// caídos quitan la calma y una lectura vale 30 h
+// ---------------------------------------------------------------------------
+import { LECTURA_VIGENTE_H, fraseRios, momentoLectura, riosZona } from "./zonaAhora.js";
+import { anaAtrasada, coberturaRios, fallasDeSalud } from "./salud.js";
+
+// Loreto (CASO7 de la app): Enapu vigila la vaciante (su nivel de emergencia, 105, queda bajo el de alerta, 106)
+const ENAPU = { estacion: "Enapu", rio: "Amazonas", departamento: "Loreto", fecha: HOY, hora: "01:00", valor: 108.2, umbral_alerta: 106, umbral_emergencia: 105 };
+const IQUITOS = [-3.7491, -73.2538];
+const CHOSICA_LIMA = { ...CHOSICA, departamento: "Lima" };
+const SIN_UMBRAL = { ...CHOSICA, umbral_alerta: null, umbral_emergencia: null };
+const LEJOS_DEL_RIMAC = [-12.5, -76.0];
+// usePanorama con la forma nueva: sin estaciones de ANA medidas y con la lluvia de 3 estaciones revisada
+const P_NUEVA = {
+  ...P_CALMA, frescura: null, riosConocidos: 0, riosConDato: 0, riosMedidos: 0, riosBajas: 0, nivelSinAvisos: "normal",
+  lluviaZona: { estaciones: 3, revisada: true, cargando: false },
+};
+
+test("riosZona: el orden de la app (cubiertos, ANA sin datos, solo nivel bajo, sin nivel de alerta, sin estaciones)", () => {
+  const base = { depto: "Lima", ahora: AHORA };
+  assert.equal(LECTURA_VIGENTE_H, 30);
+  // la consulta de caudales falló (una falla de SIFEC, no de ANA) o todavía no llega
+  const sinLeer = riosZona({ ...base, estadoCaudales: "error", caudales: [CHOSICA_LIMA] });
+  assert.equal(sinLeer.estado, "sin_leer");
+  assert.equal(sinLeer.cobertura, null);
+  assert.equal(riosZona({ ...base, estadoCaudales: "cargando" }).estado, "pendientes");
+  // una estación del departamento con nivel de alerta medida en la ventana
+  const cub = riosZona({ ...base, caudales: [lecturaDeHace(CHOSICA_LIMA, 2)] });
+  assert.deepEqual([cub.estado, cub.cobertura, cub.conocidos, cub.medidos, cub.ventanaH], ["cubiertos", 1, 1, 1, 30]);
+  // la ventana: 30 h (una estación diaria: la de ayer vale hasta que llega la de hoy; de hace 29 h vale, de
+  // hace 31 h no) y 3 h con ANA sin enviar datos (LECTURA_ATRASADA_H)
+  assert.equal(riosZona({ ...base, caudales: [lecturaDeHace(CHOSICA_LIMA, 25)] }).estado, "cubiertos");
+  assert.equal(riosZona({ ...base, caudales: [lecturaDeHace(CHOSICA_LIMA, 29)] }).estado, "cubiertos");
+  const vieja = riosZona({ ...base, caudales: [lecturaDeHace(CHOSICA_LIMA, 31)] });
+  assert.equal(vieja.estado, "ana_sin_datos");
+  assert.equal(vieja.ultima, momentoLectura(lecturaDeHace(CHOSICA_LIMA, 31)));
+  assert.equal(riosZona({ ...base, caudales: [lecturaDeHace(CHOSICA_LIMA, 4)], ventanaH: LECTURA_ATRASADA_H }).estado, "ana_sin_datos");
+  assert.equal(riosZona({ ...base, caudales: [lecturaDeHace(CHOSICA_LIMA, 2)], ventanaH: LECTURA_ATRASADA_H }).estado, "cubiertos");
+  // un río con trazo y estaciones de ANA que no midieron: ANA no envía datos, aunque caudal_actual llegue vacía
+  const trazados = riosTrazados(aligerar([RIMAC]), [], [], [], { conSinLectura: true });
+  const sinDatos = riosZona({ ...base, trazados });
+  assert.deepEqual([sinDatos.estado, sinDatos.conocidos, sinDatos.medidos], ["ana_sin_datos", 1, 0]);
+  // lo que usePanorama ya contó manda (riosConocidos con el historial de lectura_caudal, riosConDato)
+  assert.equal(riosZona({ ...base, conocidos: 12, cobertura: 0 }).estado, "ana_sin_datos");
+  assert.equal(riosZona({ ...base, conocidos: 12, cobertura: 3 }).estado, "cubiertos");
+  // Loreto: solo midió la estación de vaciante
+  const loreto = riosZona({ depto: "Loreto", caudales: [ENAPU], ahora: AHORA });
+  assert.deepEqual([loreto.estado, loreto.cobertura, loreto.conocidos, loreto.medidos], ["solo_bajas", 0, 1, 1]);
+  assert.equal(riosZona({ depto: "Loreto", caudales: [ENAPU], cobertura: 0, bajas: 1, ahora: AHORA }).estado, "solo_bajas");
+  // sin medir: ANA no envía datos
+  assert.equal(riosZona({ depto: "Loreto", caudales: [{ ...ENAPU, valor: null }], ahora: AHORA }).estado, "ana_sin_datos");
+  // midió una estación de un río del departamento, pero sin nivel de alerta
+  const sinUmbral = riosTrazados(aligerar([RIMAC]), [SIN_UMBRAL], [], []);
+  assert.equal(riosZona({ ...base, trazados: sinUmbral }).estado, "sin_umbral");
+  // sin nada medido, mientras los cauces o los ríos vigilados llegan (o si fallaron) no se sabe qué ríos hay
+  assert.equal(riosZona({ ...base, estadoListas: "cargando" }).estado, "pendientes");
+  assert.equal(riosZona({ ...base, estadoListas: "error" }).estado, "sin_leer");
+  assert.equal(riosZona(base).estado, "sin_estaciones");
+  // un río de otro departamento no cuenta
+  assert.equal(riosZona({ depto: "Ica", trazados, ahora: AHORA }).estado, "sin_estaciones");
+});
+
+test("fraseRios: los textos de la app, «medida en las últimas 30 horas» (3 con ANA atrasada)", () => {
+  const f = (estado, extra = {}, opciones = {}) => fraseRios({ estado, ventanaH: 30, cobertura: 0, ...extra }, { depto: "Lima", ahora: AHORA, ...opciones });
+  assert.equal(f("cubiertos", { cobertura: 1 }), "Ningún río de ANA está en alerta en Lima: su estación con nivel de alerta, medida en las últimas 30 horas, no lo pasa.");
+  // sin ventanaH, la de siempre
+  assert.equal(fraseRios({ estado: "cubiertos", cobertura: 1 }, { depto: "Lima" }), f("cubiertos", { cobertura: 1 }));
+  assert.equal(
+    f("cubiertos", { cobertura: 4, ventanaH: 3 }),
+    "Ningún río de ANA está en alerta en Lima: ninguna de sus 4 estaciones con nivel de alerta, medidas en las últimas 3 horas, lo pasa."
+  );
+  assert.equal(f("sin_leer"), "No se pudieron leer los ríos de ANA de Lima: no se puede decir que los ríos estén normales.");
+  assert.equal(f("pendientes"), "Aún se están leyendo los ríos de ANA de Lima.");
+  const el18 = new Date("2026-12-18T15:00:00-05:00");
+  assert.equal(f("ana_sin_datos", {}, { anaDesde: "2026-12-02T17:00:00Z", ahora: el18 }), "En Lima: ANA no envía mediciones de sus ríos desde el 2 dic.");
+  assert.equal(f("ana_sin_datos", { ultima: "2026-12-02T17:00:00Z" }, { ahora: el18 }), "En Lima: ANA no envía mediciones de sus ríos desde el 2 dic.");
+  assert.equal(f("ana_sin_datos"), "En Lima: ANA no envía mediciones de sus ríos.");
+  // con la ingesta de SIFEC detenida la falla es nuestra: desde su última vuelta, nunca "ANA no envía"
+  assert.equal(
+    f("ana_sin_datos", { sifecDetenido: true, sifecDesde: "2026-12-18T19:00:00Z", ultima: "2026-12-02T17:00:00Z" }, { ahora: el18 }),
+    "En Lima: SIFEC no actualiza los ríos de ANA desde las 14:00."
+  );
+  assert.equal(f("ana_sin_datos", { sifecDetenido: true }), "En Lima: SIFEC no actualiza los ríos de ANA.");
+  assert.equal(
+    f("solo_bajas"),
+    "En Lima, las estaciones de ANA medidas en las últimas 30 horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales."
+  );
+  assert.equal(
+    f("sin_umbral"),
+    "En Lima, ANA no tiene estaciones con nivel de alerta medidas en las últimas 30 horas: no se puede decir que los ríos estén normales."
+  );
+  const lluvia = (x) => ({ lluvia: { cuenta: false, estaciones: 0, leida: true, cargando: false, ...x } });
+  assert.equal(
+    f("sin_estaciones", {}, lluvia({ cuenta: true, estaciones: 1 })),
+    "En Lima, ANA no tiene estaciones de ríos con nivel de alerta; SIFEC revisa la lluvia de su estación de SENAMHI."
+  );
+  assert.equal(
+    f("sin_estaciones", {}, lluvia({ cuenta: true, estaciones: 3 })),
+    "En Lima, ANA no tiene estaciones de ríos con nivel de alerta; SIFEC revisa la lluvia de sus 3 estaciones de SENAMHI."
+  );
+  assert.equal(
+    f("sin_estaciones", {}, lluvia({ leida: false })),
+    "En Lima no se pudo revisar la lluvia de las estaciones de SENAMHI, y ANA no tiene estaciones de ríos con nivel de alerta."
+  );
+  // la lluvia todavía no llega: no es "no se pudo revisar"
+  assert.equal(
+    f("sin_estaciones", {}, lluvia({ leida: false, cargando: true })),
+    "En Lima, ANA no tiene estaciones de ríos con nivel de alerta; aún se está consultando la lluvia de las estaciones de SENAMHI."
+  );
+  assert.equal(f("sin_estaciones", {}, lluvia({})), "En Lima, SIFEC no tiene ríos con nivel de alerta ni estaciones de lluvia que pueda revisar.");
+  assert.equal(fraseRios(null), null);
+});
+
+test("zona con la forma nueva de usePanorama: la lluvia sola sostiene la calma solo sin estaciones de ANA", () => {
+  // sin ríos de ANA en el departamento y con la lluvia revisada: calma
+  const lluvia = calcularZona({ p: P_NUEVA, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(lluvia.nivel, "normal");
+  assert.equal(lluvia.titular.texto, "Tranquilo en Lima: no hay alertas de ríos ni avisos de SENAMHI.");
+  assert.equal(lluvia.riosZona.estado, "sin_estaciones");
+  assert.equal(lluvia.riosZona.frase, "En Lima, ANA no tiene estaciones de ríos con nivel de alerta; SIFEC revisa la lluvia de sus 3 estaciones de SENAMHI.");
+  // un río con estaciones de ANA que no midieron: la lluvia ya no basta (antes: verde por la lluvia)
+  const trazados = riosTrazados(aligerar([RIMAC]), [], [], [], { conSinLectura: true });
+  const sinDatos = calcularZona({ p: P_NUEVA, trazados, origen: LEJOS_DEL_RIMAC, depto: "Lima", ahora: AHORA });
+  assert.equal(sinDatos.nivel, "sin_dato");
+  assert.equal(sinDatos.titular.origen, "sin_medicion");
+  assert.equal(sinDatos.titular.texto, "En Lima: ANA no envía mediciones de sus ríos.");
+  assert.deepEqual(sinDatos.coberturaRios, { conocidos: 1, medidos: 0, anaSinDatos: true, cobertura: 0, estado: "ana_sin_datos" });
+  // con la última lectura de la zona (de hace 40 h, fuera de la ventana) dice desde cuándo
+  const vieja = lecturaDeHace(CHOSICA_LIMA, 40);
+  const conUltima = calcularZona({ p: P_NUEVA, trazados: [], caudales: [vieja], origen: LEJOS_DEL_RIMAC, depto: "Lima", ahora: AHORA });
+  assert.equal(conUltima.riosZona.ultima, momentoLectura(vieja));
+  assert.match(conUltima.titular.texto, /^En Lima: ANA no envía mediciones de sus ríos desde .+\.$/);
+  // midió una estación sin nivel de alerta: tampoco hay calma
+  const sinUmbral = calcularZona({ p: P_NUEVA, trazados: riosTrazados(aligerar([RIMAC]), [SIN_UMBRAL], [], []), origen: LEJOS_DEL_RIMAC, depto: "Lima", ahora: AHORA });
+  assert.equal(sinUmbral.nivel, "sin_dato");
+  assert.equal(sinUmbral.titular.origen, "sin_cobertura");
+  assert.equal(
+    sinUmbral.titular.texto,
+    "En Lima, ANA no tiene estaciones con nivel de alerta medidas en las últimas 30 horas: no se puede decir que los ríos estén normales."
+  );
+  // la lluvia sin revisar y sin estaciones de ANA: lo dice como la app (una falla, con Reintentar)
+  const pSin = {
+    ...P_NUEVA, nivelLocal: "sin_dato", nivelSinAvisos: "sin_dato", motivoSinDato: "lluvia_sin_revisar",
+    lluviaZona: { estaciones: 0, revisada: false, cargando: false },
+  };
+  const sinLluvia = calcularZona({ p: pSin, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(sinLluvia.titular.origen, "error");
+  assert.equal(sinLluvia.titular.texto, "En Lima no se pudo revisar la lluvia de las estaciones de SENAMHI, y ANA no tiene estaciones de ríos con nivel de alerta.");
+  // con estaciones de ANA medidas, la calma no depende de la lluvia
+  const cubierta = calcularZona({ p: { ...P_NUEVA, riosConocidos: 2, riosConDato: 2, lluviaZona: { estaciones: 0, revisada: false } }, trazados, origen: LEJOS_DEL_RIMAC, depto: "Lima", ahora: AHORA });
+  assert.equal(cubierta.nivel, "normal");
+  assert.equal(cubierta.riosZona.estado, "cubiertos");
+});
+
+test("CASO7 de la app: en Loreto, con solo la estación de vaciante medida, la zona no es Normal", () => {
+  // usePanorama (lib/salud.js coberturaRios) no la cuenta como cobertura
+  assert.deepEqual(coberturaRios([ENAPU], "Loreto", { ahora: AHORA.getTime() }), { conocidos: 0, medidos: 0, conDato: 0, bajas: 1, ultima: null });
+  const p = { ...P_NUEVA, riosBajas: 1 };
+  const z = calcularZona({ p, trazados: [], caudales: [ENAPU], origen: IQUITOS, depto: "Loreto", ahora: AHORA });
+  assert.equal(z.nivel, "sin_dato");
+  assert.equal(z.etiqueta, "Sin datos");
+  assert.equal(z.titular.origen, "sin_cobertura");
+  assert.equal(
+    z.titular.texto,
+    "En Loreto, las estaciones de ANA medidas en las últimas 30 horas solo tienen nivel de alerta por río bajo: no se puede decir que los ríos estén normales."
+  );
+  assert.equal(z.riosZona.estado, "solo_bajas");
+  // con una estación de crecida medida, sí
+  const crecida = { ...ENAPU, estacion: "Tamshiyacu", umbral_alerta: 117, umbral_emergencia: 118, valor: 110 };
+  const ok = calcularZona({ p: { ...p, riosConocidos: 1, riosConDato: 1 }, trazados: [], caudales: [ENAPU, crecida], origen: IQUITOS, depto: "Loreto", ahora: AHORA });
+  assert.equal(ok.nivel, "normal");
+  assert.equal(ok.riosZona.frase, "Ningún río de ANA está en alerta en Loreto: su estación con nivel de alerta, medida en las últimas 30 horas, no lo pasa.");
+});
+
+test("cauces que no se pudieron consultar: la calma de las estaciones del departamento vale y la falla se dice", () => {
+  const p = { ...P_NUEVA, riosConocidos: 2, riosConDato: 2 };
+  const z = calcularZona({ p, trazados: null, origen: LIMA, depto: "Lima", consultas: { cauces: "error" }, ahora: AHORA });
+  assert.equal(z.nivel, "normal");
+  assert.equal(z.riosZona.estado, "cubiertos");
+  assert.ok(z.notas.includes("No se pudo consultar los ríos cercanos: falta la distancia al río y su medidor. Revisa tu conexión."), JSON.stringify(z.notas));
+  // sin nada medido no se sabe qué ríos hay: una falla de SIFEC (con Reintentar), no "ANA no envía"
+  const nada = calcularZona({ p: P_NUEVA, trazados: null, origen: LIMA, depto: "Lima", consultas: { cauces: "error" }, ahora: AHORA });
+  assert.equal(nada.nivel, "sin_dato");
+  assert.equal(nada.titular.origen, "error");
+  assert.equal(nada.titular.texto, "No se pudo consultar los ríos de ANA. Revisa tu conexión.");
+  assert.equal(nada.riosZona.frase, "No se pudieron leer los ríos de ANA de Lima: no se puede decir que los ríos estén normales.");
+  assert.equal(nada.notas.some((n) => n.startsWith("No se pudo consultar los ríos cercanos")), false);
+});
+
+test("lectores de SENAMHI caídos: los avisos siempre quitan la calma; los hidrológicos, solo con ríos en la zona", () => {
+  const rios = { ts: AHORA.toISOString(), ok: false, fallas: ["lista"], desde: null };
+  const p = { ...P_NUEVA, riosConocidos: 2, riosConDato: 2, salud: { rios } };
+  const z = calcularZona({ p, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(z.nivel, "sin_dato");
+  assert.equal(z.titular.origen, "fuente_caida");
+  const [falla] = fallasDeSalud({ rios }, { hoy: HOY, conDia: true });
+  assert.match(falla.texto, /en su última revisión \(hoy 02:00\)/);
+  assert.equal(
+    z.titular.texto,
+    `${falla.texto} Ningún río de ANA está en alerta en Lima: ninguna de sus 2 estaciones con nivel de alerta, medidas en las últimas 30 horas, lo pasa.`
+  );
+  // sin ríos en el departamento la lluvia sostiene la calma: los avisos hidrológicos no hablan de esta zona,
+  // pero no se afirma que no los haya (solo los de lluvia)
+  const sinRios = calcularZona({ p: { ...P_NUEVA, salud: { rios } }, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(sinRios.nivel, "normal");
+  assert.equal(sinRios.titular.texto, "Tranquilo en Lima: no hay alertas de ríos ni avisos de SENAMHI por lluvias.");
+  // mientras la red hidrométrica de SENAMHI carga, o si no se pudo consultar, no se sabe si la zona tiene
+  // ríos: sin calma (antes, "Tranquilo" hasta que llegaba)
+  for (const hidroSenamhi of ["cargando", "error"]) {
+    const z2 = calcularZona({ p: { ...P_NUEVA, salud: { rios } }, trazados: [], origen: LIMA, depto: "Lima", consultas: { hidroSenamhi }, ahora: AHORA });
+    assert.equal(z2.nivel, "sin_dato", hidroSenamhi);
+    assert.equal(z2.titular.origen, "fuente_caida", hidroSenamhi);
+  }
+  // una estación de la red hidrométrica de SENAMHI en el departamento también es un río (titular.py con_rios)
+  const chosicaSenamhi = { codigo: "155001", estacion: "CHOSICA", rio: "Rímac", departamento: "Lima", lat: -11.93, lon: -76.69, fecha_hora: EN(-1), valor: 1.2, unidad: "m", nivel_alerta: "normal" };
+  const conSenamhi = calcularZona({ p: { ...P_NUEVA, salud: { rios } }, trazados: [], origen: LIMA, depto: "Lima", hidroSenamhi: [chosicaSenamhi], ahora: AHORA });
+  assert.equal(conSenamhi.nivel, "sin_dato");
+  assert.equal(conSenamhi.titular.origen, "fuente_caida");
+  assert.match(conSenamhi.titular.texto, /^SIFEC no pudo leer los avisos hidrológicos de SENAMHI en su última revisión \(hoy 02:00\)/);
+  // la de otro departamento no
+  const otroDepto = calcularZona({ p: { ...P_NUEVA, salud: { rios } }, trazados: [], origen: LIMA, depto: "Lima", hidroSenamhi: [{ ...chosicaSenamhi, departamento: "Junín" }], ahora: AHORA });
+  assert.equal(otroDepto.nivel, "normal");
+  // la tarea de los avisos detenida: "no revisa", tampoco hay calma
+  const viejo = { ts: HACE(5).toISOString(), ok: false, fallas: [], desde: HACE(5).toISOString(), viejo: true };
+  const parada = calcularZona({ p: { ...P_NUEVA, salud: { avisos: viejo } }, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(parada.nivel, "sin_dato");
+  assert.match(parada.titular.texto, /^SIFEC no revisa los avisos de SENAMHI desde .+: puede haber avisos nuevos que no se muestran\. En Lima, /);
+  // sin latido de los avisos (no se sabe) la calma sigue, sin afirmar "no hay avisos"
+  const sinLatido = calcularZona({ p: { ...P_NUEVA, avisosSinConfirmar: true }, trazados: [], origen: LIMA, depto: "Lima", ahora: AHORA });
+  assert.equal(sinLatido.nivel, "normal");
+  assert.equal(sinLatido.titular.texto, "Tranquilo en Lima: no hay alertas de ríos.");
+});
+
+// ---------------------------------------------------------------------------
+// La calma y sus fuentes: un río de otro departamento, la ingesta de SIFEC detenida, la hidrometría de
+// SENAMHI del departamento y las estaciones de vaciante
+// ---------------------------------------------------------------------------
+import { desdeCuando } from "./tiempo.js";
+
+// Jaén (Cajamarca): el Marañón se mide en Bagua (Amazonas); Cajamarca tiene sus propias estaciones de ANA
+const JAEN = [-5.708, -78.808];
+const BAGUA = { estacion: "Bagua", rio: "Marañón", departamento: "Amazonas", valor: 900, unidad: "m³/s", umbral_alerta: 3000, umbral_emergencia: 4000, lat: -5.64, lon: -78.53 };
+const JESUS_TUNEL = { ...CAUDAL, estacion: "Jesús Túnel", rio: "Cajamarquino", departamento: "Cajamarca", lat: -7.2, lon: -78.4 };
+const MARANON = { id: "maranon", nombre: "Río Marañón", estacion_ana: "Bagua", rio_ana: "Marañón", departamento: "Amazonas", cauce: { type: "LineString", coordinates: [[-78.79, -5.8], [-78.79, -5.6]] } };
+// usePanorama: Cajamarca con una estación de ANA conocida y ninguna lectura en la ventana
+const P_CAJ_SIN_ANA = {
+  ...P_CALMA, nivelLocal: "sin_dato", motivoSinDato: "rios_sin_medicion", riosConocidos: 1, riosConDato: 0, riosMedidos: 0, riosBajas: 0,
+  lluviaZona: { estaciones: 2, revisada: true, cargando: false },
+};
+
+test("un río cercano medido en otro departamento no sostiene la calma de este (la app: Semaforo.nivelZona)", () => {
+  const bagua = lecturaDeHace(BAGUA, 1);
+  const rios = [{ rio: MARANON, estado: estadoZona({ caudal: bagua, ahora: AHORA }) }];
+  // las estaciones de Cajamarca, de hace 40 h (fuera de la ventana de 30 h)
+  const z = calcularZona({ p: P_CAJ_SIN_ANA, rios, trazados: [], caudales: [bagua, lecturaDeHace(JESUS_TUNEL, 40)], origen: JAEN, depto: "Cajamarca", ahora: AHORA });
+  assert.equal(z.principal.lectura.estacion, "Bagua");
+  assert.equal(z.riosZona.estado, "ana_sin_datos");
+  assert.equal(z.nivel, "sin_dato"); // antes: "Tranquilo en Cajamarca: el río Marañón está tranquilo..."
+  assert.equal(z.titular.origen, "sin_medicion");
+  assert.match(z.titular.texto, /^En Cajamarca: ANA no envía mediciones de sus ríos desde .+\.$/);
+  // un vigilado de Cajamarca medido en Amazonas tampoco: Cajamarca no tiene estaciones con nivel de alerta medidas
+  const vigilado = [{ rio: { ...MARANON, departamento: "Cajamarca" }, estado: rios[0].estado }];
+  const v = calcularZona({ p: P_CAJ_SIN_ANA, rios: vigilado, trazados: [], caudales: [bagua, lecturaDeHace(JESUS_TUNEL, 40)], origen: JAEN, depto: "Cajamarca", ahora: AHORA });
+  assert.equal(v.nivel, "sin_dato");
+  assert.doesNotMatch(v.titular.texto, /Tranquilo/);
+  // con Cajamarca medida, la calma vale y nombra al Marañón
+  const pCubierta = { ...P_CAJ_SIN_ANA, nivelLocal: "normal", motivoSinDato: null, riosConDato: 1, riosMedidos: 1 };
+  const cubierta = calcularZona({ p: pCubierta, rios, trazados: [], caudales: [bagua, lecturaDeHace(JESUS_TUNEL, 2)], origen: JAEN, depto: "Cajamarca", ahora: AHORA });
+  assert.equal(cubierta.nivel, "normal");
+  assert.equal(cubierta.titular.texto, "Tranquilo en Cajamarca: el río Marañón está tranquilo y no hay avisos de SENAMHI.");
+});
+
+test("la ingesta de SIFEC detenida: la falta de mediciones es nuestra, no de ANA (y la nota no se repite)", () => {
+  // la ingesta no corre desde hace 8 h (su latido viejo); la última lectura de Cajamarca es de esa vuelta
+  const ts = HACE(8).toISOString();
+  const viejo = { ts, ok: false, fallas: [], desde: ts, viejo: true };
+  const bien = { ts: HACE(0.3).toISOString(), ok: true, fallas: [], desde: null, viejo: false };
+  const armar = (salud) => ({
+    ...P_CAJ_SIN_ANA, salud, anaAtrasada: true, fallasFuentes: fallasDeSalud(salud, { hoy: HOY, conDia: true }),
+    frescura: { ana: { ultima: ts, edadH: 8 }, anaDepto: { ultima: ts, edadH: 8 } },
+  });
+  const jesus = lecturaDeHace(JESUS_TUNEL, 8);
+  const sifec = `SIFEC no actualiza los ríos de ANA ${desdeCuando(ts, HOY)}`;
+  // solo la ingesta detenida
+  const pIngesta = armar({ ingesta: viejo, avisos: bien, rios: bien, pronostico: bien, lluvia_nacional: bien });
+  assert.deepEqual(pIngesta.fallasFuentes.map((f) => f.texto), [`${sifec}.`]);
+  const z = calcularZona({ p: pIngesta, trazados: [], caudales: [jesus], origen: [-7.16, -78.51], depto: "Cajamarca", ahora: AHORA });
+  assert.equal(z.nivel, "sin_dato");
+  assert.equal(z.riosZona.estado, "ana_sin_datos");
+  assert.equal(z.riosZona.sifecDetenido, true);
+  assert.equal(z.titular.texto, `En Cajamarca: ${sifec}.`);
+  assert.equal(z.riosZona.frase, `En Cajamarca: ${sifec}.`);
+  assert.deepEqual(z.notas, []); // la nota de lib/salud.js dice lo mismo que el titular
+  // con tu río sin medición reciente: el titular de tu río, con su último dato, y tampoco culpa a ANA
+  const c9 = lecturaDeHace({ ...CAUDAL, departamento: "Cajamarca" }, 9);
+  const rio = calcularZona({ p: pIngesta, rios: [{ rio: RIO, estado: estadoZona({ caudal: c9, ahora: AHORA }) }], trazados: [], caudales: [c9], origen: [-7.16, -78.498], depto: "Cajamarca", ahora: AHORA });
+  assert.equal(rio.titular.origen, "sin_medicion");
+  assert.match(rio.titular.texto, new RegExp(`^Sin medición reciente de ANA del río Mashcón: ${sifec} \\(último dato del río: .+\\)\\.$`));
+  assert.equal(rio.notas.some((n) => n.startsWith("SIFEC no actualiza los ríos")), false);
+  // el worker entero detenido: lo mismo en el titular; la nota del worker (todo puede estar atrasado) sigue
+  const pWorker = armar({ ingesta: viejo, avisos: viejo, rios: viejo, pronostico: viejo, lluvia_nacional: viejo });
+  const w = calcularZona({ p: pWorker, trazados: [], caudales: [jesus], origen: [-7.16, -78.51], depto: "Cajamarca", ahora: AHORA });
+  assert.equal(w.titular.texto, `En Cajamarca: ${sifec}.`);
+  assert.doesNotMatch(w.titular.texto, /ANA no envía/);
+  assert.deepEqual(w.notas, [`SIFEC no actualiza sus datos ${desdeCuando(ts, HOY)}: lo que ves puede estar atrasado.`]);
+  // con la ingesta al día y ANA sin responder, sí es ANA
+  const pAna = armar({ ingesta: { ...bien, ok: false, fallas: ["ana:timeout"] }, avisos: bien, rios: bien, pronostico: bien, lluvia_nacional: bien });
+  const ana = calcularZona({ p: pAna, trazados: [], caudales: [jesus], origen: [-7.16, -78.51], depto: "Cajamarca", ahora: AHORA });
+  assert.match(ana.titular.texto, /^En Cajamarca: ANA no envía mediciones de sus ríos desde .+\.$/);
+  assert.equal(ana.riosZona.sifecDetenido, false);
+});
+
+test("el relevo de ANA y la ingesta detenida: SIFEC solo se culpa si dejó de traer lo que ANA enviaba (titular.py _motivo_ana)", () => {
+  const latido = (h, extra = {}) => ({ ts: HACE(h).toISOString(), ok: !extra.fallas?.length && !extra.viejo, fallas: [], desde: null, viejo: false, ...extra });
+  const bien = latido(0.3);
+  const otros = { avisos: bien, rios: bien, pronostico: bien, lluvia_nacional: bien };
+  // como usePanorama: anaAtrasada y fallasFuentes de lib/salud.js con la lectura más nueva del país
+  const armar = (salud, anaPais) => {
+    const atrasada = anaAtrasada(salud, anaPais, AHORA.getTime());
+    return {
+      ...P_CAJ_SIN_ANA, salud, anaAtrasada: atrasada, fallasFuentes: fallasDeSalud(salud, { anaUltima: anaPais, atrasada, hoy: HOY, conDia: true }),
+      frescura: { ana: { ultima: anaPais } },
+    };
+  };
+  const zona = (p, caudales) => calcularZona({ p, trazados: [], caudales, origen: [-7.16, -78.51], depto: "Cajamarca", ahora: AHORA });
+  const jesus40 = lecturaDeHace(JESUS_TUNEL, 40);
+  const anaNoEnvia = `En Cajamarca: ANA no envía mediciones de sus ríos ${desdeCuando(momentoLectura(jesus40), HOY)}.`;
+
+  // R1: el relevo trajo los ríos hace 1 h; la ingesta de Railway no corre hace 8 h; Cajamarca no reporta hace 40 h
+  const r1 = zona(armar({ ...otros, ingesta: latido(8, { viejo: true }), ana: latido(0.5) }, HACE(1).toISOString()), [jesus40]);
+  assert.equal(r1.riosZona.sifecDetenido, false);
+  assert.equal(r1.titular.texto, anaNoEnvia);
+  assert.deepEqual(r1.notas, []); // la ingesta detenida solo atrasa la lluvia de 24 h (la dicen sus barras)
+  assert.ok(![r1.titular.texto, r1.riosZona.frase].some((t) => /SIFEC/.test(t)));
+  // R3: sin relevo, la ingesta detenida hace 4 h, cuando Cajamarca ya no tenía datos: es ANA (y la nota, SIFEC)
+  const r3 = zona(armar({ ...otros, ingesta: latido(4, { viejo: true }) }, HACE(4).toISOString()), [jesus40]);
+  assert.equal(r3.riosZona.sifecDetenido, false);
+  assert.equal(r3.titular.texto, anaNoEnvia);
+  assert.deepEqual(r3.notas, [`SIFEC no actualiza los ríos de ANA ${desdeCuando(HACE(4).toISOString(), HOY)}.`]);
+  // P1: el relevo no escribe hace 7 h y la ingesta de Railway, que vuelve a consultar a ANA, no llega
+  const jesus7 = lecturaDeHace(JESUS_TUNEL, 7);
+  const p1 = armar({ ...otros, ingesta: latido(0.3, { fallas: ["ana:timeout"] }), ana: latido(7, { viejo: true }) }, HACE(7).toISOString());
+  assert.deepEqual(p1.fallasFuentes.map((f) => f.codigo), ["relevo"]);
+  const z1 = zona(p1, [jesus7]);
+  assert.equal(z1.riosZona.sifecDetenido, true);
+  assert.equal(z1.titular.texto, `En Cajamarca: SIFEC no actualiza los ríos de ANA ${desdeCuando(HACE(7).toISOString(), HOY)}.`);
+  assert.deepEqual(z1.notas, []); // la nota de lib/salud.js dice lo mismo que el titular
+  assert.ok(![z1.titular.texto, ...z1.notas].some((t) => /ANA no (respondió|envía)/.test(t)));
+});
+
+test("hidrometría de SENAMHI: hace las veces de ANA solo con todo el departamento en normal (titular.py senamhi_sin_marca)", () => {
+  const PUERTO_INCA = { ...SENAMHI_TARUCA, codigo: "230802", estacion: "PUERTO INCA", rio: "Pachitea", lat: -9.38, lon: -74.97 };
+  // tu río (el Huallaga) sin medición fresca de ANA
+  const viejas = HUALLAGA_EST.map((c) => lecturaDeHace(c, 40));
+  const trazados = riosTrazados(aligerar([HUALLAGA]), viejas, [], [], { conSinLectura: true });
+  const base = { p: { ...P_CALMA, frescura: {} }, trazados, caudales: viejas, origen: HUANUCO, depto: "Huánuco", ahora: AHORA };
+  const normal = calcularZona({ ...base, hidroSenamhi: [SENAMHI_TARUCA, PUERTO_INCA] });
+  assert.equal(normal.nivel, "normal");
+  assert.match(normal.titular.texto, /^Tranquilo en Huánuco: el río Huallaga está en nivel normal según la hidrometría de SENAMHI \(estación Puente Taruca, /);
+  // otra estación del departamento en amarillo (en otro río): no hay reemplazo
+  const amarillo = calcularZona({ ...base, hidroSenamhi: [SENAMHI_TARUCA, { ...PUERTO_INCA, nivel_alerta: "amarillo" }] });
+  assert.equal(amarillo.nivel, "sin_dato");
+  assert.doesNotMatch(amarillo.titular.texto, /Tranquilo/);
+  // una de otro departamento no cuenta
+  assert.equal(calcularZona({ ...base, hidroSenamhi: [SENAMHI_TARUCA, { ...PUERTO_INCA, departamento: "Pasco", nivel_alerta: "rojo" }] }).nivel, "normal");
+
+  // sin río cercano: las del departamento, todas en normal, sostienen la calma de Huánuco sin ANA
+  const pHuanuco = { ...P_CALMA, nivelLocal: "sin_dato", motivoSinDato: "rios_sin_medicion", riosConocidos: 3, riosConDato: 0, riosMedidos: 0, riosBajas: 0, frescura: {}, lluviaZona: { estaciones: 0, revisada: true, cargando: false } };
+  const lejos = { p: pHuanuco, trazados: [], origen: HUANUCO, depto: "Huánuco", ahora: AHORA };
+  assert.equal(calcularZona(lejos).nivel, "sin_dato");
+  const depto = calcularZona({ ...lejos, hidroSenamhi: [SENAMHI_TARUCA, PUERTO_INCA] });
+  assert.equal(depto.nivel, "normal");
+  // de qué ríos habla: los del departamento, no los de tu ubicación
+  assert.equal(depto.titular.texto, "Tranquilo en Huánuco: los ríos de Huánuco están en nivel normal según la hidrometría de SENAMHI (2 estaciones) y no hay avisos de SENAMHI.");
+  assert.equal(depto.titular.senal, "senamhi");
+  const gps = calcularZona({ ...lejos, porGps: true, hidroSenamhi: [SENAMHI_TARUCA, PUERTO_INCA] });
+  assert.equal(gps.titular.texto, "Tranquilo en tu ubicación: los ríos de Huánuco están en nivel normal según la hidrometría de SENAMHI (2 estaciones) y no hay avisos de SENAMHI.");
+  // alguna en amarillo, naranja o rojo: no hay calma (ANA sigue faltando) y lo que marca va en un chip, como
+  // el servidor lo agrega a la falta de ANA (titular.py _marca_senamhi)
+  for (const nivel_alerta of ["amarillo", "naranja", "rojo"]) {
+    const marcada = calcularZona({ ...lejos, hidroSenamhi: [SENAMHI_TARUCA, { ...PUERTO_INCA, nivel_alerta }] });
+    assert.equal(marcada.nivel, "sin_dato", nivel_alerta);
+    assert.equal(marcada.titular.texto, "En Huánuco: ANA no envía mediciones de sus ríos.");
+    assert.deepEqual(marcada.chips.find((c) => c.clave === "senamhi"), { clave: "senamhi", texto: `SENAMHI marca en ${nivel_alerta} su estación Puerto Inca, del río Pachitea` });
+  }
+  // la más alta primero, con cuántas más y en qué colores; las viejas no cuentan
+  const TINGO = { ...PUERTO_INCA, codigo: "230803", estacion: "TINGO MARIA", rio: "Huallaga" };
+  const varias = calcularZona({
+    ...lejos,
+    hidroSenamhi: [{ ...SENAMHI_TARUCA, nivel_alerta: "amarillo" }, { ...PUERTO_INCA, nivel_alerta: "naranja" }, { ...TINGO, nivel_alerta: "amarillo" }, { ...TINGO, codigo: "x", estacion: "VIEJA", nivel_alerta: "rojo", fecha_hora: EN(-5) }],
+  });
+  assert.equal(varias.chips.find((c) => c.clave === "senamhi").texto, "SENAMHI marca en naranja su estación Puerto Inca, del río Pachitea (y 2 estaciones más en amarillo)");
+  // con ANA cubriendo el departamento no hay chip del departamento (el servidor tampoco lo dice)
+  const conAna = calcularZona({ ...lejos, p: { ...pHuanuco, nivelLocal: "normal", motivoSinDato: null, riosConDato: 2 }, hidroSenamhi: [SENAMHI_TARUCA, { ...PUERTO_INCA, nivel_alerta: "rojo" }] });
+  assert.equal(conAna.chips.some((c) => c.clave === "senamhi"), false);
+  // lecturas viejas (más de 3 h) no cuentan; la consulta de los ríos que falló no tiene reemplazo
+  assert.equal(calcularZona({ ...lejos, hidroSenamhi: [{ ...SENAMHI_TARUCA, fecha_hora: EN(-5) }] }).nivel, "sin_dato");
+  const fallida = calcularZona({ ...lejos, hidroSenamhi: [SENAMHI_TARUCA], consultas: { caudales: "error" } });
+  assert.equal(fallida.nivel, "sin_dato");
+  assert.equal(fallida.titular.origen, "error");
+  // con ANA cubriendo el departamento no hace falta: la calma de siempre
+  const cubierto = calcularZona({ ...lejos, p: { ...pHuanuco, nivelLocal: "normal", motivoSinDato: null, riosConDato: 2 }, hidroSenamhi: [SENAMHI_TARUCA] });
+  assert.equal(cubierto.titular.texto, "Tranquilo en Huánuco: no hay alertas de ríos ni avisos de SENAMHI.");
+});
+
+test("la calma nombra tu río solo con su estación de crecida medida, nunca con una de vaciante", () => {
+  // Iquitos: el Amazonas se mide en Enapu (vaciante); Loreto está cubierta por Tamshiyacu (crecida)
+  const AMAZONAS = { id: "amazonas", nombre: "Río Amazonas", estacion_ana: "Enapu", rio_ana: "Amazonas", departamento: "Loreto", cauce: { type: "LineString", coordinates: [[-73.245, -3.8], [-73.245, -3.7]] } };
+  const tamshiyacu = { ...ENAPU, estacion: "Tamshiyacu", umbral_alerta: 117, umbral_emergencia: 118, valor: 110 };
+  const p = { ...P_NUEVA, riosConocidos: 1, riosConDato: 1, riosMedidos: 1, riosBajas: 1 };
+  const z = calcularZona({ p, rios: [{ rio: AMAZONAS, estado: estadoZona({ caudal: ENAPU, ahora: AHORA }) }], trazados: [], caudales: [ENAPU, tamshiyacu], origen: IQUITOS, depto: "Loreto", ahora: AHORA });
+  assert.equal(z.principal.lectura.estacion, "Enapu");
+  assert.equal(z.nivel, "normal");
+  assert.equal(z.titular.texto, "Tranquilo en Loreto: no hay alertas de ríos ni avisos de SENAMHI."); // antes: "el río Amazonas está sin señales de crecida"
 });

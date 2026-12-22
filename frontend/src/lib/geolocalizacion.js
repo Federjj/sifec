@@ -247,7 +247,7 @@ export const sePuedeReintentar = (status) => status === "timeout" || status === 
 // Estados del hook con los que no hubo ubicación por un fallo (y se avisa qué pasó).
 export const esFalloGps = (status) => status === "denied" || status === "unavailable" || status === "timeout" || status === "insecure";
 
-// Sin ubicación en "Tu zona ahora" (TuZona), donde las distancias se miden desde el centro de la
+// Sin ubicación en "Tu zona" (TuZona.jsx DetalleZona), donde las distancias se miden desde el centro de la
 // ciudad: qué pasó según el estado y el enlace que corresponde ("Usar mi ubicación" si todavía no
 // se pidió, "Volver a intentar" cuando reintentar tiene sentido, ninguno si antes hay que cambiar
 // algo: permiso negado o página sin https). -> { texto, enlace }

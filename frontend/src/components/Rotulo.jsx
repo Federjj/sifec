@@ -6,7 +6,8 @@ import { cn } from "@/lib/utils";
 // espaciadas (MAYÚSCULAS + tracking-wider). El texto se escribe como se lee: "Lluvia cerca de ti".
 //   as      etiqueta HTML (h3 por defecto; "p" o "span" si no es un encabezado)
 //   icono   opcional: un componente de lucide (se dibuja a 16 px, del color del texto) o un
-//           elemento ya armado (<Droplets className="h-4 w-4 text-met" />)
+//           elemento ya armado (<Droplets className="h-4 w-4" />). Nunca con un color propio: el
+//           color es de los niveles y del agua.
 export function Rotulo({ as: Etiqueta = "h3", icono: Icono, className, children, ...props }) {
   if (!Icono) {
     return (

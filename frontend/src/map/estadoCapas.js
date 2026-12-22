@@ -9,13 +9,14 @@
 // simplemente no estaba y se entendía "no hay avisos". Con esto Mapa.jsx marca el botón de capas,
 // avisa sobre el mapa por las que arrancan encendidas y muestra la barra fina de carga.
 
-// Qué es cada capa, para el aviso ("No se pudieron cargar los avisos de SENAMHI.").
+// Qué es cada capa, para el aviso ("No se pudieron cargar los avisos de lluvia de SENAMHI.").
 export const QUE_CAPA = {
-  avisos: { que: "los avisos de SENAMHI", plural: true },
+  avisos: { que: "los avisos de lluvia de SENAMHI", plural: true },
+  avisosClima: { que: "los avisos de temperatura y viento", plural: true },
   pronostico: { que: "el pronóstico por localidad", plural: false },
   nowcast: { que: "el nowcasting de SENAMHI", plural: false },
   zona: { que: "las zonas que un río podría afectar", plural: true },
-  huaycos: { que: "las quebradas que podrían activarse", plural: true },
+  huaycos: { que: "el aviso de posibles huaicos", plural: false },
   lluviaAhora: { que: "la lluvia de la última hora", plural: false },
   lluviaObservada: { que: "la lluvia de ayer y de la semana", plural: false },
   satelite: { que: "la lluvia por satélite", plural: false },
@@ -32,7 +33,7 @@ export const QUE_CAPA = {
 const CON_ERROR = new Set(["error", "atrasada"]);
 export const conError = (estado) => CON_ERROR.has(estado);
 
-// "No se pudieron cargar los avisos de SENAMHI." / "No se pudo actualizar el pronóstico por
+// "No se pudieron cargar los avisos de lluvia de SENAMHI." / "No se pudo actualizar el pronóstico por
 // localidad: lo que ves puede estar atrasado." / "No se pudo cargar la capa «X»."
 export function textoFalloCapa(layer, estado = "error") {
   const atrasada = estado === "atrasada";

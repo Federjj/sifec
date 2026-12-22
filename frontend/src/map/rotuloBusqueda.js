@@ -1,7 +1,10 @@
 // Búsqueda del lugar para un texto sobre una línea (map/rotuloLinea.js): dónde cabe entero, a la
 // vista, lejos de lo que tapa el mapa y sin curvas cerradas. Módulo puro (sin Leaflet ni DOM): lo
 // leen también las pruebas con node --test. Las constantes son las mismas que explica rotuloLinea.js.
-const ANCHO_LETRA = 7.5; // px por letra (12 px, seminegrita, con espaciado)
+// px por letra: el nombre (estilos/mapa.css .rio-nombre, Geist de 12 px, peso 500, 0,03 em de espaciado)
+// mide de 6,6 a 7,8 px por letra («Jequetepeque», 87 px; «Mashcón», 54): con los 6 px que medioTexto
+// suma a cada lado, el largo cubre el texto y su contorno blanco
+const ANCHO_LETRA = 7.5;
 const MAX_GIRO = Math.PI / 2; // en todo el texto
 
 // Medio largo del texto sobre la línea, en px.

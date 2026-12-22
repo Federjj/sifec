@@ -20,31 +20,31 @@ export default function PanelPagina({ titulo, subtitulo, volver = "/", acciones,
     };
   }, [titulo]);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex items-start gap-2 border-b border-border px-4 pb-3 pt-3 md:px-5">
+    <div className="flex min-h-0 flex-1 flex-col bg-card">
+      <header className="flex items-start gap-2 px-5 pb-3 pt-4">
         {volver && (
-          <Button variant="ghost" size="icon" className="-ml-2 h-9 w-9 shrink-0 lg:hidden" onClick={() => navigate(volver)} aria-label="Volver al mapa">
-            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          <Button variant="ghost" size="icon" className="-ml-2 shrink-0 lg:hidden" onClick={() => navigate(volver)} aria-label="Volver al mapa">
+            <ArrowLeft className="!size-5" aria-hidden="true" />
           </Button>
         )}
         <div className="min-w-0 flex-1 pt-1">
-          <h1 ref={h1} tabIndex={-1} className="text-lg font-semibold leading-tight outline-none md:text-xl">
+          <h1 ref={h1} tabIndex={-1} className="text-xl font-semibold leading-7 tracking-[-0.01em] outline-none">
             {titulo}
           </h1>
-          {subtitulo && <p className="mt-0.5 text-xs text-muted-foreground">{subtitulo}</p>}
+          {subtitulo && <p className="mt-0.5 text-[13px] leading-5 text-muted-foreground">{subtitulo}</p>}
         </div>
         {acciones}
         {volver && (
-          <Button asChild variant="ghost" size="icon" className="hidden h-9 w-9 shrink-0 lg:inline-flex" aria-label="Cerrar y volver al mapa">
+          <Button asChild variant="ghost" size="icon" className="-mr-2 hidden shrink-0 text-muted-foreground hover:text-foreground lg:inline-flex" aria-label="Cerrar y volver al mapa">
             <Link to={volver}>
-              <X className="h-5 w-5" aria-hidden="true" />
+              <X className="!size-[18px]" aria-hidden="true" />
             </Link>
           </Button>
         )}
       </header>
-      <div className={cn("min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-5", className)}>{children}</div>
+      <div className={cn("con-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 pt-1", className)}>{children}</div>
       {(disclaimer || pie) && (
-        <footer className="border-t border-border px-4 py-2 text-xs text-muted-foreground md:px-5">
+        <footer className="border-t border-border px-5 py-2.5 text-xs text-muted-foreground">
           {pie}
           {disclaimer && <p>{DISCLAIMER}</p>}
         </footer>

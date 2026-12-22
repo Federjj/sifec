@@ -47,33 +47,34 @@ export default function Votos({ reporte, miVoto = null, onCambio, className }) {
         aria-pressed={activo}
         aria-label={`${etiqueta}: ${n}`}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm font-semibold tabular-nums transition-colors disabled:opacity-60",
-          // el voto elegido en gris oscuro para los dos: el ícono dice cuál es. Verde y rojo quedan para
-          // los niveles de peligro (un "en contra" no es una emergencia)
-          activo ? "border-foreground bg-foreground text-background" : "border-border bg-card hover:bg-accent"
+          // 40 px de alto en el celular (se tocan con el dedo), 36 desde sm
+          "inline-flex h-10 min-w-[3.5rem] items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium tabular-nums transition-[background-color,color,transform] duration-rapida active:scale-[0.98] disabled:opacity-60 sm:h-9",
+          // el voto elegido en el azul de lo elegido y con el ícono relleno (no solo el color lo dice), igual
+          // para los dos: verde y rojo quedan para los niveles de peligro (un "en contra" no es una emergencia)
+          activo ? "bg-primary/[0.08] text-primary" : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
         )}
       >
-        <Icon className="h-4 w-4" aria-hidden="true" />
+        <Icon className={cn("h-4 w-4", activo && "fill-current")} aria-hidden="true" />
         {n}
       </button>
     );
   };
 
   return (
-    <div className={cn("flex flex-wrap items-center gap-2", className)}>
+    <div className={cn("flex flex-wrap items-center gap-x-1 gap-y-1", className)}>
       {boton(1, ThumbsUp, reporte.likes ?? 0, "A favor")}
       {boton(-1, ThumbsDown, reporte.dislikes ?? 0, "En contra")}
       {aviso === "entrar" ? (
-        <span className="text-xs text-muted-foreground">
-          <Link to="/cuenta" className="font-medium underline">
+        <span className="ml-1 text-xs leading-5 text-muted-foreground">
+          <Link to="/cuenta" className="enlace">
             Entra
           </Link>{" "}
           para votar.
         </span>
       ) : aviso ? (
         // un voto que no se pudo guardar no es un nivel de peligro: gris, con su ícono (como ErrorCarga)
-        <span role="alert" className="inline-flex min-w-0 items-start gap-1.5 text-xs text-foreground">
-          <CircleAlert className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span role="alert" className="ml-1 inline-flex min-w-0 items-start gap-1.5 text-xs leading-5 text-foreground">
+          <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0">{aviso}</span>
         </span>
       ) : null}

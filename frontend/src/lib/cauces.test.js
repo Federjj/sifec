@@ -267,9 +267,12 @@ test("franja: ancho por largo del río y solo en alerta o emergencia", () => {
 test("notaZonasPais cuenta los ríos con zonas estimadas y los que llevan franja", () => {
   assert.equal(
     notaZonasPais({ conZonas: ["Río Piura"], franjas: ["Río Tumbes", "Río Piura"] }),
-    "1 río del país con zonas estimadas con el relieve (Río Piura; desde zoom 12); franja de atención referencial en 2 ríos en alerta o emergencia: Río Tumbes y Río Piura."
+    "Zonas estimadas con el relieve en 1 río a la vista: Río Piura; franja de atención referencial en 2 ríos en alerta o emergencia: Río Tumbes y Río Piura."
   );
-  assert.equal(notaZonasPais({ conZonas: [], franjas: [] }), "Ningún río del país a la vista tiene zonas estimadas todavía.");
-  assert.equal(notaZonasPais({ conZonas: [], franjas: [], sinVista: true }), "");
-  assert.equal(notaZonasPais({ sinVista: true, franjas: ["Río Tumbes"] }), "franja de atención referencial en 1 río en alerta o emergencia: Río Tumbes.");
+  assert.equal(notaZonasPais({ conZonas: [], franjas: [] }), "Los ríos a la vista no tienen zonas estimadas.");
+  assert.equal(notaZonasPais({ conZonas: [], franjas: [], sinVista: true }), "Las zonas estimadas de los ríos se ven al acercar el mapa.");
+  assert.equal(
+    notaZonasPais({ sinVista: true, franjas: ["Río Tumbes"] }),
+    "Las zonas estimadas de los ríos se ven al acercar el mapa; franja de atención referencial en 1 río en alerta o emergencia: Río Tumbes."
+  );
 });

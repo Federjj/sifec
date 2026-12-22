@@ -24,7 +24,8 @@ export async function copiarTexto(texto) {
 }
 
 // Número de teléfono como texto: al tocarlo se copia (no abre la app de llamadas) y por un
-// momento dice "Copiado".
+// momento dice "Copiado". El subrayado punteado lo distingue de un enlace (que va con raya continua).
+// El aviso para el lector de pantalla va aparte: el nombre del botón no cambia al copiar.
 export default function TelefonoCopiable({ numero, className, titulo, children }) {
   const [copiado, setCopiado] = useState(false);
   const t = useRef(null);
@@ -38,14 +39,22 @@ export default function TelefonoCopiable({ numero, className, titulo, children }
     }
   };
   return (
-    <button
-      type="button"
-      onClick={copiar}
-      title={titulo ?? "Tocar para copiar el número"}
-      aria-label={`Copiar el número ${numero}`}
-      className={cn("cursor-copy tabular-nums underline decoration-dotted underline-offset-2 hover:text-foreground", className)}
-    >
-      {copiado ? "Copiado" : (children ?? numero)}
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={copiar}
+        title={titulo ?? "Tocar para copiar el número"}
+        aria-label={`Copiar el número ${numero}`}
+        className={cn(
+          "cursor-copy rounded-sm tabular-nums underline decoration-foreground/50 decoration-dotted underline-offset-[3px] transition-colors duration-rapida hover:text-foreground hover:decoration-foreground",
+          className
+        )}
+      >
+        {copiado ? "Copiado" : (children ?? numero)}
+      </button>
+      <span role="status" className="sr-only">
+        {copiado ? `Número ${numero} copiado` : ""}
+      </span>
+    </>
   );
 }

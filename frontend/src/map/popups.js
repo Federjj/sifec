@@ -1,8 +1,8 @@
 import { escapeHtml as esc, enlaceSeguro } from "./markers";
-import { glifoSvg } from "./iconos";
-import { AVISO_ARO, AVISO_HALO, ZONA_HEX } from "./palette";
+import { glifoClave, glifoSvg } from "./iconos";
+import { AVISO_ARO, NIVEL_HEX, SOBRE_HEX, ZONA_HEX } from "./palette";
 import { textoAviso } from "@/lib/avisoTexto";
-import { CERCA_M, TITULO_NIVEL, fraseCorta, pasoAntes } from "@/lib/zonaRio";
+import { CERCA_M, fraseCorta, pasoAntes, tituloZona } from "@/lib/zonaRio";
 import { lecturaRio } from "@/lib/lenguaje";
 import { aspecto, diaConFecha, enlacePronostico, franja, temps } from "@/lib/pronostico";
 import { DIAS_CORTOS, diaMesCorto, fechaPeru } from "@/lib/tiempo";
@@ -10,18 +10,22 @@ import { cifra, km } from "@/lib/formato";
 
 // HTML de los popups nuevos (avisos con insignia, pronóstico por localidad, nowcasting y zonas y
 // desbordes de los ríos vigilados). Los textos salen de lib/avisoTexto.js, lib/pronostico.js y
-// lib/zonaRio.js; aquí solo se arman, siempre escapados.
+// lib/zonaRio.js; aquí solo se arman, siempre escapados. La tipografía y el espaciado, en
+// estilos/popups.css (título 14/20, texto 13/20, lo que acompaña 12/16; sin cajas dentro del popup).
 // Los glifos (map/iconos.js) son constantes y van sin escapar. Los números y las distancias, con
-// lib/formato.js (coma decimal, como en toda la web).
+// lib/formato.js (coma decimal, como en toda la web). Los enlaces llevan la clase .enlace (index.css).
 
 // Lo que tapa el mapa en el celular (más angosto que lg): abajo, la hoja (data-tapa-mapa="abajo") y
 // los controles de Leaflet que suben sobre ella (la atribución; index.css .leaflet-bottom); arriba,
 // nada que cuente: con un popup abierto los chips se apartan (MapView + index.css html[data-popup]).
 // Desde lg la hoja es una tarjeta a la izquierda y mandan los márgenes de siempre (chips arriba).
 //   -> { compacto, arriba, abajo, lado, libre } en píxeles del contenedor del mapa
+// Desde lg, lo que el popup deja arriba: la fila de chips y botones termina a unos 56 a 64 px del borde
+// (pages/Mapa.jsx). El mismo número que el autoPan por defecto de map/baseMap.js.
+export const ARRIBA_ESCRITORIO = 80;
 export function medidasPopup(map) {
   const m = map.getContainer().getBoundingClientRect();
-  if (innerWidth >= 1024) return { compacto: false, arriba: 70, abajo: 24, lado: 16, libre: m.height - 94 };
+  if (innerWidth >= 1024) return { compacto: false, arriba: ARRIBA_ESCRITORIO, abajo: 24, lado: 16, libre: m.height - ARRIBA_ESCRITORIO - 24 };
   let abajo = 16;
   for (const el of document.querySelectorAll('[data-tapa-mapa="abajo"], .leaflet-control-attribution')) {
     const r = el.getBoundingClientRect();
@@ -45,7 +49,7 @@ export function ajustePopup(map) {
   };
 }
 
-// Ancho fijo; alto y relleno de ajustePopup. `acento` (nivel 2 a 4) pinta la franja de 4 px del
+// Ancho fijo; alto y relleno de ajustePopup. `acento` (nivel 2 a 4) pinta la franja de 3 px del
 // color del aviso en el borde de arriba del popup (sigue a la vista aunque el contenido se desplace).
 export function opcionesPopup(map, { acento } = {}) {
   return {
@@ -56,10 +60,10 @@ export function opcionesPopup(map, { acento } = {}) {
   };
 }
 
-const enlace = (href, texto) =>
-  enlaceSeguro(href)
-    ? `<p class="enl"><a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(texto)}</a></p>`
-    : "";
+// un enlace externo dentro de un texto (la misma <a> en todos los popups)
+const aExterno = (href, texto) =>
+  `<a class="enlace" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(texto)}</a>`;
+const enlace = (href, texto) => (enlaceSeguro(href) ? `<p class="enl">${aExterno(href, texto)}</p>` : "");
 
 const firma = (t) => `<p class="firma">${esc(t)}</p>`;
 
@@ -105,13 +109,41 @@ function detalles({ general, dia } = {}) {
   );
 }
 
-function cabecera(t, subtitulo) {
+// La insignia del popup, la misma que la del mapa (map/marcadores.js): cuadrado redondeado de 36 px del
+// color `c` con el glifo de una sola tinta `sobre` (.glifo-mono: una máscara, estilos/mapa.css).
+function insignia(c, sobre, glifo) {
   return (
-    `<div class="cab"><span class="pop-ins" style="--aro:${AVISO_ARO[t.nivel]};--halo:${AVISO_HALO[t.nivel]}">` +
-    `${t.glifo ? glifoSvg(t.glifo) : ""}</span><div class="cab-txt"><h4>${esc(t.cabecera)}</h4>` +
+    `<span class="pop-ins" style="--c:${c};--sobre:${sobre}">` +
+    (glifo ? `<i class="glifo-img glifo-mono" data-g="${glifoClave(glifo)}" aria-hidden="true"></i>` : "") +
+    `</span>`
+  );
+}
+
+// Nivel del aviso (2 a 4) -> su nombre en la paleta: el glifo va casi negro sobre el ámbar y el naranja
+// y blanco sobre el rojo (SOBRE_HEX), como en la insignia del mapa.
+const NIVEL_AVISO = { 2: "aviso", 3: "alerta", 4: "emergencia" };
+
+function cabecera(t, subtitulo) {
+  const n = NIVEL_AVISO[t.nivel] ?? "sin_dato";
+  return (
+    `<div class="cab">${insignia(AVISO_ARO[t.nivel] ?? NIVEL_HEX.sin_dato, SOBRE_HEX[n], t.glifo)}` +
+    `<div class="cab-txt"><h4>${esc(t.cabecera)}</h4>` +
     (subtitulo ? `<div class="meta">${esc(subtitulo)}</div>` : "") +
     `</div></div>`
   );
+}
+
+// El glifo sobre un color que no es de la paleta de niveles (las manchas del nowcasting): casi negro sobre
+// los claros y blanco sobre los oscuros, el que más contraste dé (luminancia relativa de WCAG; con 0,2 los
+// dos contrastes son iguales).
+function sobreDe(hex) {
+  const lineal = (i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  if (!/^#[0-9a-f]{6}$/i.test(hex ?? "")) return SOBRE_HEX.normal;
+  const l = 0.2126 * lineal(1) + 0.7152 * lineal(3) + 0.0722 * lineal(5);
+  return l > 0.2 ? SOBRE_HEX.normal : "#FFFFFF";
 }
 
 function seccionAviso(t) {
@@ -199,7 +231,7 @@ export function popupLocalidad(fila, propias, { hoy = fechaPeru() } = {}) {
 export function popupNowcast({ titulo, cuando, emitido, color, url }) {
   return (
     `<div class="pop pop-nc">` +
-    `<div class="cab"><span class="pop-ins nc" style="--aro:${color};--halo:${color}33">${glifoSvg("lluvia")}</span>` +
+    `<div class="cab">${insignia(color, sobreDe(color), "lluvia")}` +
     `<div class="cab-txt"><h4>${esc(titulo)}</h4><span class="insig">Experimental</span></div></div>` +
     `<p class="resumen">${esc(cuando)}</p>` +
     `<p class="aclara">Es una estimación automática de SENAMHI con imágenes de satélite, todavía en calibración. Puede fallar y no es un aviso oficial.</p>` +
@@ -225,8 +257,7 @@ const ACLARA_ZONA = {
   estimada: "Es una estimación hecha con el relieve: marca dónde mirar, no hasta dónde llegará el agua.",
   estudio: "Es un mapa de 2005: la ciudad y el río cambiaron desde entonces; marca dónde mirar, no hasta dónde llegará el agua.",
 };
-const verAviso = (url) =>
-  enlaceSeguro(url) ? ` <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Ver el aviso</a>` : "";
+const verAviso = (url) => (enlaceSeguro(url) ? ` ${aExterno(url, "Ver el aviso")}` : "");
 
 // Por qué la zona tiene su nivel (sin señales: cómo estaba el río en la última medición de ANA,
 // que es horaria y puede tener horas de atraso: se dice de cuándo es). Cada señal: su título en una
@@ -258,10 +289,7 @@ function pasoAntesHtml(incidentes, rio, zona) {
   // los que no se listan y sí están en el mapa (los que solo tienen el distrito no van en la capa)
   const enMapa = (i) => i.tipo !== "crecida" && i.lat != null;
   const mas = incidentes.filter(enMapa).length - danos.filter(enMapa).length;
-  const fuente = (i) =>
-    enlaceSeguro(i.fuente_url)
-      ? `<a href="${esc(i.fuente_url)}" target="_blank" rel="noopener noreferrer">${esc(i.fuente)}</a>`
-      : esc(i.fuente);
+  const fuente = (i) => (enlaceSeguro(i.fuente_url) ? aExterno(i.fuente_url, i.fuente) : esc(i.fuente));
   const linea = (i) =>
     `<li><b>${esc(i.fecha_texto)}</b> · ${esc(i.lugar)}${i.distM > 0 ? ` (${esc(aDistancia(i.distM))})` : ""} · ` +
     `${esc(i.titulo)} — ${fuente(i)}</li>`;
@@ -284,7 +312,8 @@ function pasoAntesHtml(incidentes, rio, zona) {
 
 // Popup de una zona que el río podría afectar (o del aura, sin zona si aún no hay polígonos).
 // rio: fila de rio_vigilado_mapa; zona: de rio_zona_mapa; estado: estadoZona(); caudal: fila de ANA.
-// (La franja de color va con opcionesPopup(map, {acento}) según el nivel.)
+// (La franja de color va con opcionesPopup(map, {acento}) según el nivel.) El nivel se nombra con
+// tituloZona: sin señales y sin una medición reciente de ANA dice eso, no "Sin señales ahora".
 export function popupZonaRio({ rio, zona, estado, caudal, incidentes = [] }) {
   const { nivel, avisoHidro } = estado;
   const fuerte = nivel === "alerta" || nivel === "emergencia";
@@ -296,7 +325,7 @@ export function popupZonaRio({ rio, zona, estado, caudal, incidentes = [] }) {
   return (
     `<div class="pop pop-zona"><h4>${esc(titulo)}</h4>` +
     `<div class="meta">${esc(rio.departamento)} ·${zona ? ` ${INSIGNIA_ZONA[zona.tipo] ?? ""}` : ""}</div>` +
-    `<div class="nivel-zona" style="--c:${ZONA_HEX[nivel]}"><i></i><span>${esc(TITULO_NIVEL[nivel])}` +
+    `<div class="nivel-zona" style="--c:${ZONA_HEX[nivel]}"><i aria-hidden="true"></i><span>${esc(tituloZona(estado))}` +
     (accion ? `. <b>${esc(accion)}</b>` : "") +
     `</span></div>` +
     (zona?.texto ? `<p>${esc(zona.texto)}</p>` : "") +
@@ -326,8 +355,7 @@ export function popupIncidentes(lista, rio) {
   const titulo =
     lista.length === 1 ? primero.titulo : `${lista.length} incidentes ${unLugar ? "en este lugar" : "en este tramo del río"}`;
   const meta = [rio?.nombre ?? "Río", unLugar ? primero.lugar : null].filter(Boolean).join(" · ");
-  const enlaceDe = (href, texto) =>
-    enlaceSeguro(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(texto)}</a>` : esc(texto);
+  const enlaceDe = (href, texto) => (enlaceSeguro(href) ? aExterno(href, texto) : esc(texto));
   const items = lista
     .map((i) => {
       const otras = (Array.isArray(i.otras_fuentes) ? i.otras_fuentes : [])
