@@ -30,8 +30,9 @@ SERVICIOS, la hora de su último latido (ts), ok_en, fallando_desde, escritor, f
 latido no trae la lista) y atrasado (el latido tiene más de ATRASO_MIN minutos o no hay latido);
 la ingesta y el relevo de ANA traen además caudal, y las tareas con respaldo (CON_VIA), via: de
 dónde salió lo que se leyó ('geoserver' es el respaldo y no es una falla; null si de ninguna o si
-el worker es anterior al respaldo). `degradado` es true si una fuente del semáforo no está al día
-y `degradado_por` dice cuáles, en este orden:
+el worker es anterior al respaldo). quebradas (el aviso de activación de quebradas, que no es
+fuente del semáforo) va con via, siempre 'geoserver' o null. `degradado` es true si una fuente del
+semáforo no está al día y `degradado_por` dice cuáles, en este orden:
   - ana: ni la ingesta ni el relevo trajeron lecturas de ANA en las últimas 2 h (contrato C2,
     ANA_RESPONDIO_MIN): el latido 'ingesta' cuenta con caudal no nulo; el del relevo 'ana', con
     caudal no nulo y fallas = [] (la regla de relevo_ana.fresco, que el titular usa con 2 h).
@@ -93,7 +94,7 @@ SIN_HASTA_VALE_H = 7
 
 # Tareas del worker cuyo latido va en `fuentes`, en este orden. 'ana' es el relevo de ANA
 # (backend/ingesta/relevo_ana.py, tarea opcional: la corre solo un worker en el Perú).
-SERVICIOS = ("ingesta", "ana", "avisos", "rios", "lluvia_nacional", "hidrometria", "pronostico",
+SERVICIOS = ("ingesta", "ana", "avisos", "rios", "lluvia_nacional", "hidrometria", "quebradas", "pronostico",
              "nowcast", "enfen", "titular", "push")
 COLUMNAS_LATIDO = "servicio,ts,resumen"
 FILTRO_LATIDO = f"in.({','.join(SERVICIOS)})"   # PostgREST: servicio=in.(ingesta,ana,...)
@@ -101,8 +102,9 @@ FILTRO_LATIDO = f"in.({','.join(SERVICIOS)})"   # PostgREST: servicio=in.(ingest
 CON_CAUDAL = ("ingesta", "ana")
 # Las que traen resumen.via: 'api' (avisos, rios, hidrometria) o 'visor' (nowcast) si leyeron su fuente
 # de siempre, 'geoserver' si la leyeron por el respaldo (desde fuera del Perú la API y el visor de SENAMHI
-# no dejan conectar, 21-12-2026) y null si ninguna respondió.
-CON_VIA = ("avisos", "rios", "hidrometria", "nowcast")
+# no dejan conectar, 21-12-2026) y null si ninguna respondió. quebradas solo lee la GeoServer: 'geoserver'
+# o null.
+CON_VIA = ("avisos", "rios", "hidrometria", "quebradas", "nowcast")
 # Minutos sin latido para contar una tarea como atrasada (intervalos del beat en backend/tareas.py).
 #   - Fuentes del semáforo: la ventana de titular.py (LATIDO_VIEJO_H, 2 h) y del contrato C2. En las de
 #     cada hora es una corrida perdida y la siguiente ya tarde; lluvia_nacional corre cada 30 min, pero
@@ -115,7 +117,7 @@ ATRASO_MIN = {
     "ingesta": 120, "ana": 120, "avisos": 120, "rios": 120,   # cada hora (el relevo 'ana', si corre)
     "lluvia_nacional": 120,                                     # cada 30 min
     "hidrometria": 180, "pronostico": 180,                      # cada hora
-    "titular": 90,                                              # cada 30 min
+    "titular": 90, "quebradas": 90,                             # cada 30 min
     "nowcast": 15,                                              # cada 5 min
     "push": 15,                                                 # cada 5 min
     "enfen": 1080,                                              # cada 6 h

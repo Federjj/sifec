@@ -22,6 +22,7 @@
 --   H) franja de atención de los ríos del país (rio_cauce_mapa: ancho_m y franja)
 --   I) zonas que podrían inundarse junto a los ríos del país (rio_cauce_zona y su vista)
 --   J) red hidrométrica de SENAMHI (hidro_senamhi_*; respaldo de los caudales de ANA)
+--   K) aviso de activación de quebradas de SENAMHI (aviso_quebrada*, quebrada_en; no sube el semáforo)
 --
 -- Migraciones aplicadas (supabase_migrations.schema_migrations, 36), en orden:
 --   20260910225207 init_simpac_schema                 estacion, lectura_lluvia, lectura_caudal, indice, alerta, comunidad v1
@@ -62,6 +63,7 @@
 --   20261025020623 mapa_trimestre                     mapa.trimestre y mapa.meses (una fila FEN por evento y trimestre) e índice único (uuid, coalesce(trimestre, ''))
 --   20261125120000 nombre_sifec  (pendiente de aplicar)  textos guardados y comentarios con el nombre SIFEC (rio_zona, rio_cauce_zona, rio_vigilado.fuentes, titular_zona, icen_serie.categoria)
 --   20261218200000 hidrometria_senamhi  (pendiente de aplicar)  hidro_senamhi_estacion, hidro_senamhi_lectura y la vista hidro_senamhi_actual (red hidrométrica de SENAMHI, respaldo de los caudales de ANA)
+--   20261222000000 aviso_quebrada  (pendiente de aplicar)  aviso_quebrada_dia, aviso_quebrada, aviso_quebrada_nivel, la vista aviso_quebrada_mapa y la función quebrada_en (aviso de activación de quebradas de SENAMHI)
 -- ============================================================================
 
 create extension if not exists postgis;
@@ -1260,3 +1262,169 @@ revoke all on hidro_senamhi_estacion, hidro_senamhi_lectura, hidro_senamhi_actua
 grant select on hidro_senamhi_estacion, hidro_senamhi_lectura, hidro_senamhi_actual to anon, authenticated;
 create policy "lectura publica hidro senamhi estacion" on hidro_senamhi_estacion for select using (true);
 create policy "lectura publica hidro senamhi lectura" on hidro_senamhi_lectura for select using (true);
+
+-- ===========================================================================
+-- K) AVISO DE ACTIVACIÓN DE QUEBRADAS DE SENAMHI (migración aviso_quebrada,
+--    20261222000000; pendiente de aplicar). "Aviso de corto plazo ante posible
+--    activación de quebradas" (huaicos): uno por día (su número es el día del
+--    año), rige de las 13:00 de Lima de su fecha a las 13:00 del día siguiente.
+--    La capa WFS g_acti_quebrada:view_av_activ_qdra de IDESEP tiene solo el
+--    último y cambia entre las ~11:15 y las ~13:50. La llena la tarea
+--    'quebradas' (backend/ingesta/quebradas.py, cada 30 min). Por día, su
+--    estado: 'con_zonas' o 'sin_zonas' (capa vacía desde las 15:00 con el
+--    aviso de lluvia de 24 h de ese día ya publicado: sale antes que el de
+--    quebradas); sin fila = no se pudo leer o todavía no sale, nunca calma.
+--    Zonas por distrito (unidas, sin partes de menos de 1 ha salvo la mayor
+--    de cada distrito, simplificadas a 0,001 grados, km2 de antes de
+--    simplificar) y por nivel para el mapa (la unión antes de simplificar,
+--    simplificada a 0,002 grados, armada al guardar). NO sube el semáforo
+--    (alerta, titular_zona y push no la leen). No se guardan los textos de
+--    SENAMHI ni el nombre de quien elaboró el aviso. Se purga a los 60 días.
+--    Lectura pública, escribe solo el worker. Fuente: SENAMHI, con su leyenda.
+-- ===========================================================================
+create table aviso_quebrada_dia (
+  fecha        date primary key,                 -- 'fecha' de la capa
+  estado       text not null check (estado in ('con_zonas', 'sin_zonas')),
+  poligonos    integer not null check (poligonos >= 0),   -- totalFeatures de SENAMHI
+  descartados  integer not null default 0,       -- de esos, sin geometría usable (no se guardaron)
+  distritos    integer not null check (distritos >= 0),   -- filas de aviso_quebrada
+  nivel_max    smallint check (nivel_max between 2 and 4),
+  km2          real not null check (km2 >= 0),
+  inicio       timestamptz generated always as ((fecha + time '13:00') at time zone 'America/Lima') stored,
+  fin          timestamptz generated always as ((fecha + 1 + time '13:00') at time zone 'America/Lima') stored,
+  visto_desde  timestamptz not null,             -- primera corrida que lo vio así
+  visto_hasta  timestamptz not null,             -- última corrida que lo confirmó
+  check (visto_hasta >= visto_desde),
+  check ((estado = 'sin_zonas') = (poligonos = 0)),
+  check (descartados between 0 and poligonos),
+  check (estado = 'con_zonas' or (distritos = 0 and nivel_max is null and km2 = 0))
+);
+
+create table aviso_quebrada (
+  fecha         date not null,
+  nivel         smallint not null check (nivel between 2 and 4),   -- 2 amarillo, 3 naranja, 4 rojo
+  departamento  text not null,                   -- canónico ('Áncash')
+  provincia     text not null,                   -- legible, sin tildes: 'Huarochiri'
+  distrito      text not null,                   -- 'Santa Cruz de Toled' (cortado por SENAMHI)
+  km2           real not null check (km2 >= 0),
+  geom          geometry(MultiPolygon, 4326) not null,
+  ts_captura    timestamptz not null default now(),
+  primary key (fecha, nivel, departamento, provincia, distrito)
+);
+create index aviso_quebrada_geom_idx on aviso_quebrada using gist (geom);
+
+create table aviso_quebrada_nivel (
+  fecha      date not null,
+  nivel      smallint not null check (nivel between 2 and 4),
+  distritos  integer not null check (distritos > 0),
+  km2        real not null check (km2 >= 0),
+  geom       geometry(MultiPolygon, 4326) not null,
+  ts_captura timestamptz not null default now(),
+  primary key (fecha, nivel)
+);
+
+-- El aviso que rige ahora, una fila por nivel (numero = día del año). Vacía si no marcó zonas, si no
+-- se pudo leer o si venció sin que salga el siguiente: para saber cuál, quebrada_en().
+create view aviso_quebrada_mapa with (security_invoker = true) as
+select n.fecha, extract(doy from n.fecha)::integer as numero, n.nivel,
+       case n.nivel when 2 then 'amarillo' when 3 then 'naranja' when 4 then 'rojo' end as color,
+       d.inicio, d.fin, n.distritos, n.km2, d.visto_hasta as leido_en,
+       st_asgeojson(n.geom, 4)::json as geojson
+from aviso_quebrada_nivel n
+join aviso_quebrada_dia d on d.fecha = n.fecha
+where d.inicio <= now() and now() < d.fin
+order by n.nivel;
+
+-- El aviso que rige ahora en un punto (lon, lat): siempre una fila con estado ('con_zonas',
+-- 'sin_zonas', 'pendiente': de 13:00 a 15:30 todavía no sale, sin fila y con la tarea al día en el
+-- latido; o 'sin_lectura': no se pudo leer, o la lectura tiene más de 90 min y el punto no está en
+-- ninguna zona), la zona de nivel más alto a 1 km o menos (nivel, color, distancia_m con 0 adentro o a
+-- 225 m o menos, por el borde simplificado; departamento, provincia, distrito; null si no hay), fecha,
+-- numero, inicio, fin y leido_en. Sin punto, solo el estado.
+create function public.quebrada_en(lon double precision default null, lat double precision default null)
+returns table (
+  estado text, nivel smallint, color text, distancia_m integer,
+  departamento text, provincia text, distrito text,
+  fecha date, numero integer, inicio timestamptz, fin timestamptz, leido_en timestamptz
+)
+language sql stable set search_path = '' as $$
+  with vigente as (
+    -- el de hoy desde las 13:00 de Lima; antes, el de ayer
+    select ((now() at time zone 'America/Lima') - interval '13 hours')::date as fecha
+  ), dia as (
+    select d.estado, d.visto_hasta, d.visto_hasta >= now() - interval '90 minutes' as al_dia
+    from public.aviso_quebrada_dia d
+    join vigente v on d.fecha = v.fecha
+  ), corrida as (
+    -- la última corrida de la tarea leyó la capa sin fallas hace 90 min o menos
+    select l.ts >= now() - interval '90 minutes' and l.resumen -> 'fallas' = '[]' as al_dia
+    from public.latido l
+    where l.servicio = 'quebradas'
+  ), punto as (
+    select public.st_setsrid(public.st_makepoint(lon, lat), 4326) as g
+    where lon between -180 and 180 and lat between -90 and 90
+  ), cerca as (
+    select q.nivel, q.departamento, q.provincia, q.distrito,
+           public.st_distance(q.geom::public.geography, p.g::public.geography) as m
+    from public.aviso_quebrada q
+    join vigente v on q.fecha = v.fecha
+    cross join punto p
+    -- 0,01 grados es más de 1 km en todo el Perú (1,05 km de longitud a 18° S)
+    where q.geom operator(public.&&) public.st_expand(p.g, 0.01)
+      and public.st_dwithin(q.geom::public.geography, p.g::public.geography, 1000)
+    order by q.nivel desc, m
+    limit 1
+  )
+  select case when c.nivel is not null then 'con_zonas'
+              when d.al_dia then d.estado
+              -- hasta las 15:30: la primera corrida desde las 15:00 lo da por 'sin_zonas' o falla ('atrasado')
+              when d.estado is null and r.al_dia
+                   and now() < (v.fecha + time '15:30') at time zone 'America/Lima' then 'pendiente'
+              else 'sin_lectura' end,
+         c.nivel,
+         case c.nivel when 2 then 'amarillo' when 3 then 'naranja' when 4 then 'rojo' end,
+         case when c.m <= 225 then 0 else round(c.m)::integer end,
+         nullif(c.departamento, ''), nullif(c.provincia, ''), nullif(c.distrito, ''),
+         v.fecha, extract(doy from v.fecha)::integer,
+         (v.fecha + time '13:00') at time zone 'America/Lima',
+         (v.fecha + 1 + time '13:00') at time zone 'America/Lima',
+         d.visto_hasta
+  from vigente v
+  left join dia d on true
+  left join corrida r on true
+  left join cerca c on true
+$$;
+
+-- Seguridad (misma regla que la sección A): lectura pública, escribe solo el worker.
+alter table aviso_quebrada_dia enable row level security;
+alter table aviso_quebrada enable row level security;
+alter table aviso_quebrada_nivel enable row level security;
+revoke all on aviso_quebrada_dia, aviso_quebrada, aviso_quebrada_nivel, aviso_quebrada_mapa from anon, authenticated;
+grant select on aviso_quebrada_dia, aviso_quebrada, aviso_quebrada_nivel, aviso_quebrada_mapa to anon, authenticated;
+create policy "lectura publica aviso quebrada dia" on aviso_quebrada_dia for select using (true);
+create policy "lectura publica aviso quebrada" on aviso_quebrada for select using (true);
+create policy "lectura publica aviso quebrada nivel" on aviso_quebrada_nivel for select using (true);
+revoke all on function public.quebrada_en(double precision, double precision) from public, anon, authenticated;
+grant execute on function public.quebrada_en(double precision, double precision) to anon, authenticated;
+
+comment on table aviso_quebrada_dia is
+  'Aviso de corto plazo ante posible activación de quebradas de SENAMHI, uno por fecha: con_zonas o sin_zonas. '
+  'Rige de las 13:00 de Lima de fecha a las 13:00 del día siguiente (inicio, fin). Sin fila = no se pudo leer '
+  'o todavía no sale (quebrada_en lo distingue). Lo escribe la tarea quebradas del worker. Fuente: SENAMHI '
+  '(leyenda en latido.resumen->atribucion).';
+comment on table aviso_quebrada is
+  'Zonas del aviso de activación de quebradas de SENAMHI por distrito y nivel (2 amarillo, 3 naranja, 4 rojo): '
+  'polígonos unidos, sin partes de menos de 1 ha salvo la mayor de cada distrito, simplificados a 0,001 grados; '
+  'km2 de antes de simplificar. No sube el semáforo.';
+comment on table aviso_quebrada_nivel is
+  'Zonas del aviso de activación de quebradas de SENAMHI por nivel, simplificadas a 0,002 grados para el mapa '
+  '(aviso_quebrada_mapa).';
+comment on view aviso_quebrada_mapa is
+  'El aviso de activación de quebradas de SENAMHI que rige ahora: una fila por nivel (2 amarillo, 3 naranja, '
+  '4 rojo) con su GeoJSON simplificado a 0,002 grados. Vacía si no marcó zonas, si no se pudo leer o si venció. '
+  'Para saber cuál de las tres: quebrada_en(). Mostrar la leyenda de SENAMHI.';
+comment on function public.quebrada_en(double precision, double precision) is
+  'Aviso de activación de quebradas de SENAMHI que rige ahora en un punto (lon, lat): nivel más alto a 1 km o '
+  'menos, distancia (0 dentro o a 225 m o menos) y distrito; estado con_zonas, sin_zonas, pendiente (todavía no '
+  'sale: de 13:00 a 15:30, con la tarea al día) o sin_lectura (no se pudo leer, o la lectura tiene más de 90 min '
+  'y el punto no está en una zona). Sin punto, solo el estado.';

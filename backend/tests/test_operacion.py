@@ -31,7 +31,7 @@ SIN_CELERY = "celery solo está en la imagen del worker"
 
 # 'todas', en el orden de la tabla: todas menos el relevo de ANA
 TODAS = ("ingesta", "refresh_cache", "enfen", "avisos", "lluvia_nacional", "pronostico", "nowcast", "rios",
-         "titular", "push", "hidrometria")
+         "titular", "push", "hidrometria", "quebradas")
 # (intervalo, soft, hard, expira, arranque) de cada tarea, en segundos
 NUMEROS = {
     "ingesta": (3600, 420, 480, 3240, 0),
@@ -45,6 +45,7 @@ NUMEROS = {
     "titular": (1800, 120, 180, 1620, 300),
     "push": (300, 60, 90, 270, 420),
     "hidrometria": (3600, 360, 420, 3240, 0),
+    "quebradas": (1800, 420, 480, 1620, 0),
     "ana": (3600, 360, 420, 3240, 0),
 }
 VARIABLES_WORKER = ("SIMPAC_TAREAS", "SIMPAC_ESCRITOR", "SIMPAC_DB_STATEMENT_TIMEOUT_S", "SIMPAC_DB_LOCK_TIMEOUT_S",
@@ -95,7 +96,7 @@ class TestLeerTareas(unittest.TestCase):
         # antes del despliegue: el local no corre titular ni push (siguen en Railway) y releva ANA
         activas, desconocidas = tareas.leer_tareas("todas,-titular,-push,ana")
         self.assertEqual(activas, ("ingesta", "refresh_cache", "enfen", "avisos", "lluvia_nacional", "pronostico",
-                                   "nowcast", "rios", "hidrometria", "ana"))
+                                   "nowcast", "rios", "hidrometria", "quebradas", "ana"))
         self.assertEqual(desconocidas, ())
         # después: solo el relevo
         self.assertEqual(tareas.leer_tareas("ana"), (("ana",), ()))
@@ -194,11 +195,25 @@ class TestTablaTareas(unittest.TestCase):
     def test_limites_que_dan_por_sentados_los_modulos(self):
         from backend.connectors import _http
         from backend.connectors import senamhi_nowcast as sn
-        from backend.ingesta import avisos, hidrometria, nowcast, push, rios, titular
+        from backend.ingesta import avisos, hidrometria, nowcast, push, quebradas, rios, titular
         self.assertEqual(push.LIMITE_S, tareas.TAREAS["push"].soft_s)
         for modulo, nombre in ((titular, "titular"), (rios, "rios"), (nowcast, "nowcast"), (hidrometria, "hidrometria"),
-                               (avisos, "avisos")):
+                               (avisos, "avisos"), (quebradas, "quebradas")):
             self.assertLess(modulo.PLAZO_S, tareas.TAREAS[nombre].soft_s, nombre)
+        # quebradas: pasado PLAZO_S no empieza otro pedido, y el último (colgado, con sus intentos) termina con
+        # tiempo para escribir antes del soft; el comentario de la tabla y el del módulo dicen esos números
+        from backend.connectors import senamhi_quebradas
+        from backend.connectors.senamhi_avisos import peor_s
+        pedido = peor_s(senamhi_quebradas.INTENTOS)               # 82
+        ultimo = quebradas.PLAZO_S + pedido                       # 262
+        escritura = tareas.TAREAS["quebradas"].soft_s - ultimo   # 158
+        modulo = " ".join(Path(quebradas.__file__).read_text(encoding="utf-8").split())
+        for texto in (_comentario("quebradas"), modulo):
+            self.assertIn(f"~{pedido:.0f} s", texto)
+            self.assertIn(f"antes de ~{ultimo:.0f} s", texto)
+            self.assertIn(f"~{escritura:.0f} s hasta el soft", texto)
+        self.assertIn(f"pasados {quebradas.PLAZO_S} s (PLAZO_S)", _comentario("quebradas"))
+        self.assertGreaterEqual(escritura, 120)   # la escritura del día más cargado tardó ~20 s
         # nowcast: pasado PLAZO_S no empieza otro horizonte, y el último (INTENTOS_WFS intentos con 2 s de
         # espera, la pausa y una consulta liviana que confirma un vacío) termina antes del soft
         intento = _http.CONECTAR_S + _http.TIMEOUT
@@ -219,12 +234,12 @@ class TestTablaTareas(unittest.TestCase):
 
     def test_describir(self):
         self.assertEqual(tareas.describir(["ana"]), "1 tarea programada: ana; primera corrida al arrancar")
-        self.assertEqual(tareas.describir(TODAS), "11 tareas programadas: " + ", ".join(TODAS)
+        self.assertEqual(tareas.describir(TODAS), "12 tareas programadas: " + ", ".join(TODAS)
                          + "; primera corrida al arrancar (titular a los 300 s, push a los 420 s)")
         self.assertEqual(tareas.describir([]), "ninguna tarea programada")
         # con la espera de SIMPAC_ARRANQUE_S
         self.assertEqual(tareas.describir(["ana"], 120.0), "1 tarea programada: ana; primera corrida a los 120 s de arrancar")
-        self.assertEqual(tareas.describir(TODAS, 120.0), "11 tareas programadas: " + ", ".join(TODAS)
+        self.assertEqual(tareas.describir(TODAS, 120.0), "12 tareas programadas: " + ", ".join(TODAS)
                          + "; primera corrida a los 120 s de arrancar (titular a los 420 s, push a los 540 s)")
         self.assertEqual(tareas.describir(["push"], 2.5), "1 tarea programada: push; primera corrida a los 2.5 s de "
                                                            "arrancar (push a los 422.5 s)")
@@ -500,7 +515,7 @@ class TestSimpacTareasEnCeleryApp(unittest.TestCase):
     def test_sin_variable_programa_todas_menos_el_relevo(self):
         datos, log = self.importar(None)
         self.revisar(datos, TODAS)
-        self.assertIn("beat (SIMPAC_TAREAS=todas): 11 tareas programadas: ingesta, refresh_cache,", log)
+        self.assertIn("beat (SIMPAC_TAREAS=todas): 12 tareas programadas: ingesta, refresh_cache,", log)
         # sin SIMPAC_ARRANQUE_S (Railway), la espera de 120 s
         self.assertIn("; primera corrida a los 120 s de arrancar (titular a los 420 s, push a los 540 s)", log)
 

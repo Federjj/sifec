@@ -1,4 +1,5 @@
-"""_http: TLS estricto, descargas con tope y reintentos."""
+"""_http: TLS estricto, descargas con tope (también comprimidas) y reintentos."""
+import gzip
 import http.client
 import http.server
 import io
@@ -68,6 +69,113 @@ class TestDescargas(unittest.TestCase):
 
     def test_get_texto(self):
         self.assertEqual(_http.get(self.base + "/f"), "x" * 1000)
+
+
+_CONTENIDO = b'{"type":"FeatureCollection","features":[]}' * 100
+
+
+class _HandlerGzip(http.server.BaseHTTPRequestHandler):
+    """Como la GeoServer de SENAMHI: gzip con Transfer-Encoding chunked, sin Content-Length."""
+
+    protocol_version = "HTTP/1.1"
+    pedidos: list = []   # Accept-Encoding de cada pedido, en orden
+
+    def do_GET(self):
+        type(self).pedidos.append(self.headers.get("Accept-Encoding"))
+        comprimido = gzip.compress(_CONTENIDO)
+        ruta = self.path.split("?")[0]
+        if ruta == "/plano":                 # ignora Accept-Encoding
+            return self._enviar(_CONTENIDO, largo=True)
+        if ruta == "/con-largo":
+            return self._enviar(comprimido, largo=True, codificacion="gzip")
+        if ruta == "/cortado":               # el gzip entero no llegó, pero el Content-Length lo cumple
+            return self._enviar(comprimido[:-30], largo=True, codificacion="gzip")
+        if ruta == "/chunked-cortado":       # se corta antes del último trozo
+            return self._enviar(comprimido, codificacion="gzip", cortar=True)
+        if ruta == "/bomba":
+            return self._enviar(gzip.compress(b"0" * 1_000_000), codificacion="gzip")
+        if ruta == "/roto":
+            return self._enviar(b"esto no es gzip", largo=True, codificacion="gzip")
+        if ruta == "/de-mas":
+            return self._enviar(comprimido + b"basura", largo=True, codificacion="gzip")
+        if ruta == "/br":
+            return self._enviar(b"\x1b\x00", largo=True, codificacion="br")
+        return self._enviar(comprimido, codificacion="gzip")
+
+    def _enviar(self, cuerpo, largo=False, codificacion=None, cortar=False):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if codificacion:
+            self.send_header("Content-Encoding", codificacion)
+        if largo:
+            self.send_header("Content-Length", str(len(cuerpo)))
+        else:
+            self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if largo:
+            self.wfile.write(cuerpo)
+        else:
+            mitad = len(cuerpo) // 2
+            for trozo in (cuerpo[:mitad], cuerpo[mitad:]):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(trozo), trozo))
+                if cortar:
+                    break
+            else:
+                self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+class TestDescargasGzip(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = socketserver.TCPServer(("127.0.0.1", 0), _HandlerGzip)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        _HandlerGzip.pedidos.clear()
+
+    def test_chunked_sin_content_length(self):
+        self.assertEqual(_http.get_bytes_gzip(self.base + "/ows?a=1", 10_000), _CONTENIDO)
+        self.assertEqual(_HandlerGzip.pedidos, ["gzip"])
+
+    def test_con_content_length(self):
+        self.assertEqual(_http.get_bytes_gzip(self.base + "/con-largo", 10_000), _CONTENIDO)
+
+    def test_servidor_que_no_comprime(self):
+        self.assertEqual(_http.get_bytes_gzip(self.base + "/plano", 10_000), _CONTENIDO)
+
+    def test_el_tope_vale_para_lo_descomprimido(self):
+        with self.assertRaises(ValueError):
+            _http.get_bytes_gzip(self.base + "/bomba", 10_000)
+        with self.assertRaises(ValueError):
+            _http.get_bytes_gzip(self.base + "/ows", len(_CONTENIDO) - 1)
+
+    def test_gzip_cortado_es_reintentable(self):
+        with self.assertRaises(ConnectionError):
+            _http.get_bytes_gzip(self.base + "/cortado", 10_000)
+        with self.assertRaises(http.client.IncompleteRead):
+            _http.get_bytes_gzip(self.base + "/chunked-cortado", 10_000)
+
+    def test_datos_que_no_son_gzip(self):
+        for ruta in ("/roto", "/de-mas", "/br"):
+            with self.subTest(ruta), self.assertRaises(ValueError):
+                _http.get_bytes_gzip(self.base + ruta, 10_000)
+
+    def test_los_demas_pedidos_no_piden_compresion(self):
+        # get y get_bytes devuelven el cuerpo tal cual: siguen con el 'identity' que pone http.client
+        _http.get_bytes(self.base + "/plano", 10_000)
+        _http.get(self.base + "/plano")
+        self.assertEqual(_HandlerGzip.pedidos, ["identity", "identity"])
 
 
 def _falla_n_veces(*errores):

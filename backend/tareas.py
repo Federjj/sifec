@@ -49,8 +49,8 @@ class Tarea:
 # módulo envuelve en `except Exception` (cada reporte de ANA; en la ingesta, también el ICEN y el RONI),
 # cuenta como falla de esa fuente y la corrida sigue hasta el duro; si llega en otro lado (esperando a
 # las descargas en paralelo, o en plena escritura, que se revierte), la corrida termina sin dejar nada,
-# ni su latido (queda en el log). rios, nowcast, titular, push, hidrometria y avisos dejan de pedir a su
-# fuente antes del soft (PLAZO_S de cada módulo) para escribir siempre el latido; ingesta,
+# ni su latido (queda en el log). rios, nowcast, titular, push, hidrometria, quebradas y avisos dejan de
+# pedir a su fuente antes del soft (PLAZO_S de cada módulo) para escribir siempre el latido; ingesta,
 # lluvia_nacional, enfen y ana no tienen ese plazo: con su fuente colgada más que el soft, esa corrida
 # puede perderse sin latido y vuelve a intentarse en la siguiente.
 #
@@ -134,6 +134,14 @@ TAREAS: dict[str, Tarea] = {t.nombre: t for t in (
     # soft. Si además cada conexión tarda sus 10 s (~126 s cada uno), el soft llega en el último reporte, que
     # queda como falla, y el latido se escribe antes del duro.
     Tarea("hidrometria", intervalo_s=3600, soft_s=360, hard_s=420, expira_s=3240),
+    # aviso de activación de quebradas de SENAMHI: sale una vez al día (la capa cambia entre las ~11:15 y
+    # las ~13:50 de Lima y el aviso rige desde las 13:00); cada 30 min lo toma a tiempo. Sin novedad, un
+    # sondeo de ~220 bytes a la GeoServer (con la capa vacía, uno más al aviso de 24 h). Con aviso nuevo
+    # baja los tres niveles (~1 MB; ~31 MB el día más cargado del año, en gzip) y la BD une y simplifica
+    # los polígonos (~20 s ese día). quebradas.py no empieza otro pedido pasados 180 s (PLAZO_S); colgado,
+    # cada uno cuesta hasta ~82 s (dos intentos), así que el último termina antes de ~262 s y la escritura
+    # tiene ~158 s hasta el soft.
+    Tarea("quebradas", intervalo_s=1800, soft_s=420, hard_s=480, expira_s=1620),
     # relevo de ANA (backend/ingesta/relevo_ana.py): ANA no le responde al worker de Railway, así que lo
     # corre solo un worker en el Perú que la pide en SIMPAC_TAREAS. Pide los reportes de ayer y hoy, uno
     # detrás del otro, y después escribe. Con ANA colgada cada reporte cuesta hasta ~145 s y los dos ~290 s:

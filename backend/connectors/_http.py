@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 import urllib.parse
+import zlib
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -132,19 +133,23 @@ def abrir(req: urllib.request.Request):
     return _ABRIDOR.open(req, timeout=CONECTAR_S)
 
 
+def _cuerpo(r, max_bytes: int | None = None) -> bytes:
+    if max_bytes is None:
+        return r.read()  # si el cuerpo llega cortado, lanza IncompleteRead
+    datos = r.read(max_bytes + 1)
+    if len(datos) > max_bytes:
+        raise ValueError(f"La descarga supera el limite de {max_bytes} bytes")
+    # read(n) no avisa si el servidor corta antes de tiempo: se compara con
+    # Content-Length. ConnectionError es un OSError, así que se puede reintentar.
+    esperado = r.headers.get("Content-Length")
+    if esperado and esperado.isdigit() and len(datos) < int(esperado):
+        raise ConnectionError(f"Descarga incompleta: {len(datos)} de {esperado} bytes")
+    return datos
+
+
 def _leer(req: urllib.request.Request, max_bytes: int | None = None) -> bytes:
     with abrir(req) as r:
-        if max_bytes is None:
-            return r.read()  # si el cuerpo llega cortado, lanza IncompleteRead
-        datos = r.read(max_bytes + 1)
-        if len(datos) > max_bytes:
-            raise ValueError(f"La descarga supera el limite de {max_bytes} bytes")
-        # read(n) no avisa si el servidor corta antes de tiempo: se compara con
-        # Content-Length. ConnectionError es un OSError, así que se puede reintentar.
-        esperado = r.headers.get("Content-Length")
-        if esperado and esperado.isdigit() and len(datos) < int(esperado):
-            raise ConnectionError(f"Descarga incompleta: {len(datos)} de {esperado} bytes")
-        return datos
+        return _cuerpo(r, max_bytes)
 
 
 def _servidor_de(args) -> str | None:
@@ -200,6 +205,40 @@ def get_bytes(url: str, max_bytes: int | None = None) -> bytes:
     """GET -> bytes crudos (p. ej. un .zip). Falla si supera max_bytes."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return _leer(req, max_bytes)
+
+
+def _descomprimir(datos: bytes, max_bytes: int) -> bytes:
+    """Un gzip de un solo miembro -> su contenido, sin pasar de max_bytes aunque el gzip diga más."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)   # 16 +: con la cabecera y la cola de gzip
+    try:
+        salida = d.decompress(datos, max_bytes + 1)
+    except zlib.error as e:
+        raise ValueError(f"gzip dañado: {e}") from e
+    if len(salida) > max_bytes:
+        raise ValueError(f"La descarga descomprimida supera el limite de {max_bytes} bytes")
+    if not d.eof:   # faltan bytes del final: como un Content-Length incumplido, se puede reintentar
+        raise ConnectionError(f"Descarga incompleta: el gzip se corta a los {len(datos)} bytes")
+    if d.unused_data:
+        raise ValueError(f"gzip con {len(d.unused_data)} bytes de más al final")
+    return salida
+
+
+def get_bytes_gzip(url: str, max_bytes: int) -> bytes:
+    """
+    GET pidiendo la respuesta comprimida (Accept-Encoding: gzip) -> bytes ya descomprimidos. max_bytes
+    vale para lo que llega y para lo descomprimido. Si el servidor no comprime, el cuerpo vale tal cual;
+    con otra codificación, ValueError. Un gzip cortado es ConnectionError (se reintenta) y uno roto,
+    ValueError. get_bytes y get no piden compresión: urllib no la deshace sola.
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
+    with abrir(req) as r:
+        datos = _cuerpo(r, max_bytes)
+        codificacion = (r.headers.get("Content-Encoding") or "identity").strip().lower()
+    if codificacion == "identity":
+        return datos
+    if codificacion not in ("gzip", "x-gzip"):
+        raise ValueError(f"Codificación no pedida: {codificacion!r}")
+    return _descomprimir(datos, max_bytes)
 
 
 def post_json(url: str, body: str) -> Any:

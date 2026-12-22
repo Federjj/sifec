@@ -26,6 +26,9 @@ razones: backend/tareas.py):
     5 min).
   - hidrometria: red hidrométrica de SENAMHI (~144 estaciones con su nivel de alerta; la mitad con
     caudal o nivel y su umbral rojo), respaldo de los caudales de ANA (cada hora).
+  - quebradas: aviso de activación de quebradas (huaicos) de SENAMHI, sus zonas por distrito y por
+    nivel (cada 30 min: sale una vez al día, entre las ~11:15 y las ~13:50 de Lima). No sube el
+    semáforo ni manda push.
   - ana: relevo de ANA (backend/ingesta/relevo_ana.py). ANA no le responde al worker de Railway
     (desde el 02-12-2026), así que la corre solo un worker en el Perú que la pide en SIMPAC_TAREAS
     (cada hora; 'todas' no la incluye).
@@ -195,6 +198,12 @@ def push():
 @_tarea("hidrometria")
 def hidrometria():
     from backend.ingesta.hidrometria import actualizar
+    return actualizar()
+
+
+@_tarea("quebradas")
+def quebradas():
+    from backend.ingesta.quebradas import actualizar
     return actualizar()
 
 

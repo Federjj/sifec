@@ -65,8 +65,8 @@ snapshot = _importar_snapshot()
 VISTA = "tipo,referencia,zona,nivel,detalle,valor,umbral,ventana_h,ts,lat,lon,hasta,cobertura,en_capital,desde"
 VIEJAS = "tipo,referencia,zona,nivel,detalle,valor,umbral,ts"
 AHORA = datetime(2026, 12, 19, 4, 30, tzinfo=timezone.utc)   # 23:30 del 18 en Lima
-SERVICIOS = ("ingesta", "ana", "avisos", "rios", "lluvia_nacional", "hidrometria", "pronostico", "nowcast",
-             "enfen", "titular", "push")
+SERVICIOS = ("ingesta", "ana", "avisos", "rios", "lluvia_nacional", "hidrometria", "quebradas", "pronostico",
+             "nowcast", "enfen", "titular", "push")
 TODAS = ["ana", "avisos", "rios", "lluvia_nacional"]
 CLAVES_SNAPSHOT = ["generado", "indices", "enfen", "caudales", "alertas", "resumen"]
 SUPABASE = Path(__file__).resolve().parents[2] / "supabase"   # no está en la imagen del worker
@@ -296,7 +296,7 @@ class TestFuentes(unittest.TestCase):
         self.assertEqual(set(data["fuentes"]["avisos"]),
                          {"ts", "ok_en", "fallando_desde", "escritor", "fallas", "atrasado", "via"})
         self.assertEqual([s for s in SERVICIOS if "via" in data["fuentes"][s]],
-                         ["avisos", "rios", "hidrometria", "nowcast"])
+                         ["avisos", "rios", "hidrometria", "quebradas", "nowcast"])
         self.assertEqual(set(data["fuentes"]["lluvia_nacional"]),
                          {"ts", "ok_en", "fallando_desde", "escritor", "fallas", "atrasado"})
         # sin relevo de ANA (tarea opcional): atrasado y sin datos, pero ANA respondió por la ingesta
@@ -310,10 +310,12 @@ class TestFuentes(unittest.TestCase):
         filas = _al_dia(avisos=_latido("avisos", fallas=[], via="geoserver"),
                         rios=_latido("rios", fallas=["lista"], via=None),
                         hidrometria=_latido("hidrometria", fallas=[], via="api"),
+                        quebradas=_latido("quebradas", fallas=[], via="geoserver"),
                         nowcast=_latido("nowcast", fallas=[], via="visor"))
         fuentes = _evaluar(filas)
         self.assertEqual({s: fuentes["servicios"][s]["via"] for s in snapshot.CON_VIA},
-                         {"avisos": "geoserver", "rios": None, "hidrometria": "api", "nowcast": "visor"})
+                         {"avisos": "geoserver", "rios": None, "hidrometria": "api", "quebradas": "geoserver",
+                          "nowcast": "visor"})
         self.assertEqual(fuentes["degradado_por"], ["rios"])
         self.assertIsNone(_evaluar(_al_dia())["servicios"]["avisos"]["via"])
         raro = _al_dia(avisos=_latido("avisos", fallas=[], via=["geoserver"]))   # via que no es texto
@@ -372,7 +374,8 @@ class TestFuentes(unittest.TestCase):
         # dos vueltas de una hora para las fuentes del semáforo (titular.LATIDO_VIEJO_H, contrato C2); tres
         # vueltas de su intervalo en el beat para las demás (como frontend/src/lib/salud.js)
         limites = {"ingesta": 120, "ana": 120, "avisos": 120, "rios": 120, "lluvia_nacional": 120,
-                   "hidrometria": 180, "pronostico": 180, "titular": 90, "nowcast": 15, "push": 15, "enfen": 1080}
+                   "hidrometria": 180, "pronostico": 180, "titular": 90, "quebradas": 90, "nowcast": 15, "push": 15,
+                   "enfen": 1080}
         self.assertEqual(snapshot.ATRASO_MIN, limites)
         for servicio, minutos in limites.items():
             with self.subTest(servicio):
@@ -397,12 +400,15 @@ class TestFuentes(unittest.TestCase):
                     self.assertEqual(limite, 3 * intervalos[servicio])
 
     def test_las_demas_tareas_no_degradan(self):
+        # el aviso de quebradas tampoco: no sube ni baja el semáforo
         filas = _al_dia(pronostico=_latido("pronostico", fallas=["pagina"]), hidrometria=_latido("hidrometria", 600),
-                        push=None, titular=_latido("titular", 200), enfen=_latido("enfen", 2000, fallas=["informe"]))
+                        push=None, titular=_latido("titular", 200), enfen=_latido("enfen", 2000, fallas=["informe"]),
+                        quebradas=_latido("quebradas", 100, fallas=["atrasado"], via="geoserver"))
         fuentes = _evaluar(filas)
         self.assertEqual((fuentes["degradado"], fuentes["degradado_por"]), (False, []))
         self.assertEqual([s for s, e in fuentes["servicios"].items() if e["atrasado"]],
-                         ["ana", "hidrometria", "enfen", "titular", "push"])
+                         ["ana", "hidrometria", "quebradas", "enfen", "titular", "push"])
+        self.assertEqual(fuentes["servicios"]["quebradas"]["fallas"], ["atrasado"])
         self.assertEqual(fuentes["servicios"]["pronostico"]["fallas"], ["pagina"])
 
     def test_sin_latido_las_fuentes_quedan_sin_confirmar(self):
