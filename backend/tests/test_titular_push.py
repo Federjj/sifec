@@ -3,7 +3,8 @@ De punta a punta, tarea titular -> avisador push, con la BD simulada de cada uno
 test_push): lo que la tarea titular escribe en titular_zona (SQL_TITULAR y SQL_SIN_CAMBIO, con sus
 condiciones) es lo que lee el avisador y lo que la corrida siguiente del titular recibe como previo. Una
 alerta que caducó mientras ANA no responde no es calma: el titular queda en 'sin_dato' y no sale "vuelve
-la calma". Tampoco tras un corte largo de ANA ni con la hidrometría de SENAMHI en rojo; y con la API del
+la calma". Tampoco tras un corte largo de ANA (de un departamento o de todo el país, que el titular dice una
+vez, con una sola fecha y sin "ANA no responde") ni con la hidrometría de SENAMHI en rojo; y con la API del
 modelo caída la fila se sigue refrescando, así la calma verdadera se confirma igual.
 
 Al final (TestPartesJuntas), las filas de alerta tal como las escriben avisos.py y guardar.py (desde,
@@ -62,6 +63,12 @@ CORTE_LARGO = tt._crudo(alertas=[], avisos=[], rios=[], lluvia=SOLO_WEBERBAUER,
                         ana=[{"departamento": "CAJAMARCA", "ultima": "2026-09-28 06:00",
                               "captura": datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc)},
                              {"departamento": "PIURA", "ultima": "2026-10-14 06:00", "captura": tt.TS}])
+# Corte largo de todo el país (como desde el 19 dic de 2026, cuando ANA dejó de responderle a Railway): ninguna
+# lectura nueva desde hace 16 días, caudal_actual vacía y la ingesta anotando que ANA no responde.
+CORTE_LARGO_PAIS = tt._crudo(alertas=[], avisos=[], rios=[], caudales=[], lluvia=SOLO_WEBERBAUER,
+                             ana=[{"departamento": "CAJAMARCA", "ultima": "2026-09-28 06:00",
+                                   "captura": datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc)}],
+                             latidos=tt._latidos(ingesta=tt.LATIDO_ANA_CAIDA))
 # ANA no responde y la estación de SENAMHI de Cajamarca con lectura reciente marca rojo.
 SENAMHI_ROJO = {**ANA_CAIDA, "hidro": [tt._hidro("JESUS TUNEL", "Cajamarquino", "Cajamarca", "rojo")]}
 
@@ -190,7 +197,23 @@ class TestTitularPush(unittest.TestCase):
         for minutos in (0, 30, 60):
             fila = self.correr_titular(CORTE_LARGO, minutos=minutos)
             self.assertEqual(fila["nivel"], "sin_dato")
-            self.assertIn("ANA no publica datos de sus estaciones en Cajamarca desde las 06:00 del 28 set.", fila["titular"])
+            self.assertIn("No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 28 set.",
+                          fila["titular"])
+            self.correr_push(tt.AHORA + timedelta(minutes=minutos))
+            self.assertEqual((self.titulos(), self.cajamarca()), ([], ("alerta", None)))
+
+    def test_un_corte_largo_de_todo_el_pais_no_es_calma_ni_culpa_a_ana(self):
+        # la nota de ANA una sola vez, con la fecha de su última lectura y sin "ANA no responde", aunque la ingesta lo anote
+        for minutos in (0, 30, 60):
+            fila = self.correr_titular(CORTE_LARGO_PAIS, minutos=minutos)
+            self.assertEqual(fila["nivel"], "sin_dato")
+            self.assertIn("No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 28 set.",
+                          fila["titular"])
+            self.assertEqual(fila["titular_corto"], "Cajamarca: ríos sin datos de ANA desde el 28 set; sin avisos de SENAMHI "
+                                                    "vigentes.")
+            for texto in (fila["titular"], fila["titular_corto"], fila["detalle"]):
+                self.assertNotIn("respond", texto)
+                self.assertEqual(texto.count(" ANA "), 1, texto)
             self.correr_push(tt.AHORA + timedelta(minutes=minutos))
             self.assertEqual((self.titulos(), self.cajamarca()), ([], ("alerta", None)))
 
