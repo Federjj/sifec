@@ -46,7 +46,7 @@ test("376: gota, caja de hoy y rayos citados sin afirmar toda la zona", () => {
   assert.equal(t.glifo, "gota");
   assert.equal(t.forma, "lluvia");
   assert.equal(t.cabecera, "Aviso amarillo de SENAMHI");
-  assert.equal(t.subtitulo, "N° 376 · miércoles 23 de setiembre (día 1 de 2)");
+  assert.equal(t.subtitulo, "N.º 376 · miércoles 23 de setiembre (día 1 de 2)");
   assert.equal(t.titulo, "Lluvias de ligera a moderada intensidad");
   assert.equal(t.donde, "En la sierra norte y costa norte · Cajamarca, La Libertad, Piura, Tumbes");
   assert.equal(t.caja[0], "Puede llover en algún momento en esta zona hoy, miércoles 23 de setiembre.");
@@ -75,7 +75,7 @@ test("gota con rayo en la sierra: rayos habituales en la sierra", () => {
   };
   const t = textoAviso(a, { hoy: HOY });
   assert.equal(t.caja[0], "Puede llover, con rayos, en algún momento en esta zona hoy, miércoles 23 de setiembre.");
-  assert.equal(t.subtitulo, "N° 376 · miércoles 23 de setiembre");
+  assert.equal(t.subtitulo, "N.º 376 · miércoles 23 de setiembre");
   const rayos = t.filas.find((f) => f.etiqueta === "Rayos");
   assert.equal(rayos.texto, "Posibles en toda la zona, según SENAMHI. Son habituales en las lluvias de la sierra.");
   assert.equal(t.filas.find((f) => f.etiqueta === "Granizo").texto, "Posible en zonas por encima de los 2800 m de altura");

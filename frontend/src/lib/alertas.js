@@ -442,13 +442,13 @@ export function tituloAlerta(a) {
   if (a.tipo === "aviso") {
     if (a.referencia === "SENAMHI lluvia 24h") return "Aviso de SENAMHI por lluvia en las próximas 24 horas";
     const n = /(\d+)/.exec(a.referencia ?? "")?.[1];
-    return n ? `Aviso N° ${n} de SENAMHI` : "Aviso de SENAMHI";
+    return n ? `Aviso N.º ${n} de SENAMHI` : "Aviso de SENAMHI";
   }
   if (a.tipo === "aviso_hidro") {
     // el rótulo ya dice "Aviso hidrológico rojo": aquí, cuál y de qué río
     const n = numeroAviso(a.referencia);
     const rio = a.rio ?? rioDeHidro(a);
-    return `${n ? `Aviso N° ${n}` : "Aviso hidrológico"} de SENAMHI${rio ? ` por el río ${rio}` : ""}`;
+    return `${n ? `Aviso N.º ${n}` : "Aviso hidrológico"} de SENAMHI${rio ? ` por el río ${rio}` : ""}`;
   }
   if (a.tipo === "lluvia") return `Estación ${a.referencia ?? ""}`.trim();
   // "Estación (río)" -> "Río X · estación Y"

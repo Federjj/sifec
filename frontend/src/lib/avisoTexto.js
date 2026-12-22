@@ -152,7 +152,7 @@ const oracion = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1).toLowerCase()
 export const recortar = (t, n = 320) => (t && t.length > n ? `${t.slice(0, n).replace(/\s+\S*$/, "")}…` : t);
 export function tituloAviso(a) {
   if (a.tipo === "lluvia24h") return "Aviso de lluvia para las próximas 24 h";
-  return `Aviso N° ${a.numero}: ${oracion(a.titulo)}`;
+  return `Aviso N.º ${a.numero}: ${oracion(a.titulo)}`;
 }
 
 // Contenido del popup de un aviso. forma: "lluvia" (meteorológico de lluvia, llovizna o nevada),
@@ -214,7 +214,7 @@ export function textoAviso(a, { hoy = fechaPeru(), mapas = 1 } = {}) {
     ...base,
     forma: "lluvia",
     cabecera: `Aviso ${color} de SENAMHI`,
-    subtitulo: `N° ${a.numero} · ${fechaLarga(fecha, hoy)}${mapas > 1 ? ` (día ${a.mapa} de ${mapas})` : ""}`,
+    subtitulo: `N.º ${a.numero} · ${fechaLarga(fecha, hoy)}${mapas > 1 ? ` (día ${a.mapa} de ${mapas})` : ""}`,
     titulo: `${FENOMENO[fen] ?? "Lluvias"}${lec?.intensidad ? ` ${lec.intensidad}` : ""}`,
     donde: [lec?.donde ? `En ${lec.donde}` : null, deptos].filter(Boolean).join(" · ") || null,
     caja,

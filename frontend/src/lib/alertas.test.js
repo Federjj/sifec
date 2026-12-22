@@ -90,14 +90,14 @@ test("textos de la tarjeta", () => {
   assert.equal(etiquetaAlerta(ALERTAS[1]), "Aviso naranja");
   assert.equal(etiquetaAlerta(ALERTAS[3]), "Emergencia");
   assert.equal(etiquetaAlerta(ALERTAS[4]), "Río muy bajo");
-  assert.equal(tituloAlerta(ALERTAS[1]), "Aviso N° 280 de SENAMHI");
+  assert.equal(tituloAlerta(ALERTAS[1]), "Aviso N.º 280 de SENAMHI");
   assert.equal(tituloAlerta(ALERTAS[3]), "Río Mashcón · estación Mashcón");
   assert.equal(tituloAlerta({ tipo: "aviso", referencia: "SENAMHI lluvia 24h" }), "Aviso de SENAMHI por lluvia en las próximas 24 horas");
   assert.equal(fuenteAlerta(ALERTAS[0]).oficial, false);
   assert.equal(fuenteAlerta(ALERTAS[3]).nombre.startsWith("ANA"), true);
   // los enlaces de SENAMHI van al observatorio (los de www.senamhi.gob.pe/?p=... ya no llevan a la página)
   assert.equal(fuenteAlerta({ tipo: "aviso", referencia: "SENAMHI lluvia 24h" }).url, "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/aviso-lluvias-intensas-24h");
-  assert.equal(fuenteAlerta({ tipo: "aviso", referencia: "SENAMHI N° 412" }).url, "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/avisos-meteorologicos");
+  assert.equal(fuenteAlerta({ tipo: "aviso", referencia: "SENAMHI N.º 412" }).url, "https://observatorio.senamhi.gob.pe/gestion-riesgo-desastres/avisos-meteorologicos");
   assert.equal(fuenteAlerta({ tipo: "lluvia", referencia: "Augusto Weberbauer" }).url, "https://observatorio.senamhi.gob.pe/investigadores/red-estaciones");
   assert.equal(textoZonas(["Cajamarca"]), "Cajamarca");
   assert.equal(textoZonas(["Cajamarca", "Piura"]), "Cajamarca y Piura");
@@ -318,7 +318,7 @@ test("aviso hidrológico: oficial, con su rótulo, su río, su enlace y en los d
   const [h] = agruparAlertas([HIDRO]);
   assert.deepEqual([nivelDe(h), h.parcial, h.color, h.rio], ["aviso", true, "rojo", "Pachitea"]);
   assert.equal(etiquetaAlerta(h), "Aviso hidrológico rojo en parte");
-  assert.equal(tituloAlerta(h), "Aviso N° 1935 de SENAMHI por el río Pachitea");
+  assert.equal(tituloAlerta(h), "Aviso N.º 1935 de SENAMHI por el río Pachitea");
   const km = Math.round(haversineKm(HIDRO.lat, HIDRO.lon, -9.9306, -76.2422));
   assert.equal(notaAlcance(h), `A ${km} km de Huánuco: en Huánuco cuenta como aviso.`);
   assert.deepEqual(fuenteAlerta(h), {
@@ -332,7 +332,7 @@ test("aviso hidrológico: oficial, con su rótulo, su río, su enlace y en los d
   // el que no dice si crece o baja: nivel aviso, color rojo del detalle
   const indet = { ...HIDRO, nivel: "aviso", en_capital: true, detalle: "SENAMHI emitió un aviso hidrológico rojo para el río UCAYALI (estación Requena); no indica si es crecida o descenso." };
   const [i] = agruparAlertas([indet]);
-  assert.deepEqual([nivelDe(i), etiquetaAlerta(i), tituloAlerta(i)], ["aviso", "Aviso hidrológico rojo", "Aviso N° 1935 de SENAMHI por el río Ucayali"]);
+  assert.deepEqual([nivelDe(i), etiquetaAlerta(i), tituloAlerta(i)], ["aviso", "Aviso hidrológico rojo", "Aviso N.º 1935 de SENAMHI por el río Ucayali"]);
   assert.equal(notaAlcance(i), "SENAMHI no dice si el río crece o baja: en Huánuco cuenta como aviso.");
   // sin número ni río
   assert.equal(tituloAlerta({ tipo: "aviso_hidro", referencia: "SENAMHI hidro", detalle: "Aviso vigente" }), "Aviso hidrológico de SENAMHI");
