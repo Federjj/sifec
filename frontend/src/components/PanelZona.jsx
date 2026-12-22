@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AcudirCercanos from "@/components/AcudirCercanos";
+import AvisoQuebrada from "@/components/AvisoQuebrada";
 import BarrasLluvia from "@/components/BarrasLluvia";
 import CitySelector from "@/components/CitySelector";
 import DiaSelector from "@/components/DiaSelector";
@@ -27,12 +28,12 @@ import FranjaPronostico from "@/components/FranjaPronostico";
 import MedidorCaudal from "@/components/MedidorCaudal";
 import Seccion from "@/components/Seccion";
 import { DetalleZona, ResumenZona } from "@/components/TuZona";
+import { useQuebrada } from "@/hooks/useQuebrada";
 import { ENLACES_SENAMHI } from "@/map/enlacesSenamhi";
 import { ATRIBUCION_SENAMHI } from "@/map/senamhi";
 import { botonAlertas } from "@/lib/botonAlertas";
-import { resumenSinRepetir } from "@/lib/lenguaje";
 import { cn } from "@/lib/utils";
-import { CORTE_ANA, LEJOS_M, TONOS } from "@/lib/zonaAhora";
+import { LEJOS_M, TONOS, resumenServidor } from "@/lib/zonaAhora";
 import { fraseCorta } from "@/lib/zonaRio";
 
 // La página oficial del aviso en el observatorio de SENAMHI (las de www.senamhi.gob.pe/?p=... ya no llevan)
@@ -182,13 +183,17 @@ export default function PanelZona({
   // ríos vigilados: consultando ([] sin afirmar que no hay) o no se pudo (se dice, con Reintentar)
   const riosFallaron = Boolean(rios?.error);
   const origen = zona?.origen ?? null;
+  // el aviso de SENAMHI de posibles huaicos en el mismo punto (hooks/useQuebrada.js): va aparte del nivel
+  // de la zona. Dentro de una de sus zonas o a 1 km o menos, debajo de la tarjeta del nivel (en alerta o
+  // emergencia, después de "A dónde acudir"); si no, una línea en gris después de "Próximos días"
+  // (components/AvisoQuebrada.jsx)
+  const porGps = Boolean(zona?.porGps);
+  const quebrada = useQuebrada({ origen, grupo: porGps ? "gps" : ciudad?.name ?? null });
   const desdeTxt = zona?.porGps ? "desde tu ubicación" : `desde el centro de ${ciudad?.name ?? "la ciudad"} (activa tu ubicación para afinar)`;
-  // sin las oraciones que ya dicen la frase de la zona (p.local) y el titular de la tarjeta: con un
-  // departamento sin lecturas de ANA, "No sabemos cómo están los ríos de Ucayali: ..." iba en los dos
-  const resumenServidor =
-    zona?.resumenBd && zona.resumenBd.titular !== zona.titular?.texto
-      ? resumenSinRepetir(zona.resumenBd.titular, zona.resumenBd.detalle, [p.local, titularTexto], anaDicha ? { omitir: (o) => CORTE_ANA.test(o) } : {})
-      : "";
+  // sin las oraciones que ya dicen la frase de la zona (p.local), el titular de la tarjeta, sus chips y sus
+  // notas: con un departamento sin lecturas de ANA, "No sabemos cómo están los ríos de Ucayali: ..." iba en los
+  // dos; "SENAMHI marca en naranja su estación Huallape...", en el chip y aquí (lib/zonaAhora.js resumenServidor)
+  const resumenBd = resumenServidor(zona, p);
 
   const acudir = origen && (
     <Seccion ref={acudirRef} titulo="A dónde acudir">
@@ -221,8 +226,13 @@ export default function PanelZona({
         </Parte>
       )}
 
-      {/* en alerta o emergencia, a dónde acudir va primero */}
+      {/* en alerta o emergencia, a dónde acudir va primero (antes que el aviso de huaicos, que no cambia el nivel) */}
       {fuerte && acudir}
+
+      {/* el aviso de huaicos si estás en una de sus zonas o a 1 km o menos (si no, no dibuja nada aquí) */}
+      <Parte nombre="el aviso de huaicos" resetKey={depto}>
+        <AvisoQuebrada q={quebrada} posicion="arriba" porGps={porGps} ciudad={ciudad?.name ?? null} />
+      </Parte>
 
       {/* el río en su regla: consultando -> su esqueleto; ANA no respondió -> se dice, con Reintentar; sin
           lectura vigente -> la regla vacía con la última lectura y su edad */}
@@ -244,7 +254,7 @@ export default function PanelZona({
               ultima={medidor.ultima}
               fresca={medidor.fresca}
               suelta={medidor.suelta}
-              viejo={p.desactualizado}
+              viejo={medidor.viejo}
               corteLargo={Boolean(zona?.anaLarga)}
             />
           </Parte>
@@ -255,6 +265,10 @@ export default function PanelZona({
       </Parte>
       <Parte nombre="el pronóstico" resetKey={depto}>
         <FranjaPronostico pron={pron} fechaMapa={fechaMapa} />
+      </Parte>
+      {/* el aviso de huaicos sin zona a 1 km o menos, sin zonas, todavía sin publicar o sin leer: en gris */}
+      <Parte nombre="el aviso de huaicos" resetKey={depto}>
+        <AvisoQuebrada q={quebrada} posicion="abajo" porGps={porGps} ciudad={ciudad?.name ?? null} />
       </Parte>
       {enHoja && conDia && dia && elegir && (
         <Seccion titulo="Día que se ve en el mapa">
@@ -267,11 +281,11 @@ export default function PanelZona({
         <ul className="space-y-2.5 text-sm leading-5">
           <Dice Icono={TriangleAlert}>{p.local}</Dice>
           {/* el titular largo (<= 240) y el detalle de la BD; arriba va solo titular_corto (<= 110), así
-              que aquí va lo que no cabía, sin repetir la frase de la zona (lib/lenguaje.js
-              resumenSinRepetir) */}
-          {resumenServidor && (
+              que aquí va lo que no cabía, sin repetir la frase de la zona ni lo que ya dice la tarjeta
+              (lib/zonaAhora.js resumenServidor) */}
+          {resumenBd && (
             <Dice Icono={Megaphone}>
-              {resumenServidor}{" "}
+              {resumenBd}{" "}
               <span className="text-xs text-muted-foreground">
                 (resumen {zona.resumenBd.origen === "llm" ? "redactado automáticamente con las cifras oficiales" : "del servidor de SIFEC"})
               </span>

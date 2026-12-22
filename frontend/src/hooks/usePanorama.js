@@ -15,7 +15,7 @@ import { mismoDepto } from "@/lib/departamento";
 import { referenciaLluvia, resumenLluvia, textoEnfen, textoMar, textoPacifico } from "@/lib/lenguaje";
 import { horasDesde } from "@/lib/tiempo";
 import {
-  anaAtrasada,
+  anaDelPais,
   anaEnCorteLargo,
   capturaMasNueva,
   coberturaRios,
@@ -26,7 +26,6 @@ import {
   lectorSinConfirmar,
   momentoLectura,
   saludDeLatidos,
-  ultimaLecturaPais,
 } from "@/lib/salud";
 import { TOPE_BOTON_MS, aLoSumo } from "@/lib/redTope";
 
@@ -68,7 +67,8 @@ const LLUVIA_DESACTUALIZADA_H = 1.5; // lluvia_nacional corre cada 30 min: tres 
 //   prevision      lo que SENAMHI prevé para la zona en los días que vienen y sube su nivel (la frase
 //                  del titular y del push: lib/nivel.js previsionDe, con nivelLocal): { clave, referencia,
 //                  dia, diaTexto, nivel, nivelOficial, color, colorMax, parcial, texto, detalle } o null
-//   anaAtrasada    ANA no está enviando datos (lib/salud.js anaAtrasada; false sin los caudales)
+//   anaAtrasada    ANA no está enviando datos (lib/salud.js anaAtrasada; false sin los caudales y, con
+//                  caudal_actual sin lecturas, sin la fecha del historial: lib/salud.js anaDelPais)
 //   anaLarga       ANA está en un corte largo que no es falla de SIFEC: su lectura más nueva del país tiene más
 //                  de 30 h (lib/salud.js anaEnCorteLargo). Cada vista lo dice una sola vez, con esa fecha
 //   avisosSinConfirmar  no se puede confirmar que SIFEC leyó los avisos de SENAMHI (su latido falló,
@@ -243,10 +243,13 @@ export function usePanorama(depto) {
 
     // Salud de las fuentes y frescura de ANA: la hora del dato, no la del latido
     const salud = saludDeLatidos(latido ?? [], ahora);
-    // de las estaciones con nivel de alerta (lib/salud.js ultimaLecturaPais): decide anaAtrasada y la calma
-    const ultimaPais = ultimaLecturaPais(caudales ?? [], sinLecturaPais ? respaldoPais ?? null : null);
-    // sin los caudales todavía no se sabe de cuándo es el dato: no se afirma que ANA esté atrasada
-    const atrasada = Array.isArray(caudales) && anaAtrasada(salud, ultimaPais, ahora);
+    // de las estaciones con nivel de alerta (lib/salud.js ultimaLecturaPais): decide anaAtrasada y la calma.
+    // Sin los caudales todavía no se sabe de cuándo es el dato: no se afirma que ANA esté atrasada; tampoco
+    // mientras llega la fecha del historial con caudal_actual sin lecturas (`esperando`: se consulta, como
+    // la de la zona) ni si esa consulta falló sin una fecha de antes (`error`) (lib/salud.js anaDelPais)
+    const ana = anaDelPais(caudales, { respaldo: respaldoPais, errorRespaldo: Boolean(errores.ultimaLectura), ahora });
+    const ultimaPais = ana.ultima;
+    const atrasada = ana.atrasada;
     const rios = coberturaRios(caudales ?? [], depto, { ahora, atrasada });
     const respaldoListo = respaldoDepto.depto === depto && respaldoDepto.iso !== undefined;
     const ultimaDepto = rios.ultima ?? (sinLecturaDepto && respaldoListo ? respaldoDepto.iso : null);
@@ -270,9 +273,9 @@ export function usePanorama(depto) {
       // sin ríos de ANA)
       riosBajasConocidas: rios.bajasConocidas,
       riosBajasUltima: rios.ultimaBajas,
-      // sin caudales todavía, o sin saber aún si la zona tiene historial
-      riosCargando: (caudales == null && !errores.caudales) || (sinLecturaDepto && !respaldoListo),
-      errorRios: (caudales == null && Boolean(errores.caudales)) || (sinLecturaDepto && respaldoListo && respaldoDepto.error),
+      // sin caudales todavía, o sin saber aún desde cuándo no llegan (la fecha del historial, del país o de la zona)
+      riosCargando: (caudales == null && !errores.caudales) || ana.esperando || (sinLecturaDepto && !respaldoListo),
+      errorRios: (caudales == null && Boolean(errores.caudales)) || ana.error || (sinLecturaDepto && respaldoListo && respaldoDepto.error),
       anaUltima: ultimaDepto,
       anaAtrasada: atrasada,
       anaLarga,
@@ -328,5 +331,5 @@ export function usePanorama(depto) {
       fallando: Object.values(errores).some(Boolean),
       refresh,
     };
-  }, [datos, errores, listos, ultimoOk, depto, caudales, sinLecturaPais, sinLecturaDepto, respaldoPais, respaldoDepto, refresh]);
+  }, [datos, errores, listos, ultimoOk, depto, caudales, sinLecturaDepto, respaldoPais, respaldoDepto, refresh]);
 }

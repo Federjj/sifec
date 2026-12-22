@@ -18,6 +18,7 @@ import { enlaceSeguro, escapeHtml, popupHtml } from "../markers";
 import { iconoLugar } from "../marcadores";
 import { opcionesPopup, popupZonaRio } from "../popups";
 import { rotuloLinea } from "../rotuloLinea";
+import { capturaMasNueva } from "@/lib/salud";
 import { anaUltimaCapa, corteLargoCapa, fallasCapa, notaCapa, notaZonasConFallas } from "../saludCapas";
 
 // Zonas que un río vigilado podría afectar si se desborda (primero el Mashcón; vista rio_zona_mapa):
@@ -288,12 +289,14 @@ export default {
         anaUltimaCapa(caudales, getUltimaLecturaCaudal),
         ultimasSinFila(rios, caudales, ultimaLecturaCaudal),
       ]);
-      const corteLargo = corteLargoCapa(latido, { anaUltima });
+      // cuándo llegó lo último de ANA (ts_captura): la hora del relevo de ANA detenido, como titular.py ana_desde
+      const anaCaptura = capturaMasNueva(caudales);
+      const corteLargo = corteLargoCapa(latido, { anaUltima, anaCaptura });
       return {
         caudales, rios, zonas, senales, incidentes,
         cauces: cauces ? aligerar(cauces) : null, // las geometrías quedan en lib/cauces.js GEOMETRIAS
         senalesCauces: senalesCauces ?? [],
-        fallas: fallasCapa(latido, "zona", { anaUltima }),
+        fallas: fallasCapa(latido, "zona", { anaUltima, anaCaptura }),
         corteLargo,
         ultimas: corteLargo ? ultimasSinHoy : {},
       };

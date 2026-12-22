@@ -19,7 +19,7 @@ test("fallasHidroSenamhi: sin latido, sin el de la tarea o con todo bien no dice
 test("fallasHidroSenamhi: la lista de estaciones caída es falla principal; sin valores o con un nivel raro, menor", () => {
   const lista = fallasHidroSenamhi([...NUCLEO, latido("hidrometria", ["estaciones"])], { ahora: AHORA });
   assert.deepEqual(lista, [
-    { codigo: "hidro_lista", texto: "SIFEC no pudo leer la red hidrométrica de SENAMHI en su última revisión (11:30): las lecturas pueden estar atrasadas." },
+    { codigo: "hidro_lista", texto: "SIFEC no pudo leer la red hidrométrica de SENAMHI en su última revisión (hoy 11:30): las lecturas pueden estar atrasadas." },
   ]);
   assert.equal(fallaPrincipal(lista), true);
 
@@ -29,10 +29,15 @@ test("fallasHidroSenamhi: la lista de estaciones caída es falla principal; sin 
   const menores = fallasHidroSenamhi([latido("hidrometria", ["reporte", "nivel"])], { ahora: AHORA });
   assert.deepEqual(menores.map((f) => f.codigo), ["hidro_valores", "hidro_nivel"]);
   assert.match(menores[0].texto, /las lecturas nuevas traen solo el nivel de alerta\.$/);
-  assert.match(menores[1].texto, /^SIFEC no reconoce el nivel de alerta de algunas estaciones de SENAMHI en su última revisión \(11:30\): quedan sin nivel\.$/);
+  assert.match(menores[1].texto, /^SIFEC no reconoce el nivel de alerta de algunas estaciones de SENAMHI en su última revisión \(hoy 11:30\): quedan sin nivel\.$/);
   assert.equal(fallaPrincipal(menores), false);
   // la nota los dice igual, sin marcar la capa como caída
   assert.equal(notaCapa(notaConFallas("Nota.", menores), fallaPrincipal(menores) ? menores : []), `Nota. ${menores[0].texto} ${menores[1].texto}`);
+
+  // con el día, como los demás lectores (lib/salud.js textoFalla con conDia): una revisión de ayer dice "ayer"
+  // (a las 00:10 del 19, la vuelta de las 23:30 del 18)
+  const deAyer = fallasHidroSenamhi([latido("hidrometria", ["estaciones"], "2026-12-19T04:30:00Z")], { ahora: Date.parse("2026-12-19T05:10:00Z") });
+  assert.match(deAyer[0].texto, /en su última revisión \(ayer 23:30\): las lecturas/);
 
   const tablas = fallasHidroSenamhi([latido("hidrometria", ["migracion"])], { ahora: AHORA });
   assert.deepEqual(tablas, [{ codigo: "hidro_tablas", texto: "SIFEC todavía no guarda la red hidrométrica de SENAMHI." }]);

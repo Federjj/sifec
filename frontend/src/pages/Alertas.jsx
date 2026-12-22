@@ -249,9 +249,11 @@ export default function Alertas() {
   const vacioDice = lista.length === 0 && vacio.mostrar ? vacio.dice ?? [] : [];
   const notasLista = notas.filter((t) => !vacioDice.includes(t));
   const categorias = CATEGORIAS_TIPO[tipo] ?? [];
+  // en un corte largo de ANA (del país o, en tu zona, el de su departamento solo: revision.rios.corte) la
+  // página ya lo dice una vez, con su fecha (nota o lista vacía): la hora de ANA del país no va
+  const sinHoraAna = Boolean(p.anaLarga || revision.rios?.corte);
   const frescuraVacio = [
-    // en un corte largo de ANA la página ya lo dice una vez, con su fecha (nota o lista vacía)
-    categorias.includes("rios") && !vacioDice.length && !p.anaLarga && `medición más nueva de ANA: ${anaHora}`,
+    categorias.includes("rios") && !vacioDice.length && !sinHoraAna && `medición más nueva de ANA: ${anaHora}`,
     categorias.includes("lluvia") && `lluvia revisada: ${lluviaHora}`,
   ]
     .filter(Boolean)
@@ -390,7 +392,7 @@ export default function Alertas() {
                 )}
                 {/* en un corte largo de ANA, sin la hora de ANA: la nota o la lista vacía ya dicen desde cuándo no llegan */}
                 <p className="mt-3 text-xs text-muted-foreground">
-                  {p.anaLarga ? "Lluvia" : `Ríos (ANA): medición más nueva ${anaHora} · lluvia`} (SENAMHI): revisada {lluviaHora}. La lluvia
+                  {sinHoraAna ? "Lluvia" : `Ríos (ANA): medición más nueva ${anaHora} · lluvia`} (SENAMHI): revisada {lluviaHora}. La lluvia
                   medida no cuenta en el contador de alertas: no es un aviso oficial.
                 </p>
               </ContenidoConEstado>

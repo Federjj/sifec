@@ -2,7 +2,7 @@ import { Circle, Minus, OctagonAlert, TriangleAlert } from "lucide-react";
 import { claveDepto, mismoDepto } from "./departamento.js";
 import { DIAS, deCuando, desdeCuando, diaSemana, fechaPeru } from "./tiempo.js";
 import { haversineKm } from "./geo.js";
-import { VENTANA_CON_DATO_H, VENTANA_MEDIDOS_H } from "./salud.js";
+import { VENTANA_CON_DATO_H, VENTANA_MEDIDOS_H, corteLargoZona } from "./salud.js";
 import { CITIES } from "../data/cities.js";
 
 export { claveDepto, mismoDepto };
@@ -498,7 +498,9 @@ export function frasePrevision({ efectivo, oficial, dia }, depto) {
 //   anaUltima       ISO de la lectura de ANA más nueva de la zona
 //   anaAtrasada     ANA no está enviando datos (lib/salud.js anaAtrasada)
 //   anaLarga        corte largo de ANA (lib/salud.js anaEnCorteLargo): las frases no lo repiten (lo dice una
-//                   sola vez la tarjeta de la zona o la nota de la página Alertas, con la fecha del país)
+//                   sola vez la tarjeta de la zona o la nota de la página Alertas, con la fecha del país). El
+//                   de un solo departamento (ANA llega al resto del país y sus estaciones no publican hace más
+//                   de 30 h: lib/salud.js corteLargoZona), tampoco: lo dicen ellas con la fecha del departamento
 //   avisosCaidos    SIFEC no pudo leer los avisos de SENAMHI (no se afirma "no hay avisos")
 //   avisosSinConfirmar  no se sabe si SIFEC los pudo leer (sin latido de la tarea de avisos: aún no
 //                   llegó o no se pudo consultar; lib/salud.js lectorSinConfirmar): tampoco se afirma
@@ -539,6 +541,7 @@ export function frasesEstado(
       pais: "",
       motivoSinDato: error ? "error" : "cargando",
       anaDesde: null,
+      anaLargaZona: false,
       nivelSinAvisos: "sin_dato",
     };
   }
@@ -595,8 +598,12 @@ export function frasesEstado(
       : "no llegan mediciones recientes de ANA de sus ríos.";
   // En un corte largo de ANA (lib/salud.js anaEnCorteLargo, usePanorama anaLarga) esta frase no lo dice:
   // lo dice una sola vez, con la fecha del país, la tarjeta de la zona o la nota de la página Alertas
-  // ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."). Una consulta fallida sí se dice.
-  const corteLargo = Boolean(cobertura?.anaLarga) && sinMedicion && !errorRios;
+  // ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."). Tampoco en el corte largo de la zona sola
+  // (corteLargoZona): ahí lo dicen ellas con la fecha de la zona ("No sabemos cómo están los ríos de
+  // Cajamarca: los caudales de ANA no llegan a SIFEC desde el 18 dic.", titular.py _falta_larga), no "no
+  // llegan mediciones de ANA de sus ríos desde..." además. Una consulta fallida sí se dice.
+  const corteZona = sinMedicion && !errorRios && corteLargoZona(ultimaSinMedicion, { atrasada: Boolean(cobertura?.anaAtrasada), ahora });
+  const corteLargo = (Boolean(cobertura?.anaLarga) && sinMedicion && !errorRios) || corteZona;
 
   let local = null;
   if (depto && aqui.length) {
@@ -678,7 +685,10 @@ export function frasesEstado(
   } else {
     // "ninguna pasa" solo si hubo estaciones que revisar fuera de la zona
     const lluviaOk = lluviaRevisada && lluviaFuera > 0;
-    const nada = [!avisosSinConfirmar && "avisos de SENAMHI", !anaAtrasada && "alertas de ríos"].filter(Boolean);
+    // "no hay alertas de ríos" solo con los caudales de ANA leídos y al día: mientras se consultan o si su
+    // consulta falló, anaAtrasada queda en false (usePanorama no lo decide sin ellos) y no dice que estén al día
+    const riosSabidos = !riosCargando && !cobertura?.errorRios;
+    const nada = [!avisosSinConfirmar && "avisos de SENAMHI", !anaAtrasada && riosSabidos && "alertas de ríos"].filter(Boolean);
     const frases = [];
     if (nada.length) frases.push(`no hay ${nada.join(" ni ")}${lluviaOk ? ", y ninguna estación de lluvia pasa la referencia de SENAMHI" : ""}`);
     else if (lluviaOk) frases.push("ninguna estación de lluvia pasa la referencia de SENAMHI");
@@ -749,5 +759,7 @@ export function frasesEstado(
     pais,
     motivoSinDato,
     anaDesde: sinMedicion && !errorRios ? ultimaSinMedicion : null,
+    // el corte largo de la zona sola (lib/salud.js corteLargoZona, con anaDesde): lib/vacioAlertas.js lo dice
+    anaLargaZona: corteZona,
   };
 }

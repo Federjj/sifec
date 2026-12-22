@@ -17,7 +17,7 @@ import {
   tooltipSinEstacion,
 } from "@/lib/hidroSenamhi";
 import { cifra } from "@/lib/formato";
-import { VENTANA_CON_DATO_H } from "@/lib/salud";
+import { VENTANA_CON_DATO_H, capturaMasNueva } from "@/lib/salud";
 import { diaLegible } from "@/lib/tiempo";
 import { AGUA_HEX, CAUCE_HEX, RIO_HEX, ZONA_HEX } from "../palette";
 import { enlaceSeguro, escapeHtml, popupHtml } from "../markers";
@@ -711,7 +711,9 @@ export default {
         anaUltimaCapa(caudales, getUltimaLecturaCaudal),
         ultimasSinFila(rios, caudales, ultimaLecturaCaudal),
       ]);
-      const corteLargo = corteLargoCapa(latido, { anaUltima });
+      // cuándo llegó lo último de ANA (ts_captura): la hora del relevo de ANA detenido, como titular.py ana_desde
+      const anaCaptura = capturaMasNueva(caudales);
+      const corteLargo = corteLargoCapa(latido, { anaUltima, anaCaptura });
       return {
         caudales,
         rios: rios ?? [],
@@ -720,7 +722,7 @@ export default {
         cauces: filas,
         senalesCauces: senalesCauces ?? [],
         senamhi: lecturasSenamhi(filas, caudales, hidro),
-        fallas: fallasCapa(latido, "rio", { anaUltima }),
+        fallas: fallasCapa(latido, "rio", { anaUltima, anaCaptura }),
         corteLargo,
         ultimas: corteLargo ? ultimasSinHoy : {},
       };

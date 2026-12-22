@@ -31,7 +31,8 @@ import { notaCuenca } from "@/lib/zonaRio";
 //   fresca   si la lectura vale hoy, con la misma ventana del titular (zona.medidor.fresca: 30 h, o 6 h
 //            con ANA sin enviar datos); sin él, la regla de 30 h de estadoLectura
 //   suelta   estación sin río trazado (el lago Titicaca)
-//   viejo    true si la ingesta está atrasada (p.desactualizado): la hora de la lectura se resalta
+//   viejo    true si la ingesta de SIFEC está atrasada sin el relevo de ANA al día (zona.medidor.viejo:
+//            riosDesactualizados de lib/zonaAhora.js): la hora de la lectura se resalta
 // Solo una lectura vigente (la misma regla del titular: `fresca`) se dibuja como el estado de hoy; una más
 // vieja deja la regla vacía, el número en "—" y dice cuándo fue la última. El número no cuenta desde 0 al
 // montar (useContador): siempre se ve el valor medido. La línea "Cuenca: ..." nombra también el aviso

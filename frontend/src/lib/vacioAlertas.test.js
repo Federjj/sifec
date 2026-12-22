@@ -387,3 +387,58 @@ test("el relevo de ANA detenido: los ríos sin revisar, con la nota que culpa a 
   assert.deepEqual(pais.rios, { estado: "sin_revisar", notas: [nota] });
   assert.ok(!notasAlertas(pais).some((t) => t.startsWith("ANA no respondió")));
 });
+
+test("corte largo de la zona sola (ANA llega al resto del país): lo mismo que el del país, con la fecha de la zona", () => {
+  // el país al día (su lectura más nueva, de hace 40 min); Cajamarca sin datos desde el 8 dic a las 14:00 (46 h)
+  const desde = "2026-12-08T19:00:00.000Z";
+  const p = panorama({ motivoSinDato: "rios_sin_medicion", anaDesde: desde, riosConDato: 0 });
+  assert.deepEqual(p.fallasFuentes, []);
+  const r = enZona(p);
+  assert.equal(r.rios.estado, "sin_revisar");
+  const nota = "En Cajamarca, los caudales de ANA no llegan a SIFEC desde el 8 dic.";
+  assert.deepEqual(r.rios.notas, [nota]);
+  assert.deepEqual(r.rios.corte, { nota, lista: "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 8 dic." });
+  // la lista vacía: antes "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran."
+  const todo = vacioAlertas({ revision: r, zona: "mia", depto: "Cajamarca" });
+  assert.equal(todo.titulo, "No hay alertas de lluvia medida en Cajamarca");
+  assert.equal(todo.texto, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 8 dic.");
+  assert.deepEqual(todo.dice, [nota]);
+  // una sola mención en la página
+  const arriba = notasAlertas(r).filter((t) => !(todo.dice ?? []).includes(t));
+  assert.equal([...arriba, todo.titulo, todo.texto].join(" ").match(/ANA/g).length, 1);
+  // con alertas de otro tipo en la zona (motivo null), también; p.anaLargaZona (lib/nivel.js) manda
+  assert.deepEqual(enZona({ ...p, motivoSinDato: null }).rios.corte, r.rios.corte);
+  assert.equal(enZona({ ...p, anaLargaZona: true }).rios.corte.nota, nota);
+  assert.equal(enZona({ ...p, anaLargaZona: false }).rios.corte, undefined);
+  // en todo el país ANA llega: no cuenta
+  assert.equal(enPais(p).rios.estado, "ok");
+  // hasta 30 h, los textos de siempre
+  const corto = enZona(panorama({ motivoSinDato: "rios_sin_medicion", anaDesde: hace(30 * 60), riosConDato: 0 }));
+  assert.equal(corto.rios.corte, undefined);
+  assert.equal(vacioAlertas({ revision: corto, zona: "mia", depto: "Cajamarca" }).texto, "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran.");
+  // con ANA atrasada en todo el país manda el corte del país (con su fecha), no el de la zona
+  const filas = latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:timeout"] } } });
+  const pais = enZona(panorama({ filas, anaUltima: ANA_1DIC, motivoSinDato: "rios_sin_medicion", anaDesde: "2026-11-30T20:00:00.000Z", riosConDato: 0 }));
+  assert.deepEqual(pais.rios.notas, ["Los caudales de ANA no llegan a SIFEC desde el 1 dic."]);
+});
+
+test("sin latido (no llegó o su consulta falló): decide la hora de ANA, con una nota que no culpa a nadie", () => {
+  for (const filas of [[], latidosSinAna()]) {
+    // el país con su lectura más nueva de hace 7 h: antes, "no hay alertas de ríos" (sin latido no se afirmaba el atraso)
+    const p7 = panorama({ filas, anaUltima: hace(7 * 60) });
+    assert.equal(p7.fallasFuentes.some((f) => ["ana", "relevo", "viejo"].includes(f.codigo)), false);
+    const pais = enPais({ ...p7, anaAtrasada: undefined });
+    assert.equal(pais.rios.estado, "sin_revisar");
+    assert.deepEqual(pais.rios.notas, ["No llegan datos nuevos de ANA desde las 05:00."]);
+    // de hace 40 h: el corte largo
+    const p40 = enPais({ ...panorama({ filas, anaUltima: hace(40 * 60) }), anaAtrasada: undefined });
+    assert.deepEqual(p40.rios.notas, ["Los caudales de ANA no llegan a SIFEC desde el 8 dic."]);
+    // de hace 2 h: al día
+    assert.equal(enPais({ ...panorama({ filas, anaUltima: hace(2 * 60) }), anaAtrasada: undefined }).rios.estado, "ok");
+  }
+});
+
+// el latido de las tareas de SENAMHI, sin la ingesta ni el relevo de ANA
+function latidosSinAna() {
+  return latidos().filter((l) => l.servicio !== "ingesta");
+}

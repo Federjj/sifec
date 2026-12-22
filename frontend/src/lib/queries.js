@@ -21,13 +21,14 @@ export function getEstaciones() {
 }
 
 // Última lectura de cada estación, de ayer u hoy (vista caudal_actual; lectura_caudal
-// es el historial).
+// es el historial). ts_captura: cuándo llegó a SIFEC (lib/salud.js capturaMasNueva, la hora del
+// relevo de ANA detenido, como titular.py ana_desde).
 export function getCaudales() {
   return cached("caudales", () =>
     filas(
       supabase
         .from("caudal_actual")
-        .select("estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon")
+        .select("estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,ts_captura")
     )
   );
 }
@@ -252,16 +253,17 @@ export function getLatido() {
   return cached("latido", () => filas(supabase.from("latido").select("servicio,ts,resumen")));
 }
 
-// Lectura de ANA más nueva del historial (lectura_caudal), del país o de un departamento (en ese
-// caso solo estaciones con nivel de alerta): { estacion, rio, departamento, fecha, hora } o null.
-// Para decir desde cuándo no hay datos cuando caudal_actual (solo ayer y hoy) ya no tiene ninguno,
-// como en el apagón de ANA del 2 al 17 de diciembre. Solo se pide en ese caso; 10 min de caché.
+// Lectura de ANA más nueva del historial (lectura_caudal), del país o de un departamento, solo de
+// estaciones con valor y nivel de alerta (como titular.py SQL_ANA: una sin él no dice que lleguen las
+// que deciden el semáforo): { estacion, rio, departamento, fecha, hora } o null. Para decir desde
+// cuándo no hay datos cuando caudal_actual (solo ayer y hoy) ya no tiene ninguno, como en el apagón de
+// ANA del 2 al 17 de diciembre. Solo se pide en ese caso; 10 min de caché.
 export function getUltimaLecturaCaudal(depto = null) {
   return cached(
     `ultima_caudal:${depto ?? ""}`,
     async () => {
-      let q = supabase.from("lectura_caudal").select("estacion,rio,departamento,fecha,hora").not("valor", "is", null);
-      if (depto) q = q.eq("departamento", depto).not("umbral_alerta", "is", null);
+      let q = supabase.from("lectura_caudal").select("estacion,rio,departamento,fecha,hora").not("valor", "is", null).not("umbral_alerta", "is", null);
+      if (depto) q = q.eq("departamento", depto);
       const [f] = await filas(q.order("fecha", { ascending: false }).order("hora", { ascending: false }).limit(1));
       return f ?? null;
     },

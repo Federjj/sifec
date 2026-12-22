@@ -21,7 +21,10 @@
 // En un corte largo de ANA (lib/salud.js anaEnCorteLargo) la falla de ANA se dice una sola vez, con la fecha
 // de la lectura más nueva del país: "Los caudales de ANA no llegan a SIFEC desde el 19 dic." como nota o,
 // con la lista vacía, "No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC desde el 19 dic."
-import { anaAtrasada, anaEnCorteLargo, desdeElDia, lectorFalla, relevoAlDia, textoCorteLargo } from "./salud.js";
+// En el de la zona sola (ANA llega al resto del país y sus estaciones no publican hace más de 30 h: lib/salud.js
+// corteLargoZona), lo mismo con la fecha de la zona: "En Cajamarca, los caudales de ANA no llegan a SIFEC
+// desde el 18 dic." (no "SIFEC no pudo revisar los ríos": la falla no es de SIFEC).
+import { anaAtrasada, anaEnCorteLargo, corteLargoZona, desdeElDia, lectorFalla, relevoAlDia, textoCorteLargo } from "./salud.js";
 import { desdeCuando, fechaPeru } from "./tiempo.js";
 
 // Qué fallas del latido tocan a cada fuente (como map/saludCapas.js para las capas del mapa).
@@ -65,24 +68,37 @@ const latidoListo = (p) => listo(p, "latido", conLatido(p) || Boolean(p?.errores
 // los caudales (o su respaldo del historial): una lectura de ANA del país, o la consulta fallida
 const riosListos = (p) => listo(p, "caudales", !sinLecturaPais(p) || Boolean(p?.errores?.caudales));
 
+// ANA atrasada: p.anaAtrasada (usePanorama) o, con la forma vieja de `p`, lib/salud.js anaAtrasada.
+const atrasadaDe = (p, ahora) => (typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, p?.frescura?.ana?.ultima ?? null, ahora));
+
 // El corte largo de ANA: p.anaLarga (usePanorama) o, con la forma vieja de `p`, lib/salud.js anaEnCorteLargo.
 function corteLargo(p, ahora) {
   if (typeof p?.anaLarga === "boolean") return p.anaLarga;
   const ultimaPais = p?.frescura?.ana?.ultima ?? null;
-  const atrasada = typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, ultimaPais, ahora);
-  return anaEnCorteLargo(p?.salud, { ultimaPais, captura: p?.frescura?.ana?.captura ?? null, atrasada, ahora });
+  return anaEnCorteLargo(p?.salud, { ultimaPais, captura: p?.frescura?.ana?.captura ?? null, atrasada: atrasadaDe(p, ahora), ahora });
+}
+
+// El corte largo de la zona sola (lib/nivel.js frasesEstado anaLargaZona): sus ríos sin medición (p.anaDesde,
+// su lectura más nueva) hace más de 30 h, con ANA al día en el resto del país.
+function corteLargoDeZona(p, ahora) {
+  if (typeof p?.anaLargaZona === "boolean") return p.anaLargaZona;
+  return corteLargoZona(p?.anaDesde ?? null, { atrasada: atrasadaDe(p, ahora), ahora });
 }
 
 function revisionRios(p, { zona, depto, ahora }) {
   const hoy = fechaPeru(ahora);
   const u = p?.frescura?.ana?.ultima ?? null;
+  const lista = (iso) => `No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC${desdeElDia(iso, hoy)}.`;
   // en un corte largo, la falla de ANA con una sola fecha, la del país: la de su latido ya lo dice así
-  const corte = corteLargo(p, ahora) ? { nota: textoCorteLargo(u, hoy), lista: `No se muestran alertas de ríos de ANA: sus caudales no llegan a SIFEC${desdeElDia(u, hoy)}.` } : null;
+  const corte = corteLargo(p, ahora) ? { nota: textoCorteLargo(u, hoy), lista: lista(u) } : null;
+  // en el de la zona sola, con la fecha de la zona (en todo el país no cuenta: ANA llega al resto)
+  const corteZona =
+    !corte && zona === "mia" && depto && corteLargoDeZona(p, ahora) ? { nota: textoCorteLargo(p.anaDesde, hoy, depto), lista: lista(p.anaDesde) } : null;
   const deAna = new Set((p?.fallasFuentes ?? []).filter((f) => f?.codigo === "ana").map((f) => f.texto));
   const notas = [...new Set(fallasDe(p, FUENTES_ALERTAS.rios).map((t) => (corte && deAna.has(t) ? corte.nota : t)))];
   const conError = (extra) => ({ estado: "sin_revisar", notas: extra && !notas.includes(extra) ? [...notas, extra] : notas });
   // sin revisar porque los caudales de ANA no llegan: la lista vacía lo dice con su fecha (vacioAlertas)
-  const porCorte = () => ({ ...conError(corte.nota), corte });
+  const porCorte = (c = corte) => ({ ...conError(c.nota), corte: c });
   // la consulta de los caudales falló y no hay ninguna lectura de antes
   const consultaFallida = () => Boolean(p?.errores?.caudales) && sinLecturaPais(p);
   if (zona === "mia" && depto) {
@@ -90,9 +106,10 @@ function revisionRios(p, { zona, depto, ahora }) {
     const m = p?.motivoSinDato;
     if (m === "rios_cargando") return { estado: "cargando", notas };
     if (m === "rios_error") return conError();
-    if (m === "rios_sin_medicion") return corte ? porCorte() : conError();
+    const cortado = corte ?? corteZona;
+    if (m === "rios_sin_medicion") return cortado ? porCorte(cortado) : conError();
     // ríos conocidos sin ninguna lectura que el semáforo use (también con alertas de otro tipo)
-    if (p?.anaDesde || (p?.riosConocidos > 0 && !p?.riosConDato)) return corte ? porCorte() : conError();
+    if (p?.anaDesde || (p?.riosConocidos > 0 && !p?.riosConDato)) return cortado ? porCorte(cortado) : conError();
     if (p?.riosConDato > 0) return { estado: "ok", notas };
     // sin ríos con nivel de alerta de crecida en la zona: frasesEstado lo sabe si su motivo es el de la
     // lluvia o si ANA solo midió estaciones de nivel bajo
@@ -104,7 +121,7 @@ function revisionRios(p, { zona, depto, ahora }) {
   if (!riosListos(p)) return { estado: "cargando", notas };
   if (consultaFallida()) return conError(TEXTO_CONSULTA_RIOS);
   const porFalla = (p?.fallasFuentes ?? []).some((f) => FUENTES_ALERTAS.rios.codigos.includes(f?.codigo));
-  const porHora = typeof p?.anaAtrasada === "boolean" ? p.anaAtrasada : anaAtrasada(p?.salud, p?.frescura?.ana?.ultima ?? null, ahora);
+  const porHora = atrasadaDe(p, ahora);
   if (!porFalla && !porHora) return { estado: "ok", notas };
   // ANA no publica nada nuevo y quien la lee no anotó una falla (el relevo al día, o la ingesta que sí la
   // leyó): lo dice, como la nota de la capa de ríos (map/saludCapas.js fallasCapa); si no, se leería como
@@ -145,7 +162,8 @@ function revisionLluvia(p, { zona, depto, hoy }) {
 
 // { rios: { estado, notas, corte? }, lluvia: { estado, notas } } para la zona elegida en la página
 // ("mia": el departamento `depto`; "pais": todo el país). `corte` ({ nota, lista }): los ríos no se
-// revisaron por un corte largo de ANA; la nota y lo que dice la lista vacía.
+// revisaron por un corte largo de ANA (del país o, en "mia", de la zona sola); la nota y lo que dice la
+// lista vacía.
 export function revisionAlertas(p, { zona = "mia", depto = null, ahora = Date.now(), hoy = fechaPeru(ahora) } = {}) {
   return {
     rios: revisionRios(p, { zona, depto, ahora }),

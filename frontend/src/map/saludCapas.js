@@ -10,7 +10,8 @@
 //   avisosClima  el lector de avisos de SENAMHI, sin el de 24 h (es de lluvia: no toca a los de
 //                calor, frío y viento)
 //   rio          el lector de avisos hidrológicos de SENAMHI y la lectura de ANA (atrasada o caída: ANA
-//                sin responder o sin nada nuevo, el relevo de ANA o la ingesta detenidos)
+//                sin responder o sin nada nuevo, el relevo de ANA o la ingesta detenidos). La hora de la
+//                lectura decide aunque falte el latido (lib/salud.js anaAtrasada); sin él, el texto es neutro
 //   zona         lo mismo que rio más el de avisos (las señales de la zona salen de los tres)
 // Con varias tareas caídas a la vez (el worker entero) va un solo texto, el de lib/salud.js.
 // El pronóstico usa lib/pronostico.js notaPronostico con lectorFalla (ver layers/pronostico.js).
@@ -18,9 +19,9 @@
 // fallasHidroSenamhi: lib/salud.js no la cuenta entre las fuentes de "Tu zona ahora".
 import {
   anaAtrasada, anaEnCorteLargo, fallasDeSalud, lecturaMasNueva, lectorFalla, lectorSinConfirmar, momentoLectura, relevoAlDia, saludDeLatidos,
-  textoCorteLargo,
+  textoCorteLargo, ultimaLecturaPais,
 } from "../lib/salud.js";
-import { desdeCuando, fechaPeru, horaPeru } from "../lib/tiempo.js";
+import { desdeCuando, fechaPeru, momentoPeru } from "../lib/tiempo.js";
 
 const FUENTES = {
   avisos: { servicios: ["avisos"], codigos: ["avisos", "aviso24h"] },
@@ -35,17 +36,22 @@ const FUENTES = {
 const MENORES = new Set(["aviso24h", "hidro_valores", "hidro_nivel"]);
 
 // [{ codigo, texto }] de lo que no se pudo leer para la capa `capa` (una clave de FUENTES),
-// sin repetir; [] si todo anda bien o si no hay latido (sin latido no se afirma nada).
+// sin repetir; [] si todo anda bien. Sin latido no se afirma que un lector falló, pero la hora de ANA sí
+// cuenta en las capas que la usan (rio y zona): con su lectura más nueva de más de 3 h, "No llegan datos
+// nuevos de ANA desde..." (o el corte largo), sin culpar a nadie, como titular.py ana_caida.
 //   latidos    filas de la tabla latido (lib/queries.js getLatido) o null si no se pudo pedir
-//   anaUltima  la lectura de ANA más nueva que tiene la capa (lib/salud.js lecturaMasNueva), para
-//              decir de cuándo es el dato si ANA no respondió o no publica nada nuevo
+//   anaUltima  la lectura de ANA más nueva que tiene la capa, de una estación con nivel de alerta
+//              (anaUltimaCapa), para decir de cuándo es el dato si ANA no respondió o no publica nada nuevo
 //   anaCaptura cuándo llegó esa lectura (lib/salud.js capturaMasNueva; null si no se sabe): la hora del
 //              relevo de ANA detenido, como titular.py ana_desde
 export function fallasCapa(latidos, capa, { anaUltima = null, anaCaptura = null, ahora = Date.now() } = {}) {
   const f = FUENTES[capa];
-  if (!f || !Array.isArray(latidos) || !latidos.length) return [];
-  const salud = saludDeLatidos(latidos, ahora);
-  const atrasada = f.servicios.includes("ingesta") && anaAtrasada(salud, anaUltima, ahora);
+  if (!f) return [];
+  const conLatido = Array.isArray(latidos) && latidos.length > 0;
+  const deAna = f.servicios.includes("ingesta");
+  if (!conLatido && !deAna) return [];
+  const salud = saludDeLatidos(conLatido ? latidos : [], ahora);
+  const atrasada = deAna && anaAtrasada(salud, anaUltima, ahora);
   // con `ahora`, un corte largo de ANA va con el texto de lib/salud.js textoCorteLargo, como en la web
   const todas = fallasDeSalud(salud, { anaUltima, anaCaptura, atrasada, hoy: fechaPeru(ahora), conDia: true, ahora });
   const caida = f.servicios.some((s) => salud[s]?.viejo);
@@ -70,18 +76,19 @@ export function fallasCapa(latidos, capa, { anaUltima = null, anaCaptura = null,
   return out;
 }
 
-// La lectura de ANA más nueva que una capa le pasa a fallasCapa (`anaUltima`): la de caudal_actual o, sin
+// La lectura de ANA más nueva que una capa le pasa a fallasCapa (`anaUltima`), la misma del país que usa
+// usePanorama (lib/salud.js ultimaLecturaPais, como titular.py SQL_ANA): solo de estaciones con nivel de
+// alerta (una sin él, medida hace 1 h, no dice que lleguen las que deciden el color) de caudal_actual o, sin
 // ninguna (esa vista solo trae ayer y hoy: en un corte largo de ANA queda vacía), la última del historial que
-// trae `pedirRespaldo` (lib/queries.js getUltimaLecturaCaudal, la misma fecha del país que usa usePanorama, en
-// su caché de 10 min). Sin ella la nota no sabía desde cuándo y decía "ANA no respondió en la última
-// actualización..." en vez de "Los caudales de ANA no llegan a SIFEC desde el 19 dic.". Si el respaldo falla,
-// null, como antes. Promesa de un ISO o null.
+// trae `pedirRespaldo` (lib/queries.js getUltimaLecturaCaudal, en su caché de 10 min). Sin ella la nota no
+// sabía desde cuándo y decía "ANA no respondió en la última actualización..." en vez de "Los caudales de ANA
+// no llegan a SIFEC desde el 19 dic.". Si el respaldo falla, null, como antes. Promesa de un ISO o null.
 export async function anaUltimaCapa(caudales, pedirRespaldo = null) {
-  const ultima = lecturaMasNueva(caudales);
+  const ultima = lecturaMasNueva(caudales, { conUmbral: true });
   if (ultima || !pedirRespaldo) return ultima;
   try {
     const f = await pedirRespaldo();
-    return f ? momentoLectura(f) : null;
+    return ultimaLecturaPais(caudales, f ? momentoLectura(f) : null);
   } catch {
     return null;
   }
@@ -89,10 +96,9 @@ export async function anaUltimaCapa(caudales, pedirRespaldo = null) {
 
 // Si una capa está en un corte largo de ANA (lib/salud.js anaEnCorteLargo), con su latido y su `anaUltima`
 // (anaUltimaCapa): sus popups nombran la estación sin datos con la fecha de su última lectura
-// (lib/zonaRio.js estadoZona `corteLargo`). false sin latido.
+// (lib/zonaRio.js estadoZona `corteLargo`). Sin latido decide la hora, como usePanorama p.anaLarga.
 export function corteLargoCapa(latidos, { anaUltima = null, anaCaptura = null, ahora = Date.now() } = {}) {
-  if (!Array.isArray(latidos) || !latidos.length) return false;
-  const salud = saludDeLatidos(latidos, ahora);
+  const salud = saludDeLatidos(Array.isArray(latidos) ? latidos : [], ahora);
   const atrasada = anaAtrasada(salud, anaUltima, ahora);
   return anaEnCorteLargo(salud, { ultimaPais: anaUltima, captura: anaCaptura, atrasada, ahora });
 }
@@ -176,8 +182,9 @@ export function fallasHidroSenamhi(latidos, { ahora = Date.now() } = {}) {
       },
     ];
   }
-  // "desde las 14:05" si se sabe desde cuándo falla; si no, "en su última revisión (19:48)" (como lib/salud.js)
-  const cuando = s.desde ? desdeCuando(s.desde, hoy) : `en su última revisión (${horaPeru(s.ts, hoy)})`;
+  // "desde las 14:05" si se sabe desde cuándo falla; si no, "en su última revisión (hoy 19:48)", con el día
+  // (lib/salud.js textoFalla con conDia, como los demás lectores)
+  const cuando = s.desde ? desdeCuando(s.desde, hoy) : s.ts ? `en su última revisión (${momentoPeru(s.ts, hoy)})` : "en su última revisión";
   const out = [];
   if (s.fallas.includes("migracion")) out.push({ codigo: "hidro_tablas", texto: "SIFEC todavía no guarda la red hidrométrica de SENAMHI." });
   if (s.fallas.includes("estaciones"))

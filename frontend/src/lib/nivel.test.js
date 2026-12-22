@@ -98,10 +98,40 @@ test("ANA sin lecturas: con ríos conocidos y lluvia evaluable la zona queda 'Si
   assert.equal(q.nivelLocal, "sin_dato");
   assert.ok(q.local.startsWith("En Cajamarca: no llegan mediciones recientes de ANA de sus ríos."));
   // con un aviso en la zona, el nivel sale del aviso y la falta de ríos se dice igual
-  const r = frasesEstado([{ tipo: "aviso", referencia: "SENAMHI aviso 500", zona: "Cajamarca", nivel: "aviso", detalle: "x" }], "Cajamarca", { ...LLUVIA_OK, riosConocidos: 3, riosConDato: 0, anaUltima: "2026-12-02T01:21:00.000Z" }, false, OPC);
+  const aviso = { tipo: "aviso", referencia: "SENAMHI aviso 500", zona: "Cajamarca", nivel: "aviso", detalle: "x" };
+  const r = frasesEstado([aviso], "Cajamarca", { ...LLUVIA_OK, riosConocidos: 3, riosConDato: 0, anaUltima: "2026-12-18T11:00:00.000Z", anaAtrasada: true }, false, OPC);
   assert.equal(r.nivelLocal, "aviso");
   assert.equal(r.motivoSinDato, null);
-  assert.ok(r.local.endsWith("Además, no llegan mediciones de ANA de sus ríos desde el 1 dic."));
+  assert.ok(r.local.endsWith("Además, no llegan mediciones de ANA de sus ríos desde las 06:00."));
+  // con ANA al día en el resto del país y la zona sin datos desde el 1 dic (más de 30 h), es el corte largo de
+  // la zona sola: la frase no lo repite (lo dicen la tarjeta y la página Alertas, con esa fecha)
+  const s = frasesEstado([aviso], "Cajamarca", { ...LLUVIA_OK, riosConocidos: 3, riosConDato: 0, anaUltima: "2026-12-02T01:21:00.000Z" }, false, OPC);
+  assert.equal(s.nivelLocal, "aviso");
+  assert.equal(s.anaLargaZona, true);
+  assert.doesNotMatch(s.local, /Además|ANA/);
+});
+
+test("corte largo de la zona sola (ANA llega al resto del país): p.local no lo repite; el nivel no cambia", () => {
+  // Cajamarca sin datos desde el 17 dic 09:00 (34 h 55 min); el país al día (titular.py _falta_larga, con la fecha de Cajamarca)
+  const zona = { ...LLUVIA_OK, rios: 0, riosConocidos: 3, riosConDato: 0, anaUltima: "2026-12-17T14:00:00.000Z", anaAtrasada: false };
+  const p = frasesEstado([], "Cajamarca", zona, false, OPC);
+  assert.equal(p.nivelLocal, "sin_dato");
+  assert.equal(p.motivoSinDato, "rios_sin_medicion");
+  assert.equal(p.anaDesde, "2026-12-17T14:00:00.000Z");
+  assert.equal(p.anaLargaZona, true);
+  // la zona: solo su lluvia (antes: "En Cajamarca: no llegan mediciones de ANA de sus ríos desde el 17 dic. ...")
+  assert.equal(p.local, "En Cajamarca: ninguna de sus 26 estaciones de lluvia con dato reciente pasa la referencia de SENAMHI.");
+  // el resto del país no cambia: ANA llega
+  assert.match(p.pais, /no hay avisos de SENAMHI ni alertas de ríos/);
+  // hasta 30 h, la frase de siempre
+  const corto = frasesEstado([], "Cajamarca", { ...zona, anaUltima: "2026-12-17T19:55:00.000Z" }, false, OPC);
+  assert.equal(corto.anaLargaZona, false);
+  assert.equal(corto.nivelLocal, p.nivelLocal);
+  assert.match(corto.local, /^En Cajamarca: no llegan mediciones de ANA de sus ríos desde ayer a las 14:55\. /);
+  // con ANA atrasada en todo el país no es el de la zona: manda el del país (anaLarga)
+  assert.equal(frasesEstado([], "Cajamarca", { ...zona, anaAtrasada: true }, false, OPC).anaLargaZona, false);
+  // la consulta fallida se dice igual
+  assert.match(frasesEstado([], "Cajamarca", { ...zona, errorRios: true }, false, OPC).local, /no se pudo consultar los ríos de ANA/);
 });
 
 test("corte largo de ANA: p.local y p.pais no lo repiten (lo dice una vez la tarjeta o la nota), sin cambiar el nivel", () => {
@@ -203,6 +233,10 @@ test("cargando y errores: nunca 'no hay ríos' ni verde mientras no se sabe", ()
   assert.equal(cargando.nivelLocal, "sin_dato");
   assert.equal(cargando.motivoSinDato, "rios_cargando");
   assert.equal(cargando.local, "En Cajamarca: consultando los ríos de ANA…");
+  // mientras llegan los caudales no hay corte de la zona que decir (ni atraso: usePanorama da anaAtrasada false)
+  const cargandoViejo = frasesEstado([], "Cajamarca", { ...LLUVIA_OK, riosCargando: true, riosConocidos: 3, anaUltima: "2026-12-02T01:21:00.000Z" }, false, OPC);
+  assert.equal(cargandoViejo.motivoSinDato, "rios_cargando");
+  assert.equal(cargandoViejo.anaLargaZona, false);
   const error = frasesEstado([], "Cajamarca", { ...LLUVIA_OK, errorRios: true }, false, OPC);
   assert.equal(error.nivelLocal, "sin_dato");
   assert.equal(error.motivoSinDato, "rios_error");
@@ -235,6 +269,22 @@ test("sin la tabla de avisos de SENAMHI no se dice 'no hay avisos'", () => {
   assert.equal(fuera.pais, "En el resto del país: 1 río en alerta según ANA (Piura). Puede haber avisos de SENAMHI que SIFEC no pudo leer.");
   // todo bien: el texto de siempre
   assert.equal(frasesEstado([], "Cajamarca", { riosConDato: 5, ...LLUVIA_OK }, false, OPC).pais, "En el resto del país: no hay avisos de SENAMHI ni alertas de ríos, y ninguna estación de lluvia pasa la referencia de SENAMHI.");
+});
+
+test("sin los caudales de ANA (cargando o con la consulta fallida) no se dice 'no hay alertas de ríos' en el resto del país", () => {
+  // usePanorama da anaAtrasada false mientras no llegan: antes, "no hay avisos de SENAMHI ni alertas de ríos"
+  const sinRios = "En el resto del país: no hay avisos de SENAMHI, y ninguna estación de lluvia pasa la referencia de SENAMHI.";
+  for (const cob of [{ riosCargando: true }, { errorRios: true }, { riosCargando: true, errorRios: true }]) {
+    const p = frasesEstado([], "Cajamarca", { ...LLUVIA_OK, ...cob }, false, OPC);
+    assert.equal(p.pais, sinRios, JSON.stringify(cob));
+    assert.doesNotMatch(p.pais, /no llegan mediciones/); // tampoco un atraso que no se sabe
+  }
+  // sin departamento, lo mismo
+  assert.equal(frasesEstado([], null, { ...LLUVIA_OK, riosCargando: true }, false, OPC).pais, "En el país: no hay avisos de SENAMHI, y ninguna estación de lluvia pasa la referencia de SENAMHI.");
+  // con los avisos tampoco confirmados, nada que afirmar
+  assert.equal(frasesEstado([], "Cajamarca", { ...LLUVIA_OK, lluviaFuera: 0, errorRios: true, avisosSinConfirmar: true }, false, OPC).pais, "");
+  // con los caudales leídos y al día, sí
+  assert.match(frasesEstado([], "Cajamarca", { ...LLUVIA_OK, riosConocidos: 2, riosConDato: 2 }, false, OPC).pais, /ni alertas de ríos/);
 });
 
 test("sin saber si SIFEC leyó los avisos (sin latido) tampoco se dice 'no hay avisos', ni que fallaron", () => {

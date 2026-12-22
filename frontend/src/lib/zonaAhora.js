@@ -10,7 +10,7 @@
 // calcularZona junta todo (lo usa hooks/useZonaAhora.js). Regla de voz: nunca verde ni "tranquilo"
 // por algo que no se midió; si falta la medición o falló la fuente, se dice desde cuándo.
 // Las frases de SENAMHI por nivel de aviso viven en lib/lenguaje.js (ACCION_AVISO).
-import { ACCION_AVISO, FRASES_RIO_PAIS, nombreRioAna, textoRio } from "./lenguaje.js";
+import { ACCION_AVISO, FRASES_RIO_PAIS, nombreRioAna, resumenSinRepetir, textoRio } from "./lenguaje.js";
 import {
   caudalDelRio, claveNombre, claveRio, distanciaAZona, estacionDeAvisoTexto, estadoZona, fraseCorta, metrosEntre, nivelDeAvisoHidro,
 } from "./zonaRio.js";
@@ -21,8 +21,8 @@ import { km as textoKm } from "./formato.js";
 import { mismoDepto } from "./departamento.js";
 import { colorHidro, nivelEfectivo, previsionDe, rioDeHidro, sinSentido, textoDia } from "./nivel.js";
 import {
-  VENTANA_CON_DATO_H, VENTANA_MEDIDOS_H, anaAtrasada as anaAtrasadaDe, anaEnCorteLargo, caudalesNoLlegan, deNivelBajo, fallasDeSalud, lectorFalla,
-  relevoAlDia, relevoDetenido, textoCorteLargo, textoFalla,
+  VENTANA_CON_DATO_H, VENTANA_MEDIDOS_H, anaAtrasada as anaAtrasadaDe, anaEnCorteLargo, caudalesNoLlegan, corteLargoZona, deNivelBajo, fallasDeSalud,
+  lectorFalla, lectorSinAna, relevoAlDia, relevoDetenido, textoCorteLargo, textoFalla,
 } from "./salud.js";
 import { CITIES } from "../data/cities.js";
 import { NIVEL_HEX, SOBRE_HEX, TINTA_HEX } from "../map/palette.js";
@@ -770,6 +770,9 @@ export const riosDesactualizados = (p) => Boolean(p?.desactualizado) && !relevoA
 
 // "desde las 18:09" / "desde ayer a las 18:09" / "desde el 1 dic" (o "" sin fecha)
 const desdeTxt = (iso, ahora) => (iso ? ` ${desdeCuando(iso, fechaPeru(ahora))}` : "");
+// ANA atrasada sin que quien la lee haya anotado que no respondió (riosZona sinLector): lo que se dice en lugar
+// de "ANA no envía", sin culpar a nadie (las palabras de lib/nivel.js frasesEstado y de titular.py ana_motivo)
+const SIN_LECTOR = { rio: "no llegan datos nuevos de ANA", depto: "no llegan mediciones de ANA de sus ríos" };
 // " en Chosica (a 41 km)" si la estación del río queda lejos de la persona
 const enEstacion = (principal) => {
   const l = principal?.trazado ? principal.lectura : null;
@@ -812,6 +815,10 @@ const enEstacion = (principal) => {
 //   anaLarga      corte largo de ANA (lib/salud.js anaEnCorteLargo): sin medición, "No sabemos cómo están los
 //                 ríos de X: los caudales de ANA no llegan a SIFEC desde el 19 dic." con la fecha del país
 //                 (titular.py _falta_larga), sin decir de quién es la falla
+//   corteZona     el corte largo de la zona sola, ya decidido (calcularZona: lib/nivel.js anaLargaZona, con las
+//                 estaciones del departamento), con su fecha desdeZona: el mismo titular con la fecha de la zona,
+//                 también si un río con trazo medido en otro departamento hizo que la zona no quede "sin datos".
+//                 Sin él (null), con anaSinDatos y anaDesde
 //   ventanaH      horas que vale una lectura (LECTURA_VIGENTE_H, o LECTURA_ATRASADA_H con ANA atrasada)
 //   riosZona      lo que se sabe de los ríos de ANA del departamento (riosZona, con su `frase` y
 //                 `sifecDetenido`: se detuvo el relevo de ANA o la ingesta de SIFEC, la falla no es de ANA)
@@ -827,7 +834,9 @@ const enEstacion = (principal) => {
 //   ahora         Date (pruebas)
 // Devuelve { nivel, etiqueta, texto, origen: "rio"|"rio_lejos"|"aviso"|"lluvia"|"bajo"|"calma"|
 // "sin_medicion"|"sin_cobertura"|"fuente_caida"|"cargando"|"error", rio (el principal, si lo hay), senal
-// (la señal del río que lo explica: "hidro", "ana"...), instruccion (solo alerta/emergencia) }.
+// (la señal del río que lo explica: "hidro", "ana"...), instruccion (solo alerta/emergencia) y diceDato si el
+// texto de un río en alerta o emergencia ya dice de cuándo es su dato ("Último dato de ANA...; puede haber
+// cambiado.": la medición vieja, ANA atrasada o su lector con una falla) }.
 // "fuente_caida" es una falla del servidor de SIFEC (un lector de SENAMHI): sin "Reintentar".
 export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
   const {
@@ -852,6 +861,8 @@ export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
     anaAtrasada = false,
     anaUltima = null,
     anaLarga = false,
+    corteZona = null,
+    desdeZona = null,
     ventanaH = LECTURA_VIGENTE_H,
     riosZona: rz = null,
     sinCobertura = false,
@@ -910,9 +921,11 @@ export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
     // la hora del dato de ANA: la de la lectura o, si no se sabe, la medición más nueva de la zona
     // (nunca la del latido del worker, que corre aunque ANA no responda)
     const horaDato = hidro ? null : medicion.iso ?? s?.desde ?? p?.frescura?.anaDepto?.ultima ?? p?.frescura?.ana?.ultima ?? null;
-    const fuente = hidro ? "" : ` (ANA${horaDato ? `, ${horaPeru(horaDato, hoy)}` : ""})`;
-    // una medición vieja (estadoZona la marca `vieja`) sigue avisando, pero se dice de cuándo es
+    // una medición vieja (estadoZona la marca `vieja`) sigue avisando, pero se dice de cuándo es: una sola vez,
+    // en "Último dato de ANA..." (no también entre paréntesis ni en la nota del río sin medición reciente:
+    // `diceDato`, calcularZona)
     const caido = Boolean(horaDato) && (Boolean(s?.vieja) || anaAtrasada || (p?.fallasFuentes ?? []).some((f) => f.codigo === "ana" || f.codigo === "relevo"));
+    const fuente = hidro ? "" : ` (ANA${horaDato && !caido ? `, ${horaPeru(horaDato, hoy)}` : ""})`;
     return {
       ...base,
       nivel: nivelRio,
@@ -921,6 +934,7 @@ export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
       origen: "rio",
       senal: s?.clave ?? null,
       instruccion: fraseCorta(principal.rio, principal.estado).accion,
+      ...(caido ? { diceDato: true } : {}),
     };
   }
 
@@ -1138,27 +1152,40 @@ export function titularCorto(p, rios = [], depto = "tu zona", opciones = {}) {
   // nunca "ANA no envía"
   const detenido = Boolean(rz?.sifecDetenido);
   const sifecTxt = detenido ? `SIFEC no actualiza los ríos de ANA${desdeTxt(rz.sifecDesde, ahora)}` : null;
+  // sin que quien lee ANA haya anotado que no respondió (riosZona sinLector) no se culpa a ANA
+  const sinLector = Boolean(rz?.sinLector);
   // el corte largo de ANA (más de 30 h sin lecturas en el país): una sola fecha, la del país; la de la
   // estación la dice el medidor ("Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.")
   const largo = anaLarga && anaAtrasada && !detenido;
+  // el de la zona sola (ANA llega al resto del país y sus estaciones no publican hace más de 30 h): igual, con
+  // la fecha de la zona (titular.py _falta_larga). Ya decidido por calcularZona (corteZona, desdeZona) o, sin
+  // eso, con los ríos de la zona
+  const decidido = typeof corteZona === "boolean";
+  const largoZona = !largo && (decidido ? corteZona : anaSinDatos && deptoSinDatos(anaDesde, anaAtrasada, ahora));
+  const fechaZona = decidido ? desdeZona : anaDesde;
   if (principal && !medicion.fresca) {
     const ultimoRio = principal.ultima?.iso ?? medicion.iso;
-    if (largo) return sinDato(`No sabemos cómo está ${elRio(principal.rio)}: ${caudalesNoLlegan(anaUltima, hoy)}.`, "sin_medicion");
+    if (largo || largoZona)
+      return sinDato(`No sabemos cómo está ${elRio(principal.rio)}: ${caudalesNoLlegan(largo ? anaUltima : fechaZona, hoy)}.`, "sin_medicion");
     if (anaAtrasada) {
       // la última del río solo si no es la misma hora que ya se dice (las fechas llegan en formatos distintos)
       const desde = detenido ? rz.sifecDesde : anaUltima;
       const ultimoTxt = ultimoRio && Date.parse(ultimoRio) !== Date.parse(desde) ? ` (último dato del río: ${horaPeru(ultimoRio, hoy)})` : "";
-      return sinDato(`Sin medición reciente de ANA ${delRio(principal.rio)}: ${sifecTxt ?? `ANA no envía datos${desdeTxt(anaUltima, ahora)}`}${ultimoTxt}.`, "sin_medicion");
+      const anaTxt = sinLector ? SIN_LECTOR.rio : "ANA no envía datos";
+      return sinDato(`Sin medición reciente de ANA ${delRio(principal.rio)}: ${sifecTxt ?? `${anaTxt}${desdeTxt(anaUltima, ahora)}`}${ultimoTxt}.`, "sin_medicion");
     }
     const desde = desdeTxt(ultimoRio, ahora);
     return sinDato(desde ? `Sin medición de ANA ${delRio(principal.rio)}${desde}.` : `Sin medición reciente de ANA ${delRio(principal.rio)}.`, "sin_medicion");
   }
-  if (anaSinDatos) {
+  // (también si un río con trazo medido en otro departamento hizo que la zona no quede "sin datos": el Marañón
+  // medido en San Regis, Loreto, no dice nada de las estaciones de Cajamarca)
+  if (anaSinDatos || largoZona) {
     // con ANA al día en el resto del país, sus estaciones de aquí sin publicar hace más de 30 h: la frase de
     // titular.py _falta_larga, con la fecha de su última lectura
-    if (largo || deptoSinDatos(anaDesde, anaAtrasada, ahora))
-      return sinDato(`No sabemos cómo están los ríos de ${depto}: ${caudalesNoLlegan(largo ? anaUltima : anaDesde, hoy)}.`, "sin_medicion");
-    return sinDato(`En ${depto}: ${sifecTxt ?? `ANA no envía mediciones de sus ríos${desdeTxt(anaDesde, ahora)}`}.`, "sin_medicion");
+    if (largo || largoZona)
+      return sinDato(`No sabemos cómo están los ríos de ${depto}: ${caudalesNoLlegan(largo ? anaUltima : fechaZona, hoy)}.`, "sin_medicion");
+    const anaTxt = sinLector ? SIN_LECTOR.depto : "ANA no envía mediciones de sus ríos";
+    return sinDato(`En ${depto}: ${sifecTxt ?? `${anaTxt}${desdeTxt(anaDesde, ahora)}`}.`, "sin_medicion");
   }
   const motivo = p?.motivoSinDato;
   if (motivo === "rios_cargando" || motivo === "cargando")
@@ -1384,6 +1411,13 @@ export function senamhiDelRio(filas, rio, origen, ahora = new Date()) {
 // cuántas más y en qué colores («SENAMHI marca en naranja su estación Puerto Inca, del río Pachitea (y 1
 // estación más en amarillo)»). null si ninguna marca amarillo, naranja o rojo.
 export function marcaSenamhiDepto(filas, ahora = new Date()) {
+  return marcaSenamhi(filas, ahora)?.texto ?? null;
+}
+
+// marcaSenamhiDepto con las dos formas en que el titular del servidor nombra la estación que más marca
+// (titular.py _marca_senamhi): { texto, larga ("SENAMHI marca en rojo su estación Requena, del río Ucayali"),
+// corta ("SENAMHI marca en rojo el río Ucayali"; sin río, "... su estación Requena") } o null.
+function marcaSenamhi(filas, ahora) {
   const marcan = (filas ?? [])
     .map((f) => ({ f, e: estadoHidroSenamhi(f, ahora) }))
     .filter((x) => x.e.fresca && x.e.nivel && x.e.nivel !== "normal")
@@ -1393,9 +1427,15 @@ export function marcaSenamhiDepto(filas, ahora = new Date()) {
         nombreEstacionSenamhi(a.f.estacion).localeCompare(nombreEstacionSenamhi(b.f.estacion), "es")
     );
   if (!marcan.length) return null;
-  const otras = marcan.slice(1);
+  const [{ f, e }, ...otras] = marcan;
   const colores = NIVELES_SENAMHI.filter((c) => otras.some((x) => x.e.nivel === c)).join(" o ");
-  return `${marcan[0].e.texto}${otras.length ? ` (y ${otras.length} ${otras.length === 1 ? "estación" : "estaciones"} más en ${colores})` : ""}`;
+  const rio = String(f.rio ?? "").trim();
+  const nombre = nombreEstacionSenamhi(f.estacion);
+  return {
+    texto: `${e.texto}${otras.length ? ` (y ${otras.length} ${otras.length === 1 ? "estación" : "estaciones"} más en ${colores})` : ""}`,
+    larga: e.texto,
+    corta: `SENAMHI marca en ${e.nivel} ${rio ? `el río ${rio}` : nombre ? `su estación ${nombre}` : "una estación"}`,
+  };
 }
 
 // Si un río del país pasa por el departamento ("Huánuco, Loreto, San Martín").
@@ -1537,6 +1577,21 @@ export function notasZona(p, { hayRio = false, anaLarga = false } = {}) {
 export const CORTE_ANA =
   /caudales de ANA no llegan a SIFEC|\bANA no respond|\bANA no publica datos|\bANA no envía|no llegan (?:datos nuevos|mediciones(?: recientes)?) de ANA|sin datos de ANA/i;
 
+// El resumen del servidor (titular_zona: su titular largo y su detalle) que va en "Qué dicen las fuentes hoy"
+// (components/PanelZona.jsx), sin lo que ya está a la vista: la frase de la zona (p.local), el titular de la
+// tarjeta, sus chips ("SENAMHI marca en naranja su estación Huallape, del río Chinchipe" iba en el chip y en el
+// resumen), sus notas y la del corte largo de ANA; en un corte largo, tampoco la oración que lo dice con otras
+// palabras (CORTE_ANA). Mientras la tarjeta carga solo se dibuja su silueta: sus chips no cuentan. "" sin
+// resumen, si es el mismo titular de la tarjeta o si no le queda nada nuevo (lib/lenguaje.js resumenSinRepetir).
+export function resumenServidor(zona, p) {
+  const bd = zona?.resumenBd;
+  const titular = zona?.titular?.texto ?? "";
+  if (!bd || bd.titular === titular) return "";
+  const tarjeta = zona?.titular?.origen === "cargando" ? [] : [...(zona?.chips ?? []).map((c) => c?.texto), ...(zona?.notas ?? []), zona?.notaAna];
+  const yaDicho = [p?.local, titular, ...tarjeta].filter(Boolean);
+  return resumenSinRepetir(bd.titular, bd.detalle, yaDicho, zona?.anaLarga ? { omitir: (o) => CORTE_ANA.test(o) } : {});
+}
+
 // El nivel del departamento sin los avisos de SENAMHI (cuando el aviso no cubre el punto): el que
 // calcula usePanorama (p.nivelSinAvisos) o, con la forma vieja, el que se puede deducir: ríos de ANA
 // medidos -> "normal"; ríos sin medición -> "sin_dato"; sin ríos (la lluvia no se sabe aquí) ->
@@ -1653,10 +1708,12 @@ export function riosZona({
 //   anaDesde  la lectura más nueva de los ríos de la zona (ISO), para "ANA no envía mediciones desde..."
 //   lluvia    { cuenta (sin estaciones de ANA, la lluvia revisada sostiene la calma), estaciones (las de
 //             SENAMHI que se revisan; null si no se sabe cuántas), leida, cargando } o null si no se sabe
-//   corte     { larga, ultima, atrasada }: en un corte largo de ANA (lib/salud.js anaEnCorteLargo; ultima: la
-//             lectura más nueva del país) o con ANA al día en el resto del país (atrasada: false), "No sabemos
-//             cómo están los ríos de X: los caudales de ANA no llegan a SIFEC desde el 19 dic." (titular.py
-//             _falta_larga); sin `corte`, como antes
+//   corte     { larga, ultima, atrasada, zona, desdeZona }: en un corte largo de ANA (lib/salud.js
+//             anaEnCorteLargo; ultima: la lectura más nueva del país) o en el de la zona sola (zona, ya decidido
+//             por calcularZona con las estaciones del departamento, y su fecha desdeZona; sin `zona`, con ANA
+//             al día en el resto del país, atrasada: false, y la lectura más nueva de los ríos de la zona), "No
+//             sabemos cómo están los ríos de X: los caudales de ANA no llegan a SIFEC desde el 19 dic."
+//             (titular.py _falta_larga); sin `corte`, como antes
 //   senamhi   la red hidrométrica de SENAMHI que hace las veces de ANA (titularCorto senamhiNormal): en un
 //             corte largo la frase empieza por ella ("Los ríos de Loreto se revisan con la red hidrométrica
 //             de SENAMHI (3 estaciones): están en nivel normal.") y ANA va después, en la nota del corte
@@ -1678,17 +1735,24 @@ export function fraseRios(rz, { depto = "tu zona", anaDesde = null, lluvia = nul
     case "ana_sin_datos": {
       if (rz.sifecDetenido) return `En ${d}: SIFEC no actualiza los ríos de ANA${desdeTxt(rz.sifecDesde, ahora)}.`;
       const largo = Boolean(corte?.larga);
-      const desde = anaDesde ?? rz.ultima;
-      if (corte && (largo || deptoSinDatos(desde, corte.atrasada, ahora))) {
+      const decidido = typeof corte?.zona === "boolean";
+      const desde = decidido ? corte.desdeZona : anaDesde ?? rz.ultima;
+      if (corte && (largo || (decidido ? corte.zona : deptoSinDatos(desde, corte.atrasada, ahora)))) {
         if (senamhi) return fraseSenamhi(senamhi, d);
         return `No sabemos cómo están los ríos de ${d}: ${caudalesNoLlegan(largo ? corte.ultima : desde, fechaPeru(ahora))}.`;
       }
-      return `En ${d}: ANA no envía mediciones de sus ríos${desdeTxt(anaDesde ?? rz.ultima, ahora)}.`;
+      return `En ${d}: ${rz.sinLector ? SIN_LECTOR.depto : "ANA no envía mediciones de sus ríos"}${desdeTxt(anaDesde ?? rz.ultima, ahora)}.`;
     }
     case "solo_bajas":
       // "con ellas": la hidrometría de SENAMHI toda en normal sí puede decirlo (titular.py senamhi_sin_marca)
       return `En ${d}, las estaciones de ANA medidas ${horas} solo tienen nivel de alerta por río bajo: con ellas no se puede decir que los ríos estén normales.`;
     case "sin_umbral":
+      // lo medido es un río con trazo que cruza el departamento, en una estación de otro, y las del departamento
+      // están en el corte largo de la zona sola (corte.zona): el corte, con su fecha (titular.py _falta_larga)
+      if (corte?.zona === true) {
+        if (senamhi) return fraseSenamhi(senamhi, d);
+        return `No sabemos cómo están los ríos de ${d}: ${caudalesNoLlegan(corte.desdeZona, fechaPeru(ahora))}.`;
+      }
       return `En ${d}, ANA no tiene estaciones con nivel de alerta medidas ${horas}: no se puede decir que los ríos estén normales.`;
     case "sin_estaciones": {
       const n = lluvia?.estaciones;
@@ -1706,11 +1770,9 @@ export function fraseRios(rz, { depto = "tu zona", anaDesde = null, lluvia = nul
 }
 
 // ANA llega al resto del país (no atrasada) pero las estaciones del departamento no publican hace más de 30 h
-// (`desde`: su lectura más nueva): titular.py lo dice como un corte largo, con esa fecha (_falta_larga)
-function deptoSinDatos(desde, atrasada, ahora) {
-  const t = Date.parse(desde ?? "");
-  return !atrasada && Number.isFinite(t) && new Date(ahora).getTime() - t > LECTURA_VIGENTE_H * HORA_MS;
-}
+// (`desde`: su lectura más nueva): titular.py lo dice como un corte largo, con esa fecha (_falta_larga;
+// lib/salud.js corteLargoZona, la misma regla de lib/nivel.js y lib/vacioAlertas.js)
+const deptoSinDatos = (desde, atrasada, ahora) => corteLargoZona(desde, { atrasada, ahora: new Date(ahora).getTime() });
 
 // La red hidrométrica de SENAMHI que hace las veces de ANA (senamhiNormal de titularCorto), primero: "Los ríos
 // de Loreto se revisan con la red hidrométrica de SENAMHI (3 estaciones): están en nivel normal." o, con la
@@ -1778,9 +1840,10 @@ export function calcularZona(entradas = {}) {
   const ahora = new Date(ahora0);
   const listaRios = Array.isArray(rios) ? rios : [];
   const cerca = cerca0 ?? candidatosZona(listaRios, trazados ?? [], origen);
-  // ANA sin enviar datos: una lectura vale 3 h, no 30 (lib/salud.js anaAtrasada; usePanorama ya cuenta
-  // así los ríos de la zona)
-  const anaAtrasada = p?.anaAtrasada ?? anaAtrasadaDe(p?.salud, p?.frescura?.ana?.ultima ?? null, ahora.getTime());
+  // ANA sin enviar datos: una lectura vale 3 h, no 30 (lib/salud.js anaAtrasada, solo por la hora; usePanorama
+  // ya cuenta así los ríos de la zona). Sin la lectura más nueva del país (frescura.ana: todavía no llega) no
+  // se sabe: ni atraso ni calma por eso
+  const anaAtrasada = p?.anaAtrasada ?? (p?.frescura?.ana ? anaAtrasadaDe(p?.salud, p.frescura.ana.ultima ?? null, ahora.getTime()) : false);
   const ventanaH = anaAtrasada ? LECTURA_ATRASADA_H : LECTURA_VIGENTE_H;
   // el corte largo de ANA (más de 30 h sin lecturas en el país, y no por una falla de SIFEC: lib/salud.js
   // anaEnCorteLargo; usePanorama lo da en p.anaLarga): la tarjeta lo dice una sola vez, con la fecha del país
@@ -2003,7 +2066,23 @@ export function calcularZona(entradas = {}) {
   const yaSinDato = Boolean(parada && anaDesde) && Date.parse(parada) - Date.parse(anaDesde) > LECTURA_VIGENTE_H * HORA_MS;
   rz.sifecDetenido = Boolean(parada) && anaAtrasada && !yaSinDato;
   rz.sifecDesde = !rz.sifecDetenido ? null : relevoParado ? llegoAna ?? parada : parada;
-  const corte = { larga: anaLarga && !rz.sifecDetenido, ultima: anaUltimaPais, atrasada: anaAtrasada };
+  // "ANA no envía..." solo si quien la lee (el relevo o la ingesta) anotó que ANA no respondió (lib/salud.js
+  // lectorSinAna, la falla 'ana' de fallasDeSalud; titular.py _motivo_ana "ANA no responde"). Sin esa
+  // anotación (sin latido, que no llegó, falló o todavía carga, o con un lector que la leyó sin fallas) no se
+  // puede probar que sea de ANA: con ANA atrasada los textos no culpan a nadie, "no llegan datos nuevos de ANA",
+  // como titular.py sin motivo (`sinLector` quedó del tiempo en que solo contaba que hubiera latido)
+  rz.sinLector = anaAtrasada && !lectorSinAna(p?.salud);
+  // el corte largo de ANA en el país (lib/salud.js anaEnCorteLargo, con la fecha del país) o el de la zona sola:
+  // ANA llega al resto del país y las estaciones del departamento no publican hace más de 30 h. El de la zona lo
+  // decide usePanorama con las estaciones del departamento (lib/nivel.js anaLargaZona, con su fecha anaDesde):
+  // la misma regla y la misma fecha de la página Alertas (lib/vacioAlertas.js) y de titular.py _falta_larga. Un
+  // río con trazo que cruza el departamento medido en una estación de otro (el Marañón en San Regis, Loreto) no
+  // lo tapa ni le cambia la fecha. Con la forma vieja de `p`, con los ríos de riosZona
+  const corteLargo = anaLarga && !rz.sifecDetenido;
+  const zonaDeP = typeof p?.anaLargaZona === "boolean";
+  const desdeZona = zonaDeP ? p.anaDesde ?? null : anaDesde;
+  const corteZona = !corteLargo && !errorRios && (zonaDeP ? p.anaLargaZona : anaSinDatos && deptoSinDatos(anaDesde, anaAtrasada, ahora));
+  const corte = { larga: corteLargo, ultima: anaUltimaPais, atrasada: anaAtrasada, zona: corteZona, desdeZona };
   rz.frase = fraseRios(rz, { depto: depto ?? "tu zona", anaDesde, lluvia, corte, ahora });
 
   // 6. fuentes de SENAMHI que no se pudieron leer (lib/salud.js): no se afirma "no hay avisos". Dudoso
@@ -2109,6 +2188,8 @@ export function calcularZona(entradas = {}) {
     anaAtrasada,
     anaUltima: anaUltimaPais,
     anaLarga,
+    corteZona,
+    desdeZona,
     ventanaH,
     riosZona: rz,
     sinCobertura,
@@ -2208,12 +2289,13 @@ export function calcularZona(entradas = {}) {
   // lo que marca la red hidrométrica de SENAMHI en tu río (amarillo, naranja o rojo): literal, sin
   // subir ni bajar el nivel. Si tu río no marca nada, lo que marca en el departamento (titular.py lo agrega a
   // la falta de ANA): ni "ANA no envía mediciones" ni una calma de ANA esconden un amarillo de SENAMHI. Si
-  // el titular de la BD ya la dice con el mismo color (titular.py _con_marca), no se repite; con otro color
-  // (la hidrometría cambió después), sí
-  const marcaDepto = !senamhi?.marca ? marcaSenamhiDepto(hidroDepto, ahora) : null;
-  const marcaDicha = Boolean(marcaDepto) && titular.texto.includes(marcaDepto.match(/^SENAMHI marca en \S+/)?.[0] ?? marcaDepto);
+  // el titular de la BD ya la dice con el mismo color y el mismo río o estación (titular.py _con_marca, en su
+  // forma larga o corta), no se repite; con otro color, o en otro río (la hidrometría cambió después), sí
+  const marca = !senamhi?.marca ? marcaSenamhi(hidroDepto, ahora) : null;
+  const dichoEnTitular = titular.texto.toLocaleLowerCase("es");
+  const marcaDicha = Boolean(marca) && [marca.larga, marca.corta].some((t) => dichoEnTitular.includes(t.toLocaleLowerCase("es")));
   if (senamhi?.marca) chips.push({ clave: "senamhi", texto: senamhi.marca.texto });
-  else if (marcaDepto && !marcaDicha) chips.push({ clave: "senamhi", texto: marcaDepto });
+  else if (marca && !marcaDicha) chips.push({ clave: "senamhi", texto: marca.texto });
   // el aviso hidrológico de tu río que todavía no rige: desde cuándo (no sube nada)
   const mProximo = principal?.estado?.menciones?.find((m) => m.clave === "hidro_proximo");
   if (mProximo) {
@@ -2239,24 +2321,35 @@ export function calcularZona(entradas = {}) {
   // titular habla de otra cosa
   // (lo que el titular ya dice no se repite: las fuentes caídas o la ingesta de SIFEC detenida, aunque
   // el titular siga después del texto: "...desde las 02:00 (último dato del río: 01:00).")
-  // En un corte largo de ANA (corteLargo) su falla no va arriba: va una sola vez después del nivel (notaAna)
-  const corteLargo = anaLarga && !rz.sifecDetenido;
+  // En un corte largo de ANA (corteLargo) su falla no va arriba: va una sola vez después del nivel (notaAna). El
+  // de la zona sola (corteZona, arriba), igual, con la fecha de la zona (desdeZona)
   const notas = notasZona(p, { hayRio: Boolean(principal || cercano?.metros <= LEJOS_M), anaLarga: corteLargo }).filter(
     (n) => !titular.texto.includes(n.replace(/\.$/, ""))
   );
   if (alertasFallaron && titular.origen !== "error")
     notas.push("No se pudo consultar las demás alertas (ríos de ANA y lluvia medida). Revisa tu conexión.");
   const tieneEstacion = principal && (!principal.trazado || principal.rio?.estaciones?.length || principal.lecturas?.length);
-  const titularDiceRio = ["sin_medicion", "cargando", "error"].includes(titular.origen);
+  // (también el de un río en alerta con su medición vieja, que ya dice "Último dato de ANA de ayer a las 08:20;
+  // puede haber cambiado.": la nota lo repetía con la misma hora)
+  const titularDiceRio = ["sin_medicion", "cargando", "error"].includes(titular.origen) || Boolean(titular.diceDato);
   if (tieneEstacion && !titularDiceRio && !fresca(principal.lectura)) {
     if (estadoDe(consultas, "caudales") === "error") notas.push("No se pudo consultar la medición de ANA. Revisa tu conexión.");
-    // en un corte largo lo dicen el medidor (con la fecha de su estación) y la nota del corte (la del país)
-    else if (!corteLargo) notas.push(`Sin medición reciente de ANA ${delRio(principal.rio)}${desdeTxt(principal.ultima?.iso, ahora)}.`);
+    // en un corte largo lo dicen el medidor (con la fecha de su estación) y la nota del corte (la del país o la
+    // de la zona)
+    else if (!corteLargo && !corteZona) notas.push(`Sin medición reciente de ANA ${delRio(principal.rio)}${desdeTxt(principal.ultima?.iso, ahora)}.`);
   }
   // el corte largo, una sola vez: después del nivel y de por qué (TuZona), con la fecha del país; nada si el
   // titular ya lo dice ("No sabemos cómo están los ríos de X: los caudales de ANA no llegan a SIFEC...", o el
   // del servidor con otras palabras)
-  const notaAna = corteLargo && !CORTE_ANA.test(titular.texto) ? textoCorteLargo(anaUltimaPais, fechaPeru(ahora)) : null;
+  // En el de la zona sola, con su fecha y su nombre ("En Cajamarca, los caudales de ANA no llegan a SIFEC desde el
+  // 18 dic."): ANA sí llega al resto del país
+  const notaAna = CORTE_ANA.test(titular.texto)
+    ? null
+    : corteLargo
+      ? textoCorteLargo(anaUltimaPais, fechaPeru(ahora))
+      : corteZona
+        ? textoCorteLargo(desdeZona, fechaPeru(ahora), depto)
+        : null;
   if (zonasFallaron && cercano?.metros <= LEJOS_M) notas.push(`No se pudo consultar la zona que podría inundarse ${delRio(cercano.rio)}.`);
 
   // 10. el medidor: el del río principal (la estación de tu tramo) o una estación suelta cercana.
@@ -2310,7 +2403,7 @@ export function calcularZona(entradas = {}) {
     lluviaDesactualizada: p?.lluviaDesactualizada,
     anaUltima,
     anaVieja: Boolean(anaUltima) && (anaAtrasada || ahora.getTime() - Date.parse(anaUltima) > ventanaH * HORA_MS),
-    anaLarga: corteLargo,
+    anaLarga: corteLargo || corteZona,
     ahora,
   });
 
@@ -2350,8 +2443,9 @@ export function calcularZona(entradas = {}) {
     hayTrazadosDepto,
     fuerte: esFuerte(nivel),
     anaAtrasada,
-    // corte largo de ANA (lib/salud.js anaEnCorteLargo): la vista no lo repite fuera de la tarjeta
-    anaLarga: corteLargo,
+    // corte largo de ANA (lib/salud.js anaEnCorteLargo) o el de la zona sola (corteLargoZona): la tarjeta lo dice
+    // una vez (su titular o notaAna) y la vista no lo repite fuera de ella; el medidor dice la fecha de su estación
+    anaLarga: corteLargo || corteZona,
     // para la depuración y las pruebas
     nivelPunto: punto ? punto.nivel : undefined,
     coberturaRios: { conocidos, medidos, anaSinDatos, cobertura: rz.cobertura, estado: rz.estado },
