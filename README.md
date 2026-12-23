@@ -541,7 +541,9 @@ docker-compose.yml, .env.docker.example
 ## Fuentes de datos y licencias
 
 SENAMHI (estaciones, avisos, avisos hidrológicos, pronóstico, mapas), la ANA (caudales y umbrales de
-ríos, faja marginal y emergencias hídricas), ENFEN (comunicados y estado del sistema de alerta), IGP
+ríos, faja marginal y emergencias hídricas; como ANA solo atiende conexiones desde el Perú, sus caudales
+llegan a SIFEC por los teléfonos con la app, que los leen de ANA y los mandan), ENFEN (comunicados y
+estado del sistema de alerta), IGP
 (índice costero El Niño), NOAA (índice RONI) y NASA (lluvia satelital). Para el río Mashcón, además: el
 estudio INDECI-PNUD 2005, el trazo de OpenStreetMap (© colaboradores de OpenStreetMap, licencia ODbL)
 y el modelo de elevación Copernicus GLO-30 (© DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH

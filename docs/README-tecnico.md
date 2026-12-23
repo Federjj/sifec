@@ -76,6 +76,7 @@ VigiaFEN/
 │  │  ├─ rios.py         # tarea 'rios' (cada hora): avisos hidrológicos de SENAMHI (lista del país + detalle de los vigentes)
 │  │  ├─ hidrometria.py  # tarea 'hidrometria' (cada hora): red hidrométrica de SENAMHI, respaldo de ANA, §5.6.13
 │  │  ├─ quebradas.py    # tarea 'quebradas' (cada 30 min): ese aviso -> aviso_quebrada_dia, aviso_quebrada y aviso_quebrada_nivel; no sube el semáforo, §7.1
+│  │  ├─ relevo_comunidad.py # tarea 'ana_comunidad' (cada 10 min): relevo comunitario de ANA, los caudales que confirman los teléfonos con la app -> lectura_caudal, §5.2.1
 │  │  ├─ titular.py      # tarea 'titular' (cada 30 min): titular en lenguaje claro por departamento (titular_zona), §5.6.10
 │  │  └─ push.py         # tarea 'push' (cada 5 min): avisos por Firebase Cloud Messaging a la app cuando una zona
 │  │                     # sube a alerta/emergencia, baja (confirmado) o SENAMHI prevé un día en alerta (push_estado), §5.6.12
@@ -292,6 +293,11 @@ body: {pTipoRPT:1, pFecha:"dd/mm/aaaa", pCodAAA:"00", pCodALA:"00", pCodUbigeo:"
 > Perú y 24 de 24 desde Lima). La lectura más nueva de `lectura_caudal` es del 19-12-2026 a las 00:00
 > (guardada a las 00:30 de Lima); el titular, la web y la app lo dicen con esa fecha y sin decir de
 > quién es la falla: "los caudales de ANA no llegan a SIFEC desde el 19 dic" (§5.6.10).
+>
+> **Relevo comunitario (desde el 23-12-2026):** ANA llega a la base por los teléfonos con la app SIFEC,
+> que la leen desde el Perú y mandan cada reporte; el worker pasa a `lectura_caudal` solo lo que
+> confirman dos redes distintas (§5.2.1). Necesita la migración `20261222220000_relevo_ana_comunidad`
+> y la app 2.3.
 
 Cada estación trae su **propio umbral** de alerta y emergencia:
 ```json
@@ -362,6 +368,86 @@ https://geosnirh.ana.gob.pe/server/rest/services/P%C3%BAblico/EventosEmergencias
 - **Trazo de los ríos del país** (capas `Público/Rios/MapServer/37`, red hidrográfica RJ056, y
   `ONRH/Rios_Quebradas_Carta_Nacional_IGN/FeatureServer/0`): §5.6.8, conector `ana_rios.py` y
   cargador `cargar_cauces`. También carga única.
+
+### 5.2.1. Relevo comunitario de ANA: los caudales llegan por los teléfonos (tarea `ana_comunidad`)
+
+**Por qué:** ANA solo atiende conexiones desde el Perú (§5.2) y el worker de Railway está en EE. UU.; el
+relevo `ana` (`backend/ingesta/relevo_ana.py`) necesita un worker en el Perú prendido todo el día y quedó
+descartado. Los teléfonos con la app SIFEC sí llegan a ANA: la app lee el reporte para su pantalla y,
+desde la versión 2.3, también lo manda a la base.
+
+**Cómo funciona:**
+1. La app llama a la RPC `public.relevo_ana(p_fecha, p_filas, p_version)` (migración
+   `20261222220000_relevo_ana_comunidad`) con el reporte de ANA de hoy o de ayer tal como lo leyó. Solo
+   atiende llamadas desde el Perú (cabecera `cf-ipcountry` de Cloudflare) y filas de estaciones que SIFEC
+   ya conoce (`privado.ana_estacion`: mismo nombre y río, a 500 m o menos, mismos umbrales). De cada
+   estación, la fila más nueva queda como un voto (`privado.relevo_ana_voto`), lo demás como visto
+   (`privado.relevo_ana_vista`) y el envío en `privado.relevo_ana_envio`; nada se muestra tal cual.
+2. La tarea `ana_comunidad` del worker (cada 10 min; no sale a la red) agrupa los votos, pasa a
+   `lectura_caudal` (`origen = 'comunidad'`) solo lo que decide la regla (entera en el docstring de
+   `backend/ingesta/relevo_comunidad.py`) y evalúa las alertas de río como la ingesta.
+
+**Consenso de 2 redes:** se cuentan redes distintas (la /24 de una IPv4 o la /48 de una IPv6), no
+teléfonos: dos teléfonos de la misma red son uno. Una lectura (estación, río, fecha y hora) queda
+confirmada cuando la mandaron igual (valor y tendencia) 2 redes o más (`CONSENSO_MIN`). Queda en disputa
+si dos formas distintas llegan a 2 redes cada una o si 2 redes mandaron el reporte de esa fecha sin ver
+esa hora, pasados 60 min (`MARGEN_OMISION_MIN`) desde que se confirmó. Lo que ya se escribió y queda en
+disputa se deshace (sin dato), solo si es del relevo comunitario. Lo que manda una sola red no cuenta.
+
+**Madurez y subidas en el acto:** lo que sube el nivel de una estación (a alerta o emergencia) se escribe
+en el acto: una crecida no espera (a lo más, una falsa alarma). Lo demás espera a madurar: confirmado, sin
+disputa y con 130 min (`MADURA_MIN`) desde que se confirmó, para que los teléfonos honestos alcancen a
+contradecirlo. Una lectura de hoy del mismo nivel entra antes si la vieron igual todas las redes que venían
+mandando el reporte salvo a lo más una y está a 3 h o menos de la guardada (`FRESCA_H`). Lo que baja el
+nivel o borra una alerta solo va maduro. En la duda, "sin datos", nunca una calma falsa.
+
+**Privacidad:** la IP no se guarda. Origen y red son 8 y 16 bits de un HMAC de la IP y de su /24 (o /48)
+con una sal por fecha; la tarea borra las sales, los votos y los envíos a los 2 días. Todo está en el
+esquema `privado`, sin permisos para `anon` ni `authenticated`.
+
+**Límites de la RPC:** hasta 200 filas y 100 kB por envío; 6 envíos por hora por teléfono y 60 por red;
+2 000 votos nuevos por hora por red y 40 000 entre todos (salvo los primeros 500 de cada red); techos de
+32 MiB de votos y vistos y de 200 000 envíos guardados. Con el buzón en un techo no entra ningún voto
+nuevo, la tarea solo escribe las subidas y su latido dice `buzon_lleno`.
+
+**Latidos:** `ana_comunidad` en cada vuelta (`salto`, `sin_telefonos`, `hoy_vacio`, `umbrales`, `al_dia_en`
+y `fallas`: `ana:<fecha>`, `buzon_lleno`, `buzon_lento`, `limite_global`, `umbrales`, `rechazos`,
+`migracion`), y `ana` con `fuente: 'comunidad'` y `al_dia_en` solo si la pasada respondió (2 redes mandaron
+el reporte). Se salta si la ingesta leyó ANA directo hace 90 min o menos o si el relevo `ana` está fresco.
+
+**Textos:** una lectura del relevo nunca dice "según ANA" a secas. El titular (y su notificación) y la web
+dicen "según lo que teléfonos con la app SIFEC leyeron de ANA" (corto: "según lo que teléfonos leyeron de
+ANA") o "(ANA, desde teléfonos con la app SIFEC)", y el detalle de la alerta, "(dato de ANA confirmado por
+teléfonos con la app SIFEC)"; si hoy no bastan las redes: "ningún teléfono con la app SIFEC confirma...".
+
+**Contrato con la app** (el mismo texto en la cabecera de la migración, en el comentario de la función
+`relevo_ana` y en `relevo_comunidad.py`): manda el reporte de hoy mientras está abierta y en pantalla, al
+abrir y después cada hora (no antes de 50 min desde su último envío de esa fecha), aunque no haya cambiado;
+deja de leer para el relevo solo si ANA directo está al día (latido `ana` sin fuente `comunidad` y sin
+fallas, o `ingesta` con caudal, de los últimos 90 min); antes del de hoy manda el de ayer si el de hoy
+viene vacío o si no lo mandó en las últimas 6 h; como mucho 6 envíos por hora, con `p_version` = la versión
+de la app, y un rechazo no se reintenta en esa hora; con la app cerrada no manda nada.
+
+**Lo que queda** (riesgo aceptado, en detalle en el docstring): con teléfonos honestos de dos redes o más,
+quien invente con dos redes puede, como mucho, causar una falsa alarma pasajera; si solo mandan sus redes,
+nadie lo contradice. De noche, con pocas apps abiertas, el relevo es más débil. Desde la misma /24 se puede
+callar a una red (cuentan solo sus 8 orígenes más recientes y los límites de envíos son por red); con el
+buzón lleno no se confirma nada nuevo hasta la purga. Un relevo con la app cerrada está por decidir.
+
+**Aplicar y probar:** sin la migración, la tarea solo deja su latido con la falla `migracion`. Con psql:
+```
+psql "$SUPABASE_DB_URL" -1 -v ON_ERROR_STOP=1 -f supabase/migrations/20261222220000_relevo_ana_comunidad.sql
+```
+La prueba de la migración, la RPC y las sentencias del worker, en un Postgres de docker sin red, termina
+con "relevo_ana: N comprobaciones, todas bien" (en Git Bash, `MSYS_NO_PATHCONV=1` delante de cada `docker`
+y `"$(pwd -W)"` en vez de `"$PWD"`):
+```
+docker run -d --rm --name relevo_prueba --network none --memory 400m -e POSTGRES_PASSWORD=prueba \
+  -v "$PWD/supabase:/supabase:ro" postgres:16-alpine
+until docker exec relevo_prueba pg_isready -q -U postgres -h 127.0.0.1; do sleep 1; done
+docker exec relevo_prueba psql -U postgres -X -q -v ON_ERROR_STOP=1 -f /supabase/pruebas/relevo_ana.sql
+docker stop relevo_prueba
+```
 
 ### 5.3. IGP — ICEN (contexto El Niño Costero)
 
@@ -1642,7 +1728,9 @@ ANA desde ..."). Antes todos llevaban la hora de lo último que llegó al país,
 responde desde las 03:40" mientras la web decía "desde las 03:00").
 Con el relevo de ANA detenido la falla es de SIFEC ("no pudimos leer los datos de ANA", desde lo último
 que llegó al país), salvo para el departamento que ya no tenía datos 30 h (`DIARIA_H`) antes de que se
-detuviera. En un **corte largo** (la lectura más nueva del país tiene más de 30 h; desde diciembre de
+detuviera. Con el relevo comunitario (§5.2.1) parado porque hoy no bastan los teléfonos que mandan el
+reporte, el motivo es "ningún teléfono con la app SIFEC confirma los caudales de ANA"; parado por otra cosa,
+como el relevo detenido. En un **corte largo** (la lectura más nueva del país tiene más de 30 h; desde diciembre de
 2026 ANA no le responde a Railway, §5.2) no se dice de quién es la falla y va una sola fecha, la de esa
 lectura: "No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el
 19 dic." (corto: "ríos sin datos de ANA desde el 19 dic"); igual, con su propia fecha, el departamento
@@ -2121,7 +2209,8 @@ En la consola de Firebase, Cloud Messaging > Informes muestra los envíos. Corri
 arrancar). 103 pruebas en `test_hidrometria.py`, con respuestas reales del 18-12-2026 en
 `tests/muestras/senamhi_api_hidrometria_*.json` y la capa del GeoServer del 21-12-2026
 (`senamhi_geoserver_estaciones_20261221.json`).
-Existe porque ANA no le responde al worker en Railway desde el 02-12-2026 (§5.2). Es la API que usa el
+Existe porque ANA no le responde al worker en Railway desde el 02-12-2026 (§5.2; desde el 23-12, sus
+caudales llegan por los teléfonos con la app, §5.2.1). Es la API que usa el
 Observatorio de SENAMHI ("Monitoreo hidrológico", observatorio.senamhi.gob.pe/investigadores/agua/monitoreo-hidrologico):
 JSON público, GET simple. Desde fuera del Perú no deja conectar (21-12-2026: desde Railway, en EE. UU.,
 y desde AWS São Paulo la conexión agota el plazo); ahí la tarea usa el respaldo de la capa de
@@ -2432,7 +2521,8 @@ acumulación propia en la BD) se puede:
    error: SENAMHI devuelve todo el país, y eso es falla), la lluvia
    horaria de las estaciones automáticas de `SIMPAC_LLUVIA_DEPTS`, el reporte de ANA de **ayer y
    hoy** (fechas de Perú; el de un día solo trae las estaciones que ya midieron, y de madrugada
-   viene casi vacío) y los índices IGP/NOAA. Cada fuente va protegida por separado: si una
+   viene casi vacío; desde Railway no llega y entra por el relevo comunitario, §5.2.1) y los índices
+   IGP/NOAA. Cada fuente va protegida por separado: si una
    falla, queda anotada en `Pasada.fallas` y la corrida sigue. Una página del inventario que no
    responde no es falla si su departamento tiene estaciones guardadas: se sigue con ellas y queda una
    sola nota en `avisos`; si no responde ninguna, además no se piden las series (falla
@@ -2469,6 +2559,7 @@ de lluvia, 127 caudales, 5 alertas), refresh_cache 1,2 s, titular a los 5 min (2
 | `push` | 5 min | avisos por Firebase Cloud Messaging a la app Android (temas `pais` y `zona_<slug>`) cuando el nivel de `titular_zona` de un departamento sube a alerta o emergencia, baja (confirmado: vuelve la calma o baja a aviso) o SENAMHI prevé un día que lo subiría; memoria en `push_estado`; nunca por aviso amarillo ni lluvia medida; sin credenciales solo deja su latido (§5.6.12); límite de 60 s (deja de enviar a los 30 s); su primera corrida sale 420 s después de las demás, tras `titular`. Desde el 24-10-2026: 10 tareas registradas |
 | `hidrometria` | 1 h | red hidrométrica de SENAMHI (~144 estaciones con su nivel de alerta), respaldo de los caudales de ANA (§5.6.13); límite de 360 s |
 | `quebradas` | 30 min | aviso de SENAMHI de corto plazo ante posible activación de quebradas (huaicos), de la GeoServer de IDESEP: tablas `aviso_quebrada_dia`, `aviso_quebrada` (por distrito) y `aviso_quebrada_nivel` (por nivel), vista `aviso_quebrada_mapa` y función `quebrada_en(lon, lat)`, que leen la web y la app (migración `20261222000000_aviso_quebrada`, aplicada el 22-12-2026); límite de 420 s. No crea alertas ni sube el semáforo: `titular` y `push` no lo leen. Al 22-12-2026: 12 tareas |
+| `ana_comunidad` | 10 min | relevo comunitario de ANA: pasa a `lectura_caudal` (origen `comunidad`) los caudales de ANA que confirman dos redes de teléfonos con la app SIFEC (RPC `relevo_ana`, migración `20261222220000_relevo_ana_comunidad`), con las alertas de río como la ingesta; no sale a la red; se salta si la ingesta leyó ANA directo hace 90 min o menos (§5.2.1); límite de 180 s. Desde el 23-12-2026: 13 tareas |
 | `refresh_cache` | 5 min | snapshot en Redis para la API |
 
 **Despliegue de avisos con ícono, pronóstico y nowcasting**, en este orden (todo es aditivo: si
@@ -3069,7 +3160,7 @@ scraping HTML/PDF.**
 | NOAA RONI | archivo abierto (HTTPS) | trivial |
 | ENFEN | PDF (comunicado e Informe Técnico) descubierto en gob.pe / SENAMHI | pypdf |
 | IGP ICEN | archivo abierto (**HTTP**) | proxyear desde backend |
-| ANA caudal | API interna `.asmx` (POST JSON) | payload exacto, ver 5.2 |
+| ANA caudal | API interna `.asmx` (POST JSON) | payload exacto, ver 5.2; solo desde el Perú: en producción llega por los teléfonos con la app (relevo comunitario, §5.2.1) |
 | SENAMHI estaciones/serie | HTML con JSON/Highcharts embebido | scraping estructurado |
 | SENAMHI avisos | scraping de tabla + WFS de la GeoServer | polígonos por WFS; párrafos de la página de vigentes (§5.6.1) |
 | SENAMHI pronóstico por localidad | scraping de una página HTML | una petición por hora; coordenadas de un catálogo propio (§5.6.4) |
@@ -3184,9 +3275,10 @@ Reglas:
       ríos con `cargar_cauces --desde-copia --sin-copia --rio <r> --aplicar`; hasta entonces su franja es
       la de su largo (120 y 60 m) y deja fuera a poblados junto al río.
 - [ ] **Caudales de ANA en producción** (§5.2): desde diciembre de 2026 ANA solo atiende conexiones desde
-      el Perú y el worker de Railway no la alcanza (última lectura en la BD: 19-12-2026). Las opciones
-      para volver a leerla están en estudio; mientras tanto el respaldo es la hidrometría de SENAMHI
-      (§5.6.13).
+      el Perú y el worker de Railway no la alcanza (última lectura en la BD: 19-12-2026). Llegan por los
+      teléfonos con la app (relevo comunitario, §5.2.1): falta aplicar la migración
+      `20261222220000_relevo_ana_comunidad` y publicar la app 2.3; mientras tanto el respaldo es la
+      hidrometría de SENAMHI (§5.6.13).
 - [x] **`titular_corto` en la tarjeta** (20/24-10-2026): `getTitular` pide `titular_corto` y la tarjeta
       lo usa con la misma regla de frescura y nivel (§5.6.10).
 - [ ] **Activar el modelo del titular** (`SIMPAC_LLM_KEY`) si el equipo lo decide; costo estimado en
@@ -3228,7 +3320,7 @@ Documento actualizado el 2026-10-14 con la verificación y los arreglos del 19 y
 §8.4), y el 2026-12-22 con ANA solo desde el Perú (§5.2), los ríos y las zonas recargados, el gris de
 las zonas sin medición y el ancho mínimo de la franja (§5.6.8, §5.6.11), el titular con la fecha de
 cada departamento (§5.6.10), el push de diciembre (§5.6.12) y las tareas `hidrometria` y `quebradas`
-(§7.1). Sujetos a cambios del lado de cada organismo; por eso cada fuente vive en su propio conector con
+(§7.1), y el 2026-12-23 con el relevo comunitario de ANA (§5.2.1). Sujetos a cambios del lado de cada organismo; por eso cada fuente vive en su propio conector con
 tests.*
 
 ## 11. Integración del 24-10-2026: push, zonas de relieve y app Kotlin
