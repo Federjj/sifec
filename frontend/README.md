@@ -561,7 +561,8 @@ insistir), la capa de zonas dice "aún no están cargadas" y el panel no nombra 
 | Sin señales | nada de lo anterior | azul (sigue siendo una zona que podría inundarse) |
 
   Solo lo que trata del río mismo (ANA o el aviso hidrológico) sube a naranja o rojo. Un río muy bajo
-  (vaciante) y un aviso hidrológico de descenso, indeterminado o vencido no cuentan (el `sentido` lo
+  (vaciante) y un aviso hidrológico de descenso o vencido no cuentan, y uno indeterminado (no dice si
+  es crecida o descenso) deja la zona en atentos, de cualquier color (el `sentido` lo
   decide el conector del backend desde el título y la leyenda del aviso; el 20-10-2026 los 9 avisos
   vigentes, incluidos los "SITUACIÓN ACTUAL DEL NIVEL…", son de descenso); un aviso amarillo de
   lluvia, uno naranja de mañana y un aviso hidrológico de crecida que SENAMHI publica sin nivel

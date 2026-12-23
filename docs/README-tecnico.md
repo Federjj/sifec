@@ -1030,10 +1030,13 @@ GET https://www.senamhi.gob.pe/?p=avisos-detalle-hidrologicos&ca={ca}&ce={ce}  #
   descenso, encallamiento, estiaje o vaciante -> `descenso`; desborde o inundación -> `crecida`; las dos
   o ninguna -> nada). Un título explícito manda sobre la leyenda (si no coinciden, se anota). La BD
   aplica la misma regla en un trigger (`aviso_hidrologico_sentido(titulo, significado_rojo)`, migración
-  `20261020040341`), así un worker con código viejo tampoco puede guardar `crecida` sin evidencia. El
-  frontend (`lib/zonaRio.js`, `lib/cauces.js`) y `titular.py` solo encienden un río con `crecida`; un
-  aviso `indeterminado` no pinta nada hasta que se lea su detalle. Verificado con los avisos 1649
-  (Enapu Perú) y 1654 (Lagarto), los dos "SITUACIÓN ACTUAL" y los dos de vaciante.
+  `20261020040341`), así un worker con código viejo tampoco puede guardar `crecida` sin evidencia. Un
+  aviso de `crecida` enciende su río con su color en la web (`lib/zonaRio.js` `nivelDeAvisoHidro`,
+  `lib/cauces.js`), en `titular.py` y en la app; uno `indeterminado` lo deja en atentos ("no indica si
+  es crecida o descenso": nunca falsa calma), de cualquier color en la web, en `titular.py` y en la
+  app 2.3 (la 2.2 solo cuenta el naranja y el rojo), y desde el 22-12-2026 también el amarillo crea
+  su alerta `aviso` (`_con_alerta`); uno de `descenso` no enciende nada. Verificado con los avisos
+  1649 (Enapu Perú) y 1654 (Lagarto), los dos "SITUACIÓN ACTUAL" y los dos de vaciante.
 - **Pasos de `actualizar()`:**
   1. Sin las tablas (`to_regclass`): latido con `fallas: ["migracion"]` y termina.
   2. Lee las estaciones vigiladas (`rio_vigilado.estacion_senamhi`) y qué avisos ya tienen detalle
@@ -1048,7 +1051,8 @@ GET https://www.senamhi.gob.pe/?p=avisos-detalle-hidrologicos&ca={ca}&ce={ce}  #
      nivel cambió en la lista desde que se leyó (SENAMHI lo corrigió o lo extendió), primero los de
      las estaciones vigiladas y después los más nuevos (hasta el 19-10-2026 se pedían solo los de las
      estaciones vigiladas, y por eso los demás no tenían leyenda): 10 como máximo por corrida (el
-     resto queda `indeterminado` hasta la próxima), en serie con 1 s de pausa, y ninguno más pasados
+     resto queda `indeterminado` hasta la próxima y, mientras, cuenta como aviso), en serie con 1 s de
+     pausa, y ninguno más pasados
      100 s (la tarea tiene 240 s). Si uno
      falla (o no es el aviso pedido, o no trae inicio, fin, valor ni umbral), queda como
      `detalle:<ca>` y sigue; un detalle sin inicio se vuelve a pedir en la próxima corrida. Lo que no
@@ -1092,7 +1096,7 @@ Claves del latido `rios`:
 | `filas`, `vigentes` | avisos legibles de la lista y cuántos están vigentes (texto "(vigente)" o marca de la fila) en todo el país (`null` si la lista no se bajó; con el respaldo, los de la capa que se guardaron, todos vigentes) |
 | `vigilados` | `[{ce, numero, nivel, vigente, fin_dia}]` de las estaciones vigiladas: los vigentes y el último de cada estación; con el respaldo, solo los vigentes y `fin_dia` null (la capa no trae el fin) |
 | `detalles` | `ca` de los detalles leídos y guardados en esta corrida |
-| `indeterminados` | `ca` de los avisos vigentes que siguen sin sentido conocido tras la corrida (sin detalle todavía, o con una leyenda que no lo aclara): no encienden ningún río |
+| `indeterminados` | `ca` de los avisos vigentes que siguen sin sentido conocido tras la corrida (sin detalle todavía, o con una leyenda que no lo aclara): cuentan como aviso, de cualquier color (su río queda en atentos y su alerta es `aviso`) |
 | `purgados` | avisos borrados por antigüedad |
 | `fallas` | `migracion`, `lista` o `lista_rara` (solo si el respaldo tampoco sirvió: capa caída, vacía, recortada, con otra forma o con la base de SENAMHI atrasada, o la tarea ya llevaba más de 110 s; `lista` también si la lista tardó más de 180 s, `PLAZO_LISTA_S`, y entonces no se prueba el respaldo), `vigente_ambiguo` o `vigentes_ilegibles` (no se apagó ningún aviso), o `detalle:<ca>` |
 | `avisos` | detalle: errores, detalles que quedan para la próxima corrida o que se vuelven a leer, campos que no se encontraron o que no cuadran con la lista |

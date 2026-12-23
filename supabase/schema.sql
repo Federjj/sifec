@@ -515,7 +515,7 @@ create table aviso_hidrologico (
   sentido     text not null check (sentido in ('crecida', 'descenso', 'indeterminado')),
                                                  -- lo fija el trigger aviso_hidrologico_sentido (abajo): el título si dice
                                                  -- INCREMENTO/CRECIDA o DESCENSO; si no, la leyenda del nivel rojo del
-                                                 -- detalle (significado_rojo); si no, 'indeterminado' (no enciende nada)
+                                                 -- detalle (significado_rojo); si no, 'indeterminado' (cuenta como aviso)
   inicio_dia  date not null,                     -- columnas de la lista
   fin_dia     date not null,
   duracion_h  int,
