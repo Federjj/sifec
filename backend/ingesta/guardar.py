@@ -9,17 +9,28 @@ recolectar.py). Si ANA no respondió o respondió casi vacío, sus alertas se qu
 un "todo normal", y la vista alerta_actual deja de mostrarlas sola 7 h después de escritas. Si
 respondió, se reemplazan las de las estaciones que se volvieron a evaluar (con dato); la de una
 estación que no vino se queda, y las que no se refrescan en SIN_DATOS_HORAS se borran. Tampoco
-cuenta como re-evaluada la estación que vino con una lectura de un día anterior al de su última
-lectura guardada (lecturas_atrasadas: hoy ya había medido y el reporte de hoy llegó sin ella):
-con la de ayer, la alerta de hoy se borraría sin reemplazo. Cada alerta lleva el
+cuenta como re-evaluada la estación que vino con una lectura anterior (en fecha y hora) a su última
+lectura guardada (lecturas_atrasadas: hoy ya había medido y el reporte de hoy llegó sin ella, o el
+relevo comunitario todavía no confirma la hora que ANA directo ya trajo): con la lectura vieja, la
+alerta de la nueva se borraría sin reemplazo. Cada alerta lleva el
 punto de su estación (geom) y si llega a la ciudad de referencia de su departamento
 (alerta.en_capital, ver en_capital()); desde, hasta y cobertura quedan en null. Las de lluvia
 las escribe la tarea lluvia_nacional (backend/ingesta/lluvia_nacional.py).
 
 Todo lo de ANA (lectura_caudal y las alertas de ríos) lo escribe escribir_ana(), dentro de una
-transacción que ya tomó SQL_CANDADO: la usan la ingesta (guardar) y la tarea 'ana' (relevo_ana.py),
-con el mismo candado, así un relevo en un worker y una ingesta en otro van en serie. Si el relevo
-está fresco la ingesta no consulta a ANA (Pasada.caudales queda en None) y no toca nada de ANA.
+transacción que ya tomó SQL_CANDADO: la usan la ingesta (guardar), la tarea 'ana' (relevo_ana.py) y
+la tarea 'ana_comunidad' (relevo_comunidad.py, con los reportes que confirmaron los teléfonos), con el
+mismo candado, así un relevo en un worker y una ingesta en otro van en serie. Si el relevo 'ana' está
+fresco la ingesta no consulta a ANA (Pasada.caudales queda en None) y no toca nada de ANA; el relevo
+comunitario no la frena (relevo_ana.vigente): la ingesta prueba ANA directo igual. Las lecturas del
+relevo comunitario van con SQL_CAUDAL_COMUNIDAD: quedan con lectura_caudal.origen = 'comunidad', nunca
+pisan una lectura de ANA directo y sus alertas dicen en el detalle que las confirmaron teléfonos con la
+app SIFEC (DETALLE_COMUNIDAD). Esa tarea decide estación por estación qué se escribe y qué alertas se
+reemplazan (relevo_comunidad.decidir); aquí no se vuelve a mirar si la lectura es atrasada, y una estación
+que espera (conservar) no pierde su alerta por vieja. Una lectura de ANA directo, en cambio, sí pisa la del
+relevo comunitario de la misma clave y le deja origen null (gana ANA directo); para lecturas_atrasadas solo
+cuentan las de ANA directo con valor. Si la migración del relevo (lectura_caudal.origen) todavía no está
+aplicada, la ingesta escribe como antes (SQL_HAY_ORIGEN).
 
 Serie del ICEN (icen_serie, para el gráfico): se guardan los últimos meses del IGP, con la
 categoría que calcula SIFEC (igp.categoria; la de los meses del ENFEN es la oficial de la
@@ -30,8 +41,9 @@ guarda igual.
 
 Resumen del latido 'ingesta': estaciones, lluvia (filas de la serie), caudal (lecturas de ANA
 guardadas; None = ANA no respondió o la lee el relevo), alertas (alertas de ríos escritas; None = no
-se tocaron), icen_serie, fallas y avisos; si el relevo de ANA estaba fresco, además
-ana = {"relevo": escritor de su latido, "ts": hora de su latido} (y ninguna falla de ANA).
+se tocaron), icen_serie, fallas y avisos; si el relevo 'ana' estaba fresco, además
+ana = {"relevo": escritor de su latido, "ts": hora de su latido} (y ninguna falla de ANA). El latido del
+relevo comunitario no cuenta (relevo_ana.vigente): con él, la ingesta lee ANA directo y anota sus fallas.
 
 Latido de cada tarea (SQL_LATIDO, lo usan todas): al resumen que manda la tarea se le agregan
   ok_en           hora (la de latido.ts) de la última corrida sin fallas: esta si no tiene; si
@@ -72,6 +84,9 @@ SQL_LLUVIA = (
     "where (lectura_lluvia.medido_en, lectura_lluvia.precip_mm, lectura_lluvia.temp_c) "
     "is distinct from (excluded.medido_en, excluded.precip_mm, excluded.temp_c)"
 )
+# Las lecturas de ANA directo (la ingesta y el relevo 'ana'). Con la columna origen (migración del relevo
+# comunitario): si la clave ya la había escrito el relevo comunitario, la pisa y le deja origen null (gana ANA
+# directo), aunque traiga los mismos números.
 SQL_CAUDAL = (
     "insert into lectura_caudal (estacion,rio,departamento,provincia,fecha,hora,valor,unidad,"
     "umbral_alerta,umbral_emergencia,tendencia,estado,geom) "
@@ -80,12 +95,47 @@ SQL_CAUDAL = (
     # con otro valor, umbral o estado (p. ej. al cambiar la regla de vaciante), se corrige.
     "on conflict (estacion,rio,fecha,hora) do update set valor=excluded.valor, "
     "umbral_alerta=excluded.umbral_alerta, umbral_emergencia=excluded.umbral_emergencia, "
+    "tendencia=excluded.tendencia, estado=excluded.estado, departamento=excluded.departamento, "
+    "origen=excluded.origen "
+    "where (lectura_caudal.valor, lectura_caudal.umbral_alerta, lectura_caudal.umbral_emergencia, "
+    "lectura_caudal.tendencia, lectura_caudal.estado, lectura_caudal.departamento, lectura_caudal.origen) "
+    "is distinct from (excluded.valor, excluded.umbral_alerta, excluded.umbral_emergencia, excluded.tendencia, "
+    "excluded.estado, excluded.departamento, excluded.origen)"
+)
+# La misma, sin la columna origen: mientras la migración del relevo comunitario no esté aplicada.
+SQL_CAUDAL_SIN_ORIGEN = (
+    "insert into lectura_caudal (estacion,rio,departamento,provincia,fecha,hora,valor,unidad,"
+    "umbral_alerta,umbral_emergencia,tendencia,estado,geom) "
+    "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, ST_SetSRID(ST_MakePoint(%s,%s),4326)) "
+    "on conflict (estacion,rio,fecha,hora) do update set valor=excluded.valor, "
+    "umbral_alerta=excluded.umbral_alerta, umbral_emergencia=excluded.umbral_emergencia, "
     "tendencia=excluded.tendencia, estado=excluded.estado, departamento=excluded.departamento "
     "where (lectura_caudal.valor, lectura_caudal.umbral_alerta, lectura_caudal.umbral_emergencia, "
     "lectura_caudal.tendencia, lectura_caudal.estado, lectura_caudal.departamento) is distinct from "
     "(excluded.valor, excluded.umbral_alerta, excluded.umbral_emergencia, excluded.tendencia, "
     "excluded.estado, excluded.departamento)"
 )
+# Si lectura_caudal ya tiene la columna origen (la migración del relevo comunitario se aplica aparte).
+SQL_HAY_ORIGEN = ("select exists (select 1 from pg_attribute where attrelid = to_regclass('public.lectura_caudal') "
+                  "and attname = 'origen' and not attisdropped)")
+# Las del relevo comunitario (relevo_comunidad.py): como SQL_CAUDAL, con origen = 'comunidad'. Una lectura
+# de ANA directo (origen null) con la misma clave no se pisa. Solo la usa esa tarea, que antes revisa que la
+# migración del relevo (con la columna origen) esté aplicada.
+SQL_CAUDAL_COMUNIDAD = (
+    "insert into lectura_caudal (estacion,rio,departamento,provincia,fecha,hora,valor,unidad,"
+    "umbral_alerta,umbral_emergencia,tendencia,estado,geom,origen) "
+    "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, ST_SetSRID(ST_MakePoint(%s,%s),4326), 'comunidad') "
+    "on conflict (estacion,rio,fecha,hora) do update set valor=excluded.valor, "
+    "umbral_alerta=excluded.umbral_alerta, umbral_emergencia=excluded.umbral_emergencia, "
+    "tendencia=excluded.tendencia, estado=excluded.estado, departamento=excluded.departamento "
+    "where lectura_caudal.origen = 'comunidad' "
+    "and (lectura_caudal.valor, lectura_caudal.umbral_alerta, lectura_caudal.umbral_emergencia, "
+    "lectura_caudal.tendencia, lectura_caudal.estado, lectura_caudal.departamento) is distinct from "
+    "(excluded.valor, excluded.umbral_alerta, excluded.umbral_emergencia, excluded.tendencia, "
+    "excluded.estado, excluded.departamento)"
+)
+# Lo que se agrega al detalle de una alerta de río que escribe el relevo comunitario.
+DETALLE_COMUNIDAD = " (dato de ANA confirmado por teléfonos con la app SIFEC)"
 SQL_INDICE = (
     "insert into indice (fuente,periodo,valor,categoria,origen) values (%s,%s,%s,%s,%s) "
     "on conflict (fuente) do update set periodo=excluded.periodo, valor=excluded.valor, "
@@ -118,8 +168,8 @@ SQL_ICEN_SERIE = (
 # La migración de icen_serie puede no estar aplicada todavía (el worker se despliega aparte).
 SQL_HAY_ICEN_SERIE = "select to_regclass('public.icen_serie') is not null"
 AVISO_SIN_SERIE = "icen_serie: falta la tabla (migración pendiente); la serie del ICEN no se guardó"
-# Primera sentencia de la transacción, siempre: pone en serie las ingestas y el relevo de ANA
-# (relevo_ana.py usa el mismo). Se suelta al commit.
+# Primera sentencia de la transacción, siempre: pone en serie las ingestas y los relevos de ANA
+# (relevo_ana.py y relevo_comunidad.py usan el mismo). Se suelta al commit.
 SQL_CANDADO = "select pg_advisory_xact_lock(hashtext('ingesta'))"
 # Un resumen "tiene fallas" si 'fallas' es una lista no vacía (jsonb_typeof va antes que
 # jsonb_array_length, que da error con lo que no es una lista).
@@ -147,9 +197,27 @@ SQL_BORRAR_ALERTAS = (
     "delete from alerta where tipo = %s "
     "and (referencia = any(%s) or ts < now() - make_interval(hours => %s))"
 )
-# Fecha de la última lectura guardada de cada estación de ANA (caudal_actual solo mira ayer y hoy,
-# fecha de Perú). lectura_caudal.fecha es la del reporte en que vino la lectura, nunca futura.
-SQL_FECHA_ULTIMA_LECTURA = "select estacion, rio, fecha from caudal_actual"
+# Las del relevo comunitario: las de las estaciones re-evaluadas y, solo si `vencidas` (la pasada respondió),
+# las que no se refrescan en SIN_DATOS_HORAS, menos las de las estaciones que esperan una lectura que todavía
+# no madura o está en disputa. Parámetros: tipo, re-evaluadas, vencidas, SIN_DATOS_HORAS y las que esperan.
+SQL_BORRAR_ALERTAS_COMUNIDAD = (
+    "delete from alerta where tipo = %s and (referencia = any(%s) "
+    "or (%s and ts < now() - make_interval(hours => %s) and referencia <> all(%s)))"
+)
+# Fecha y hora de la última lectura de ANA directo (origen null) con valor de cada estación, de ayer u hoy
+# (fecha de Perú, como caudal_actual): una del relevo comunitario o una sin valor no la vuelven atrasada.
+# lectura_caudal.fecha es la del reporte en que vino la lectura, nunca futura.
+SQL_FECHA_ULTIMA_LECTURA = (
+    "select distinct on (estacion, rio) estacion, rio, fecha, hora from lectura_caudal "
+    "where fecha >= (now() at time zone 'America/Lima')::date - 1 and valor is not null and origen is null "
+    "order by estacion, rio, fecha desc, hora desc"
+)
+# La misma sin la columna origen (sin la migración del relevo comunitario no hay lecturas suyas).
+SQL_FECHA_ULTIMA_LECTURA_SIN_ORIGEN = (
+    "select distinct on (estacion, rio) estacion, rio, fecha, hora from lectura_caudal "
+    "where fecha >= (now() at time zone 'America/Lima')::date - 1 and valor is not null "
+    "order by estacion, rio, fecha desc, hora desc"
+)
 # Sin punto ni en_capital. Ya no lo usa ninguna tarea (avisos.py escribe con su SQL_ALERTA_AVISO, con
 # desde, hasta, cobertura y en_capital); se conserva con sus siete parámetros. Las de ríos van con
 # SQL_ALERTA_RIO.
@@ -182,17 +250,26 @@ def _filas_caudal(p: Pasada) -> list[tuple]:
             for fecha, c in (p.caudales or []) if c.lat is not None and c.lon is not None]
 
 
-def lecturas_atrasadas(cur, caudales: list[tuple]) -> set[str]:
+def hay_origen(cur) -> bool:
+    """lectura_caudal tiene la columna origen (la migración del relevo comunitario ya se aplicó)."""
+    cur.execute(SQL_HAY_ORIGEN)
+    fila = cur.fetchone()
+    return bool(fila and fila[0])
+
+
+def lecturas_atrasadas(cur, caudales: list[tuple], con_origen: bool = True) -> set[str]:
     """
-    Referencias de alerta de las estaciones que en esta pasada traen (con dato) una lectura de un día
-    anterior al de su última lectura guardada: hoy ANA ya las había reportado y el reporte de hoy
-    llegó sin ellas (casi vacío o incompleto), así que solo vino la de ayer. Se compara solo la
-    fecha del reporte, no la hora: una corrección de ANA dentro del mismo día no las frena.
+    Referencias de alerta de las estaciones que en esta pasada de ANA directo traen (con dato) una lectura
+    anterior, en fecha y hora, a su última lectura de ANA directo con valor: hoy ANA ya las había reportado
+    y el reporte de hoy llegó sin ellas (casi vacío o incompleto), así que solo vino la de ayer. Una
+    corrección de ANA de la misma hora no las frena, y una lectura sin valor o del relevo comunitario
+    tampoco (`con_origen`: la columna existe; sin ella no hay lecturas del relevo).
     """
-    cur.execute(SQL_FECHA_ULTIMA_LECTURA)
-    guardada = {(estacion, rio): fecha for estacion, rio, fecha in cur.fetchall()}
+    cur.execute(SQL_FECHA_ULTIMA_LECTURA if con_origen else SQL_FECHA_ULTIMA_LECTURA_SIN_ORIGEN)
+    guardada = {(estacion, rio): (fecha, hora or "") for estacion, rio, fecha, hora in cur.fetchall()}
     return {alerts.referencia_caudal(c) for fecha, c in caudales
-            if c.valor is not None and guardada.get((c.estacion, c.rio), fecha) > fecha}
+            if c.valor is not None
+            and guardada.get((c.estacion, c.rio), (fecha, c.hora or "")) > (fecha, c.hora or "")}
 
 
 def en_capital(a: dict, rio_por_la_ciudad) -> bool | None:
@@ -256,33 +333,46 @@ def filas_serie(meses: list[tuple[str, float, str]], origen: str) -> list[tuple]
     return [(mes, valor, categoria, origen) for mes, valor, categoria in sorted(meses)]
 
 
-def escribir_ana(cur, p: Pasada) -> tuple[int | None, int | None, list[str]]:
+def escribir_ana(cur, p: Pasada, comunidad: bool = False, conservar=(),
+                 vencidas: bool = True) -> tuple[int | None, int | None, list[str]]:
     """
     Lecturas de ANA (lectura_caudal) y alertas de ríos (caudal, nivel_bajo) de una pasada, con la regla
     del docstring del módulo. Va dentro de la transacción de quien la llama, después de SQL_CANDADO: la
-    ingesta (guardar) y la tarea 'ana' (relevo_ana.py). Devuelve (caudal, alertas, avisos) para el
-    latido: lecturas enviadas, alertas de ríos escritas y lo que no se tocó; (None, None, []) si ANA no
-    respondió (no se escribe ni se borra nada).
+    ingesta (guardar), la tarea 'ana' (relevo_ana.py) y la 'ana_comunidad' (relevo_comunidad.py, con
+    `comunidad`: SQL_CAUDAL_COMUNIDAD y DETALLE_COMUNIDAD, las lecturas y alertas que ya decidió esa tarea,
+    las estaciones que esperan en `conservar` y, sin `vencidas`, sin borrar alertas por viejas). Devuelve
+    (caudal, alertas, avisos) para el latido: lecturas enviadas, alertas de ríos escritas y lo que no se
+    tocó; (None, None, []) si ANA no respondió (no se escribe ni se borra nada).
     """
     if p.caudales is None:
         return None, None, []
     avisos: list[str] = []
     caudal = _filas_caudal(p)
-    if caudal:
-        cur.executemany(SQL_CAUDAL, caudal)
-    # la estación que hoy ya midió y ahora vino con la lectura de ayer no se re-evalúa: su alerta se
-    # queda como está (sin borrarla ni escribir otra con la lectura vieja)
-    atrasadas = lecturas_atrasadas(cur, p.caudales)
-    if atrasadas:
-        aviso = (f"ana: {len(atrasadas)} estaciones ya tenían lectura de hoy y el reporte de hoy "
-                 "llegó sin ellas: sus alertas no se tocaron")
-        log.warning("ANA: %s (%s)", aviso, ", ".join(sorted(atrasadas)))
-        avisos.append(aviso)
-    caudal_ok = [r for r in p.caudal_ok if r not in atrasadas]
-    alertas = [a for a in p.alertas_caudal if a["referencia"] not in atrasadas]
+    if comunidad:
+        if caudal:
+            cur.executemany(SQL_CAUDAL_COMUNIDAD, caudal)
+        caudal_ok = list(p.caudal_ok)
+        alertas = [{**a, "detalle": f"{a.get('detalle', '')}{DETALLE_COMUNIDAD}"} for a in p.alertas_caudal]
+        borrar = [(SQL_BORRAR_ALERTAS_COMUNIDAD, (tipo, caudal_ok, vencidas, SIN_DATOS_HORAS, list(conservar)))
+                  for tipo in ("caudal", "nivel_bajo")]
+    else:
+        con_origen = hay_origen(cur)
+        if caudal:
+            cur.executemany(SQL_CAUDAL if con_origen else SQL_CAUDAL_SIN_ORIGEN, caudal)
+        # la estación que ya tenía una lectura más nueva (hoy ya midió y ahora vino con la de ayer) no se
+        # re-evalúa: su alerta se queda como está (sin borrarla ni escribir otra con la vieja)
+        atrasadas = lecturas_atrasadas(cur, p.caudales, con_origen)
+        if atrasadas:
+            aviso = (f"ana: {len(atrasadas)} estaciones ya tenían una lectura más nueva que la de este reporte: "
+                     "sus alertas no se tocaron")
+            log.warning("ANA: %s (%s)", aviso, ", ".join(sorted(atrasadas)))
+            avisos.append(aviso)
+        caudal_ok = [r for r in p.caudal_ok if r not in atrasadas]
+        alertas = [a for a in p.alertas_caudal if a["referencia"] not in atrasadas]
+        borrar = [(SQL_BORRAR_ALERTAS, (tipo, caudal_ok, SIN_DATOS_HORAS)) for tipo in ("caudal", "nivel_bajo")]
     # una estación puede pasar de crecida a nivel bajo: se limpian las dos familias
-    for tipo in ("caudal", "nivel_bajo"):
-        cur.execute(SQL_BORRAR_ALERTAS, (tipo, caudal_ok, SIN_DATOS_HORAS))
+    for sql, parametros in borrar:
+        cur.execute(sql, parametros)
     if alertas:
         cur.executemany(SQL_ALERTA_RIO, filas_alerta_rio(cur, alertas))
     return len(caudal), len(alertas), avisos

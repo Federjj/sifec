@@ -29,6 +29,10 @@ razones: backend/tareas.py):
   - quebradas: aviso de activación de quebradas (huaicos) de SENAMHI, sus zonas por distrito y por
     nivel (cada 30 min: sale una vez al día, entre las ~11:15 y las ~13:50 de Lima). No sube el
     semáforo ni manda push.
+  - ana_comunidad: relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py): pasa a
+    lectura_caudal los caudales de ANA que confirman los teléfonos con la app SIFEC (la misma
+    lectura desde dos redes distintas o más y sin disputa; lo que baja o borra una alerta, recién
+    cuando madura), con el código de la ingesta. No sale a la red (cada 10 min).
   - ana: relevo de ANA (backend/ingesta/relevo_ana.py). ANA no le responde al worker de Railway
     (desde el 02-12-2026), así que la corre solo un worker en el Perú que la pide en SIMPAC_TAREAS
     (cada hora; 'todas' no la incluye).
@@ -204,6 +208,12 @@ def hidrometria():
 @_tarea("quebradas")
 def quebradas():
     from backend.ingesta.quebradas import actualizar
+    return actualizar()
+
+
+@_tarea("ana_comunidad")
+def ana_comunidad():
+    from backend.ingesta.relevo_comunidad import actualizar
     return actualizar()
 
 

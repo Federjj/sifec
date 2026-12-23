@@ -226,6 +226,32 @@ def filas_del_reporte(datos) -> list[dict]:
     return datos
 
 
+def estaciones_de(filas: list[dict]) -> list[EstacionCaudal]:
+    """
+    Las filas de un reporte de caudales como EstacionCaudal, en el mismo orden: la única regla de
+    conversión, la del pedido a ANA (reporte_caudal, con las filas de filas_del_reporte) y la del relevo
+    comunitario (backend/ingesta/relevo_comunidad.py, con las lecturas que confirmaron los teléfonos).
+    Los textos van sin espacios al borde (una clave que falta es ''); los números, con _num (sin dato o
+    ilegible: None).
+    """
+    return [EstacionCaudal(
+        estacion=str(r.get("ESTACION", "")).strip(),
+        rio=str(r.get("RIO", "")).strip(),
+        departamento=str(r.get("DEPARTAMENTO", "")).strip(),
+        provincia=str(r.get("PROVINCIA", "")).strip(),
+        distrito=str(r.get("DISTRITO", "")).strip(),
+        operador=str(r.get("OPERADOR", "")).strip(),
+        valor=_num(r.get("VALOR")),
+        unidad=str(r.get("UNIDADMEDIDA", "")).strip(),
+        umbral_alerta=_num(r.get("UALERTA")),
+        umbral_emergencia=_num(r.get("UEMERGENCIA")),
+        tendencia=str(r.get("TENDENCIA", "")).strip(),
+        hora=str(r.get("HORA", "")).strip(),
+        lat=_num(r.get("LATITUD")),
+        lon=_num(r.get("LONGITUD")),
+    ) for r in filas]
+
+
 def reporte_caudal(fecha: date | None = None) -> list[EstacionCaudal]:
     """
     Reporte nacional de caudales (todas las estaciones) para una fecha. Lanza excepción si ANA no
@@ -235,25 +261,7 @@ def reporte_caudal(fecha: date | None = None) -> list[EstacionCaudal]:
     f = (fecha or date.today()).strftime("%d/%m/%Y")
     body = f'{{pTipoRPT:1, pFecha:"{f}",pCodAAA:"00",pCodALA:"00",pCodUbigeo:"00"}}'
     datos, tipo = _con_un_reintento(body.encode("utf-8"), f)
-    filas = filas_del_reporte(_leer_json(datos, tipo, f))
-    out: list[EstacionCaudal] = []
-    for r in filas:
-        out.append(EstacionCaudal(
-            estacion=str(r.get("ESTACION", "")).strip(),
-            rio=str(r.get("RIO", "")).strip(),
-            departamento=str(r.get("DEPARTAMENTO", "")).strip(),
-            provincia=str(r.get("PROVINCIA", "")).strip(),
-            distrito=str(r.get("DISTRITO", "")).strip(),
-            operador=str(r.get("OPERADOR", "")).strip(),
-            valor=_num(r.get("VALOR")),
-            unidad=str(r.get("UNIDADMEDIDA", "")).strip(),
-            umbral_alerta=_num(r.get("UALERTA")),
-            umbral_emergencia=_num(r.get("UEMERGENCIA")),
-            tendencia=str(r.get("TENDENCIA", "")).strip(),
-            hora=str(r.get("HORA", "")).strip(),
-            lat=_num(r.get("LATITUD")),
-            lon=_num(r.get("LONGITUD")),
-        ))
+    out = estaciones_de(filas_del_reporte(_leer_json(datos, tipo, f)))
     log.info("ANA caudales %s: %d filas, %d con dato", f, len(out), sum(1 for c in out if c.valor is not None))
     return out
 

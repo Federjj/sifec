@@ -34,8 +34,11 @@ el worker es anterior al respaldo). quebradas (el aviso de activación de quebra
 fuente del semáforo) va con via, siempre 'geoserver' o null. `degradado` es true si una fuente del
 semáforo no está al día y `degradado_por` dice cuáles, en este orden:
   - ana: ni la ingesta ni el relevo trajeron lecturas de ANA en las últimas 2 h (contrato C2,
-    ANA_RESPONDIO_MIN): el latido 'ingesta' cuenta con caudal no nulo; el del relevo 'ana', con
-    caudal no nulo y fallas = [] (la regla de relevo_ana.fresco, que el titular usa con 2 h).
+    ANA_RESPONDIO_MIN): el latido 'ingesta' cuenta con caudal no nulo; el del relevo 'ana' de siempre,
+    con caudal no nulo y fallas = [] (la regla de relevo_ana.fresco, que el titular usa con 2 h); el del
+    relevo comunitario (resumen.fuente 'comunidad'), con caudal no nulo, con fallas o sin ellas (las
+    suyas son fechas sin bastantes teléfonos, no que ANA no respondiera: la misma regla que el titular y
+    la web) y medido desde su al_dia_en (lo último que mandaron dos redes), no desde la corrida.
   - avisos, rios, lluvia_nacional: el latido está atrasado o trae una falla de las que impiden
     leer la lista (FALLAS_CRITICAS, las mismas de titular.py).
 GET /health/datos (app.py) da lo mismo que `fuentes`, sin el resto del snapshot (salud_datos, que
@@ -93,13 +96,17 @@ LLUVIA_VALE_H = 3
 SIN_HASTA_VALE_H = 7
 
 # Tareas del worker cuyo latido va en `fuentes`, en este orden. 'ana' es el relevo de ANA
-# (backend/ingesta/relevo_ana.py, tarea opcional: la corre solo un worker en el Perú).
+# (backend/ingesta/relevo_ana.py, tarea opcional: la corre solo un worker en el Perú) o el relevo
+# comunitario (backend/ingesta/relevo_comunidad.py: los caudales que confirman los teléfonos con la
+# app SIFEC), que escribe el mismo latido; su propio latido 'ana_comunidad' no va en `fuentes`.
 SERVICIOS = ("ingesta", "ana", "avisos", "rios", "lluvia_nacional", "hidrometria", "quebradas", "pronostico",
              "nowcast", "enfen", "titular", "push")
 COLUMNAS_LATIDO = "servicio,ts,resumen"
 FILTRO_LATIDO = f"in.({','.join(SERVICIOS)})"   # PostgREST: servicio=in.(ingesta,ana,...)
 # Las que traen resumen.caudal (lecturas de ANA escritas; null = ANA no respondió).
 CON_CAUDAL = ("ingesta", "ana")
+# resumen.fuente del latido 'ana' del relevo comunitario (backend/ingesta/relevo_comunidad.py FUENTE).
+FUENTE_COMUNIDAD = "comunidad"
 # Las que traen resumen.via: 'api' (avisos, rios, hidrometria) o 'visor' (nowcast) si leyeron su fuente
 # de siempre, 'geoserver' si la leyeron por el respaldo (desde fuera del Perú la API y el visor de SENAMHI
 # no dejan conectar, 21-12-2026) y null si ninguna respondió. quebradas solo lee la GeoServer: 'geoserver'
@@ -114,7 +121,8 @@ CON_VIA = ("avisos", "rios", "hidrometria", "quebradas", "nowcast")
 #     worker con tareas de varios minutos, y una corrida que espera en la cola más del 90 % de su
 #     intervalo se descarta (expires).
 ATRASO_MIN = {
-    "ingesta": 120, "ana": 120, "avisos": 120, "rios": 120,   # cada hora (el relevo 'ana', si corre)
+    "ingesta": 120, "ana": 120, "avisos": 120, "rios": 120,   # cada hora (el relevo 'ana', si corre;
+                                                                # el comunitario, cada 10 min)
     "lluvia_nacional": 120,                                     # cada 30 min
     "hidrometria": 180, "pronostico": 180,                      # cada hora
     "titular": 90, "quebradas": 90,                             # cada 30 min
@@ -123,7 +131,8 @@ ATRASO_MIN = {
     "enfen": 1080,                                              # cada 6 h
 }
 # "ANA respondió" (contrato C2, la misma ventana que titular.py): latido 'ingesta' de hace 2 h o menos
-# con caudal no nulo, o latido del relevo 'ana' de hace 2 h o menos con caudal no nulo y sin fallas.
+# con caudal no nulo, o latido del relevo 'ana' de hace 2 h o menos con caudal no nulo y sin fallas (el
+# del relevo comunitario: desde su al_dia_en y con fallas o sin ellas).
 ANA_RESPONDIO_MIN = 120
 # Fallas del latido que impiden leer la lista (titular.FALLAS_AVISOS, FALLAS_HIDRO y FALLAS_LLUVIA). Las
 # demás ('aviso 377', 'detalle:<ca>', 'fechas') no cambian lo que muestra el semáforo.
@@ -268,6 +277,10 @@ def _entrada(servicio: str, ts, datos) -> dict:
                "fallas": [str(f) for f in fallas] if isinstance(fallas, list) else None}
     if servicio in CON_CAUDAL:
         entrada["caudal"] = d.get("caudal")
+    if servicio == "ana":
+        # de quién es el latido ('comunidad': el relevo comunitario) y desde cuándo vale (su al_dia_en)
+        entrada["fuente"] = d.get("fuente") if isinstance(d.get("fuente"), str) else None
+        entrada["al_dia_en"] = d.get("al_dia_en") if isinstance(d.get("al_dia_en"), str) else None
     if servicio in CON_VIA:
         via = d.get("via")
         entrada["via"] = via if isinstance(via, str) else None
@@ -304,11 +317,14 @@ def evaluar_fuentes(servicios: dict, ahora: datetime) -> dict:
         entrada["atrasado"] = not _hace_menos(entrada["ts"], ahora, ATRASO_MIN[s])
         salida[s] = entrada
     ingesta, relevo = salida["ingesta"], salida["ana"]
-    # el relevo, como relevo_ana.fresco: fallas tiene que ser una lista vacía (sin la lista no se sabe)
+    # el relevo, como relevo_ana.fresco: fallas tiene que ser una lista vacía (sin la lista no se sabe); el
+    # comunitario, desde lo último que mandaron dos redes y con fallas o sin ellas (titular.py _motivo_ana)
+    comunidad = relevo.get("fuente") == FUENTE_COMUNIDAD
+    ts_relevo = (relevo.get("al_dia_en") or relevo["ts"]) if comunidad else relevo["ts"]
     ana_respondio = (
         (ingesta["caudal"] is not None and _hace_menos(ingesta["ts"], ahora, ANA_RESPONDIO_MIN))
-        or (relevo["caudal"] is not None and relevo["fallas"] == []
-            and _hace_menos(relevo["ts"], ahora, ANA_RESPONDIO_MIN)))
+        or (relevo["caudal"] is not None and (relevo["fallas"] == [] or comunidad)
+            and _hace_menos(ts_relevo, ahora, ANA_RESPONDIO_MIN)))
     por = [] if ana_respondio else ["ana"]
     for s in SEMAFORO[1:]:
         if salida[s]["atrasado"] or any(f in FALLAS_CRITICAS[s] for f in salida[s]["fallas"] or []):

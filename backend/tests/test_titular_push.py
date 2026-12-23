@@ -124,7 +124,8 @@ class TestTitularPush(unittest.TestCase):
                 insumos = json.loads(fila["insumos"])
                 conn.titulares.append({k: fila[k] for k in ("departamento", "nivel", "titular_corto", "titular",
                                                             "generado_en", "revisado_en")}
-                                      | {"faltan": insumos.get("faltan"), "prevision": insumos.get("prevision")})
+                                      | {"faltan": insumos.get("faltan"), "prevision": insumos.get("prevision"),
+                                         "telefonos": (insumos.get("horas") or {}).get("caudal_telefonos")})
         conn.titulares = [t for t in conn.titulares if t["departamento"] in zonas]
         self.red = tp._Red()
 

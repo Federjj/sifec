@@ -301,7 +301,8 @@ class TestFuentes(unittest.TestCase):
                          {"ts", "ok_en", "fallando_desde", "escritor", "fallas", "atrasado"})
         # sin relevo de ANA (tarea opcional): atrasado y sin datos, pero ANA respondió por la ingesta
         self.assertEqual(data["fuentes"]["ana"], {"ts": None, "ok_en": None, "fallando_desde": None, "escritor": None,
-                                                  "fallas": None, "atrasado": True, "caudal": None})
+                                                  "fallas": None, "atrasado": True, "caudal": None, "fuente": None,
+                                                  "al_dia_en": None})
         json.dumps(data)   # se guarda en Redis como JSON
 
     def test_via_del_respaldo(self):
@@ -342,6 +343,22 @@ class TestFuentes(unittest.TestCase):
             ("ingesta de hace 121 min", dict(ingesta=_latido("ingesta", 121, caudal=120, fallas=[])), ["ana"]),
             ("ingesta de un worker viejo (sin caudal)", dict(ingesta=_latido("ingesta", 5, fallas=[])), ["ana"]),
             ("sin latido de la ingesta", dict(ingesta=None), ["ana"]),
+        ]
+        # el relevo comunitario: con la misma regla que el titular y la web (titular._motivo_ana, lib/salud.js
+        # lectorSinAna), al día con fallas o sin ellas (una fecha sin bastantes teléfonos no es que ANA no
+        # respondiera) y medido desde lo último que mandaron dos redes (al_dia_en), no desde la corrida
+        def comunitario(hace_min, al_dia_min, **resumen):
+            return _latido("ana", hace_min, fuente="comunidad",
+                           al_dia_en=(AHORA - timedelta(minutes=al_dia_min)).isoformat(), **resumen)
+        casos += [
+            ("comunitario al día", dict(ingesta=sin_ana, ana=comunitario(10, 30, caudal=85, fallas=[])), []),
+            ("comunitario con una fecha sin teléfonos",
+             dict(ingesta=sin_ana, ana=comunitario(10, 30, caudal=85, fallas=["ana:2026-12-18"])), []),
+            ("comunitario con lo último de dos redes de hace 121 min",
+             dict(ingesta=sin_ana, ana=comunitario(10, 121, caudal=85, fallas=[])), ["ana"]),
+            ("comunitario sin al_dia_en (un latido de antes)",
+             dict(ingesta=sin_ana, ana=_latido("ana", 10, fuente="comunidad", caudal=85, fallas=["ana:2026-12-18"])), []),
+            ("comunitario sin caudal", dict(ingesta=sin_ana, ana=comunitario(10, 30, caudal=None, fallas=[])), ["ana"]),
         ]
         for nombre, cambios, por in casos:
             with self.subTest(nombre):

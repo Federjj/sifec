@@ -26,6 +26,12 @@ del relevo) y su latido 'ingesta' lleva caudal null, ana = {"relevo": escritor, 
 y ninguna falla de ANA. Si el relevo está viejo, falló o nunca corrió, la ingesta consulta a ANA como
 siempre. El titular usa fresco() con su propia ventana de 2 h (titular.LATIDO_VIEJO_H).
 
+El mismo latido 'ana' lo escribe también la tarea 'ana_comunidad' (relevo_comunidad.py, el relevo
+comunitario: lo que confirman los teléfonos con la app SIFEC), con "fuente": "comunidad" y solo cuando
+escribe lecturas; la regla de fresco() vale igual para los dos. Esa tarea no escribe lecturas mientras
+este relevo esté fresco. El suyo, en cambio, no frena a la ingesta (vigente lo ignora): lo que llega por
+los teléfonos lo puede mandar cualquiera, y ANA directo, si responde, es mejor.
+
 Resumen del latido 'ana':
   caudal   lecturas de ANA enviadas a lectura_caudal (las que traen coordenadas), como el de la
            ingesta; None = ANA no respondió
@@ -83,8 +89,9 @@ def fresco(ts: datetime | None, resumen, ahora: datetime, ventana: timedelta) ->
 def vigente(minutos: int = RELEVO_FRESCO_MIN) -> dict | None:
     """
     {'relevo': escritor, 'ts': ISO} del latido 'ana' si el relevo está fresco (lo que la ingesta anota en
-    su latido); None si no lo está o nunca escribió. Una consulta corta en su propia conexión, antes de
-    que la ingesta salga a la red.
+    su latido); None si no lo está, nunca escribió o el latido es del relevo comunitario (resumen.fuente
+    'comunidad', relevo_comunidad.py): con ese, la ingesta igual prueba ANA directo. Una consulta corta en
+    su propia conexión, antes de que la ingesta salga a la red.
     """
     with conectar() as conn, conn.cursor() as cur:
         cur.execute(SQL_LATIDO_RELEVO)
@@ -94,7 +101,10 @@ def vigente(minutos: int = RELEVO_FRESCO_MIN) -> dict | None:
     ts, resumen, ahora = fila
     if not fresco(ts, resumen, ahora, timedelta(minutes=minutos)):
         return None
-    return {"relevo": _como_dict(resumen).get("escritor") or None, "ts": ts.isoformat()}
+    r = _como_dict(resumen)
+    if r.get("fuente") is not None:   # el relevo comunitario (u otra fuente que no es ANA directo)
+        return None
+    return {"relevo": r.get("escritor") or None, "ts": ts.isoformat()}
 
 
 def actualizar() -> dict:

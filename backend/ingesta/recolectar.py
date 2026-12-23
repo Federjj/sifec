@@ -35,11 +35,17 @@ que hoy levantó su lectura de hoy se borraría sin reemplazo. El de hoy vacío 
 de ayer completo es lo de cada madrugada (para una fecha sin lecturas ANA responde una lista vacía,
 visto el 18-12-2026) y no es falla; si pasa de día, guardar.py no deja que la lectura de ayer
 reemplace la alerta de una estación que hoy ya midió. Un bloqueo (403, una página HTML, la conexión
-cortada) sale del conector como excepción: cuenta como 'error', nunca como 'vacio'.
+cortada) sale del conector como excepción: cuenta como 'error', nunca como 'vacio'. Si la excepción trae
+un atributo `sufijo` (el relevo comunitario: 'sin_consenso', los teléfonos mandaron el reporte pero no
+se confirmó), la falla es 'ana:<fecha>:<sufijo>'.
 
-La misma regla sirve a la tarea 'ana' (relevo_ana.py), que pide solo ANA con recolectar_ana(). Si
-el relevo está fresco (relevo_ana.vigente), recolectar(relevo=...) no consulta a ANA: la pasada deja
-caudales en None (las alertas de ríos son del relevo) y anota el relevo en Pasada.ana_relevo.
+La misma regla sirve a la tarea 'ana' (relevo_ana.py), que pide solo ANA con recolectar_ana(), y a la
+tarea 'ana_comunidad' (relevo_comunidad.py), que arma la pasada con recolectar_ana_comunidad() desde los
+reportes que confirmaron los teléfonos con la app SIFEC: _caudal recibe esa fuente en lugar del pedido a
+ANA, con la misma unión de ayer y hoy y la misma regla de "respondió". Si el latido 'ana' del relevo de
+la PC del Perú está fresco (relevo_ana.vigente; el del comunitario no cuenta), recolectar(relevo=...) no
+consulta a ANA: la pasada deja caudales en None (las alertas de ríos son del relevo) y anota el relevo en
+Pasada.ana_relevo.
 """
 from __future__ import annotations
 
@@ -277,20 +283,27 @@ def _lluvia(pasada: Pasada, frescas: dict[str, list[senamhi.Estacion]], g: Guard
         pasada.fallas.append(f"senamhi:series_formato:{con_formato_raro}/{len(autos)}")
 
 
-def _caudal(pasada: Pasada) -> None:
+def _caudal(pasada: Pasada, reporte=None) -> None:
     # El reporte de ANA de un día trae solo las estaciones que YA midieron ese día: de
     # madrugada viene casi vacío y hay estaciones que miden una vez al día. Por eso se
     # piden ayer y hoy y se queda la última lectura de cada estación. "Hoy" es el de
     # Perú: el contenedor corre en UTC y desde las 19:00 de Lima ya sería mañana.
+    # `reporte(fecha)`: la fuente de cada fecha (lista de EstacionCaudal; una excepción es una
+    # fecha que no respondió). Por defecto, el pedido a ANA (se busca al llamar: las pruebas lo
+    # reemplazan); el relevo comunitario pasa sus reportes confirmados (recolectar_ana_comunidad).
+    reporte = ana.reporte_caudal if reporte is None else reporte
     hoy = datetime.now(senamhi.HORA_PERU).date()
     ultimas: dict[tuple[str, str], tuple[date, ana.EstacionCaudal]] = {}
     estado: dict[date, str] = {}   # por fecha: 'completo', 'vacio' (pocas estaciones con dato) o 'error'
+    sufijos: dict[date, str] = {}  # el `sufijo` de la excepción de una fecha con 'error', si trae uno
     for fecha in (hoy - timedelta(days=1), hoy):
         try:
-            filas = ana.reporte_caudal(fecha)
+            filas = reporte(fecha)
         except Exception as e:
             log.warning("ANA caudales %s: %s", fecha, e)
             estado[fecha] = "error"
+            if isinstance(getattr(e, "sufijo", None), str) and e.sufijo:
+                sufijos[fecha] = e.sufijo
             # el motivo (timeout, 403, no es JSON...) también va al latido: sin él no se sabe qué pasó
             pasada.avisos.append(f"ana {fecha.isoformat()}: {type(e).__name__}: {e}"[:200])
             continue
@@ -311,7 +324,7 @@ def _caudal(pasada: Pasada) -> None:
     respondio = completo and estado.get(hoy) != "error"
     for fecha, e in estado.items():
         if e == "error":
-            pasada.fallas.append(f"ana:{fecha.isoformat()}")
+            pasada.fallas.append(f"ana:{fecha.isoformat()}" + (f":{sufijos[fecha]}" if fecha in sufijos else ""))
         elif e == "vacio" and not completo:
             pasada.fallas.append(f"ana:{fecha.isoformat()}:vacio")
     if not respondio:
@@ -399,8 +412,8 @@ def recolectar(relevo: dict | None = None) -> Pasada:
         _caudal(pasada)
     else:
         pasada.ana_relevo = relevo
-        log.info("ANA: la lee el relevo (%s, latido de %s); esta pasada no la consulta",
-                 relevo.get("relevo"), relevo.get("ts"))
+        log.info("ANA: la lee el relevo (%s%s, latido de %s); esta pasada no la consulta", relevo.get("relevo"),
+                 f", fuente {relevo['fuente']}" if relevo.get("fuente") else "", relevo.get("ts"))
     _indices(pasada)
     return pasada
 
@@ -409,4 +422,16 @@ def recolectar_ana() -> Pasada:
     """Solo ANA, con la misma regla que la ingesta: la pasada de la tarea 'ana' (relevo_ana.py)."""
     pasada = Pasada()
     _caudal(pasada)
+    return pasada
+
+
+def recolectar_ana_comunidad(reporte) -> Pasada:
+    """
+    Solo ANA, con la misma regla que la ingesta, desde los reportes que confirmaron los teléfonos: la
+    pasada de la tarea 'ana_comunidad' (relevo_comunidad.py). reporte(fecha) da las estaciones confirmadas
+    de esa fecha o lanza una excepción si no la mandaron bastantes teléfonos o no se confirmó (cuenta como
+    un pedido a ANA que falló: 'error', con el `sufijo` de la excepción si trae uno). No sale a la red.
+    """
+    pasada = Pasada()
+    _caudal(pasada, reporte)
     return pasada

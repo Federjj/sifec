@@ -21,7 +21,8 @@ from backend.connectors import _http, ana, senamhi
 from backend.ingesta import guardar as guardar_mod
 from backend.ingesta import recolectar, relevo_ana
 from backend.ingesta.guardar import (SQL_ALERTA_RIO, SQL_BORRAR_ALERTAS, SQL_CANDADO, SQL_CAUDAL,
-                                     SQL_FECHA_ULTIMA_LECTURA, SQL_HAY_CAUCES, SQL_LATIDO, SQL_RIO_POR_LA_CIUDAD)
+                                     SQL_FECHA_ULTIMA_LECTURA, SQL_HAY_CAUCES, SQL_HAY_ORIGEN, SQL_LATIDO,
+                                     SQL_RIO_POR_LA_CIUDAD)
 from backend.ingesta.recolectar import MIN_ESTACIONES_ANA
 from backend.tests.test_ingesta import _caudal, _Conexion, _normales
 
@@ -118,6 +119,21 @@ class TestVigente(unittest.TestCase):
         vigente, _ = self.vigente((ts, {"caudal": 140, "fallas": [], "escritor": ""}, AHORA))
         self.assertIsNone(vigente["relevo"])
 
+    def test_el_relevo_comunitario_no_frena_a_la_ingesta(self):
+        # el latido 'ana' que escribe relevo_comunidad.py lleva fuente 'comunidad': aunque esté fresco, vigente no
+        # lo da y la ingesta prueba ANA directo igual (lo que llega por los teléfonos lo puede mandar cualquiera)
+        ts = AHORA - timedelta(minutes=10)
+        resumen = {"caudal": 131, "fallas": [], "escritor": "sifec-railway", "fuente": "comunidad"}
+        self.assertIsNone(self.vigente((ts, resumen, AHORA))[0])
+        # con otra fuente cualquiera, tampoco; sin la clave (el relevo de siempre), sí
+        for fuente in ("", 3, ["comunidad"]):
+            with self.subTest(fuente=fuente):
+                self.assertIsNone(self.vigente((ts, {**resumen, "fuente": fuente}, AHORA))[0])
+        sin_fuente = {k: v for k, v in resumen.items() if k != "fuente"}
+        self.assertEqual(self.vigente((ts, sin_fuente, AHORA))[0], {"relevo": "sifec-railway", "ts": ts.isoformat()})
+        self.assertEqual(self.vigente((ts, {**resumen, "fuente": None}, AHORA))[0],
+                         {"relevo": "sifec-railway", "ts": ts.isoformat()})
+
     def test_viejo_con_fallas_o_sin_fila_no_vale(self):
         viejo = (AHORA - timedelta(minutes=91), {"caudal": 140, "fallas": []}, AHORA)
         con_fallas = (AHORA - timedelta(minutes=5), {"caudal": None, "fallas": ["ana:2026-12-18"]}, AHORA)
@@ -168,7 +184,7 @@ class TestRelevo(unittest.TestCase):
 
     def assertNadaDeANA(self, conn, resumen):
         """Ni lecturas ni alertas de ríos: con ANA sin responder no se toca nada; el latido lo dice."""
-        for sql in (SQL_CAUDAL, SQL_FECHA_ULTIMA_LECTURA, SQL_BORRAR_ALERTAS, SQL_ALERTA_RIO):
+        for sql in (SQL_HAY_ORIGEN, SQL_CAUDAL, SQL_FECHA_ULTIMA_LECTURA, SQL_BORRAR_ALERTAS, SQL_ALERTA_RIO):
             self.assertEqual(conn.params(sql), [], sql)
         self.assertEqual((resumen["caudal"], resumen["alertas"]), (None, None))
         self.assertTrue(resumen["fallas"])
@@ -181,9 +197,10 @@ class TestRelevo(unittest.TestCase):
         self.assertEqual(orden, [("ana", ayer), ("ana", hoy), "conectar"])
         # una sola transacción: el candado de la ingesta primero, el latido al final
         sentencias = [s for s, _ in conn.registro]
-        self.assertEqual(sentencias, [SQL_CANDADO, SQL_CAUDAL, SQL_FECHA_ULTIMA_LECTURA, SQL_BORRAR_ALERTAS,
-                                      SQL_BORRAR_ALERTAS, SQL_HAY_CAUCES, SQL_RIO_POR_LA_CIUDAD, SQL_ALERTA_RIO,
-                                      SQL_LATIDO])
+        # (antes de escribir, si lectura_caudal ya tiene la columna origen del relevo comunitario)
+        self.assertEqual(sentencias, [SQL_CANDADO, SQL_HAY_ORIGEN, SQL_CAUDAL, SQL_FECHA_ULTIMA_LECTURA,
+                                      SQL_BORRAR_ALERTAS, SQL_BORRAR_ALERTAS, SQL_HAY_CAUCES, SQL_RIO_POR_LA_CIUDAD,
+                                      SQL_ALERTA_RIO, SQL_LATIDO])
         self.assertEqual(resumen, {"caudal": 1 + MIN_ESTACIONES_ANA, "alertas": 1,
                                    "fechas": {ayer.isoformat(): "completo", hoy.isoformat(): "completo"},
                                    "fallas": [], "avisos": []})
@@ -265,13 +282,13 @@ class TestRelevo(unittest.TestCase):
         # la guarda de lecturas_atrasadas: C1 ya tenía lectura de hoy y solo vino la de ayer
         ayer, hoy = _fechas()
         reporte_ayer = [_caudal("C1", "Loreto", 25.0)] + _normales()
-        conn, resumen, _ = self.correr(ayer=reporte_ayer, hoy=[], guardadas=[("C1", "Rio", hoy)])
+        conn, resumen, _ = self.correr(ayer=reporte_ayer, hoy=[], guardadas=[("C1", "Rio", hoy, "07:00")])
         self.assertEqual(resumen["alertas"], 0)
         self.assertEqual(conn.params(SQL_ALERTA_RIO), [])
         for _, refs, _ in conn.params(SQL_BORRAR_ALERTAS):
             self.assertNotIn("C1 (Rio)", refs)
-        self.assertEqual(resumen["avisos"], ["ana: 1 estaciones ya tenían lectura de hoy y el reporte de hoy "
-                                             "llegó sin ellas: sus alertas no se tocaron"])
+        self.assertEqual(resumen["avisos"], ["ana: 1 estaciones ya tenían una lectura más nueva que la de este "
+                                             "reporte: sus alertas no se tocaron"])
 
     def test_sin_supabase_db_url_falla_como_las_demas_tareas(self):
         config.ajustes.cache_clear()

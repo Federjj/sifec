@@ -1483,7 +1483,10 @@ class TestMigracion(unittest.TestCase):
         self.sql = _plano(self.archivo.read_text(encoding="utf-8"))
         texto = (SUPABASE / "schema.sql").read_text(encoding="utf-8")
         self.schema_completo = texto
-        self.schema = _plano(texto[texto.index("-- J) RED HIDROMÉTRICA DE SENAMHI"):])
+        # la sección J, hasta la siguiente (las de después tienen sus propios CHECK)
+        inicio = texto.index("-- J) RED HIDROMÉTRICA DE SENAMHI")
+        siguiente = re.search(r"\n-- =+\n-- [A-Z]\) ", texto[inicio:])
+        self.schema = _plano(texto[inicio:inicio + siguiente.start()] if siguiente else texto[inicio:])
 
     def test_nombre_y_orden(self):
         # va después de las que existían al escribirla (las que vengan después no importan)

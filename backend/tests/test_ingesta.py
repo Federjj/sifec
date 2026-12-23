@@ -23,8 +23,10 @@ from backend.ingesta import recolectar as recolectar_mod
 from backend.ingesta.departamentos import (CIUDAD_REFERENCIA, DEPARTAMENTOS, clave, km_a_la_ciudad,
                                            nombre_departamento)
 from backend.ingesta.guardar import (SQL_ALERTA, SQL_ALERTA_RIO, SQL_BORRAR_ALERTAS, SQL_CANDADO, SQL_CAUDAL,
-                                     SQL_ESTACION, SQL_FECHA_ULTIMA_LECTURA, SQL_HAY_CAUCES, SQL_HAY_ICEN_SERIE,
-                                     SQL_ICEN, SQL_ICEN_SERIE, SQL_LATIDO, SQL_LLUVIA, SQL_RIO_POR_LA_CIUDAD, guardar)
+                                     SQL_CAUDAL_SIN_ORIGEN, SQL_ESTACION, SQL_FECHA_ULTIMA_LECTURA,
+                                     SQL_FECHA_ULTIMA_LECTURA_SIN_ORIGEN, SQL_HAY_CAUCES, SQL_HAY_ICEN_SERIE,
+                                     SQL_HAY_ORIGEN, SQL_ICEN, SQL_ICEN_SERIE, SQL_LATIDO, SQL_LLUVIA,
+                                     SQL_RIO_POR_LA_CIUDAD, guardar)
 from backend.ingesta.recolectar import MIN_ESTACIONES_ANA, Pasada, filas_lluvia, recolectar
 
 
@@ -260,6 +262,8 @@ class _Cursor:
 
     def fetchone(self):
         sql, params = self.registro[-1]
+        if sql == SQL_HAY_ORIGEN:
+            return (self.conn.hay_origen,)
         if sql == SQL_HAY_CAUCES:
             return (self.conn.hay_cauces,)
         if sql == SQL_RIO_POR_LA_CIUDAD:
@@ -269,7 +273,7 @@ class _Cursor:
 
     def fetchall(self):
         sql, _ = self.registro[-1]
-        assert sql == SQL_FECHA_ULTIMA_LECTURA, sql
+        assert sql in (SQL_FECHA_ULTIMA_LECTURA, SQL_FECHA_ULTIMA_LECTURA_SIN_ORIGEN), sql
         return list(self.conn.guardadas)
 
 
@@ -279,13 +283,16 @@ class _Conexion:
     escritas: filas que dice haber cambiado cada executemany (None: todas las enviadas).
     hay_cauces: si la tabla rio_cauce existe. rio_por_la_ciudad: (río, estación) cuyo trazo
     pasa por la ciudad de referencia (lo que respondería SQL_RIO_POR_LA_CIUDAD). guardadas: filas
-    (estación, río, fecha) de caudal_actual (lo que respondería SQL_FECHA_ULTIMA_LECTURA).
+    (estación, río, fecha, hora) de la última lectura de ANA directo con valor de cada estación (lo que
+    respondería SQL_FECHA_ULTIMA_LECTURA). hay_origen: si lectura_caudal ya tiene la columna origen (la
+    migración del relevo comunitario).
     """
 
-    def __init__(self, hay_serie=True, escritas=None, hay_cauces=True, rio_por_la_ciudad=(), guardadas=()):
+    def __init__(self, hay_serie=True, escritas=None, hay_cauces=True, rio_por_la_ciudad=(), guardadas=(),
+                 hay_origen=True):
         self.registro, self.hay_serie, self.escritas = [], hay_serie, escritas
         self.hay_cauces, self.rio_por_la_ciudad = hay_cauces, set(rio_por_la_ciudad)
-        self.guardadas = list(guardadas)
+        self.guardadas, self.hay_origen = list(guardadas), hay_origen
 
     def cursor(self):
         return _Cursor(self)
@@ -350,8 +357,9 @@ class _BaseIngesta(unittest.TestCase):
         self.igp_mock = igp_mock
         return p, ana_mock
 
-    def _guardar(self, p, hay_serie=True, escritas=None, hay_cauces=True, rio_por_la_ciudad=(), guardadas=()):
-        conn = _Conexion(hay_serie, escritas, hay_cauces, rio_por_la_ciudad, guardadas)
+    def _guardar(self, p, hay_serie=True, escritas=None, hay_cauces=True, rio_por_la_ciudad=(), guardadas=(),
+                 hay_origen=True):
+        conn = _Conexion(hay_serie, escritas, hay_cauces, rio_por_la_ciudad, guardadas, hay_origen)
 
         @contextmanager
         def falso_conectar():
@@ -390,7 +398,7 @@ class TestRecolectarYGuardar(_BaseIngesta):
     def assertRiosSinTocar(self, conn, resumen):
         """Ni se borran ni se escriben alertas de ríos, ni lecturas de ANA; el latido lo dice con None."""
         for sql in (SQL_BORRAR_ALERTAS, SQL_ALERTA_RIO, SQL_ALERTA, SQL_CAUDAL, SQL_HAY_CAUCES,
-                    SQL_FECHA_ULTIMA_LECTURA):
+                    SQL_FECHA_ULTIMA_LECTURA, SQL_HAY_ORIGEN):
             self.assertEqual(conn.params(sql), [], sql)
         self.assertEqual((resumen["caudal"], resumen["alertas"]), (None, None))
 
@@ -457,7 +465,7 @@ class TestRecolectarYGuardar(_BaseIngesta):
         # el de hoy casi vacío es lo normal de madrugada: no es falla si el de ayer vino completo
         self.assertEqual([f for f in p.fallas if f.startswith("ana:")], [])
         # lo último guardado de C1 es de ayer, como lo que trae la pasada: se re-evalúa y se repone
-        conn, resumen = self._guardar(p, guardadas=[("C1", "Rio", ayer)])
+        conn, resumen = self._guardar(p, guardadas=[("C1", "Rio", ayer, "13:00")])
         self.assertEqual(self._borrados(conn)["caudal"], ["C1 (Rio)"])
         self.assertEqual([f[1] for f in conn.params(SQL_ALERTA_RIO)[0]], ["C1 (Rio)"])
         self.assertEqual(resumen["avisos"], [])
@@ -473,7 +481,7 @@ class TestRecolectarYGuardar(_BaseIngesta):
         self.assertIsNone(p.caudales)
         self.assertEqual((p.alertas_caudal, p.caudal_ok), ([], []))
         self.assertEqual([f for f in p.fallas if f.startswith("ana:")], [f"ana:{hoy}"])
-        conn, resumen = self._guardar(p, guardadas=[("Pucallpa", "Ucayali", hoy)])
+        conn, resumen = self._guardar(p, guardadas=[("Pucallpa", "Ucayali", hoy, "07:00")])
         self.assertRiosSinTocar(conn, resumen)
 
     def test_reporte_de_hoy_sin_una_estacion_que_hoy_ya_midio(self):
@@ -488,10 +496,10 @@ class TestRecolectarYGuardar(_BaseIngesta):
         p, _ = self._recolectar(ana_por_fecha={"ayer": reporte_ayer + _normales(),
                                                "hoy": [_caudal("C3", "Loreto", 25.0)]})
         self.assertEqual([f for f in p.fallas if f.startswith("ana:")], [])
-        guardadas = [("Pucallpa", "Ucayali", hoy), ("C2", "Rio", ayer), ("C3", "Rio", hoy), ("C4", "Rio", hoy),
-                     ("San Pedro", "Charanal", hoy), ("San Pedro", "Santa", ayer)]
+        guardadas = [("Pucallpa", "Ucayali", hoy, "07:00"), ("C2", "Rio", ayer, "13:00"), ("C3", "Rio", hoy, "13:00"),
+                     ("C4", "Rio", hoy, "06:00"), ("San Pedro", "Charanal", hoy, "07:00"),
+                     ("San Pedro", "Santa", ayer, "13:00")]
         conn, resumen = self._guardar(p, guardadas=guardadas)
-        self.assertEqual(SQL_FECHA_ULTIMA_LECTURA, "select estacion, rio, fecha from caudal_actual")
         self.assertEqual(conn.params(SQL_FECHA_ULTIMA_LECTURA), [None])
         for tipo in ("caudal", "nivel_bajo"):
             self.assertEqual(sorted(self._borrados(conn)[tipo]), ["C2 (Rio)", "C3 (Rio)", "San Pedro (Santa)"])
@@ -499,11 +507,47 @@ class TestRecolectarYGuardar(_BaseIngesta):
         [filas] = conn.params(SQL_ALERTA_RIO)
         self.assertEqual([f[1] for f in filas], ["C3 (Rio)"])
         self.assertEqual(resumen["alertas"], 1)
-        self.assertEqual(resumen["avisos"], ["ana: 2 estaciones ya tenían lectura de hoy y el reporte de hoy "
-                                             "llegó sin ellas: sus alertas no se tocaron"])
+        self.assertEqual(resumen["avisos"], ["ana: 2 estaciones ya tenían una lectura más nueva que la de este "
+                                             "reporte: sus alertas no se tocaron"])
         # las lecturas de ayer se guardan igual (son las mismas que ya estaban)
         [filas_caudal] = conn.params(SQL_CAUDAL)
         self.assertIn(("Pucallpa", "Ucayali", ayer), [(f[0], f[1], f[4]) for f in filas_caudal])
+
+    def test_las_atrasadas_se_miden_con_ana_directo_con_valor(self):
+        # la última lectura de cada estación de ANA directo y con valor: una fila del relevo comunitario (aunque
+        # tenga una hora tardía, inventada y deshecha) o una sin valor no frenan a ANA directo, que manda
+        self.assertIn("from lectura_caudal where", SQL_FECHA_ULTIMA_LECTURA)
+        self.assertIn("valor is not null and origen is null", SQL_FECHA_ULTIMA_LECTURA)
+        self.assertIn("distinct on (estacion, rio)", SQL_FECHA_ULTIMA_LECTURA)
+        # y al escribir la misma clave, la fila queda de ANA directo
+        self.assertIn("origen=excluded.origen", SQL_CAUDAL)
+        self.assertIn("lectura_caudal.origen) is distinct from", SQL_CAUDAL)
+
+    def test_sin_la_columna_origen_la_ingesta_sigue_como_antes(self):
+        # antes de aplicar la migración del relevo comunitario, lectura_caudal no tiene origen
+        hoy = datetime.now(senamhi.HORA_PERU).date()
+        p, _ = self._recolectar()
+        conn, resumen = self._guardar(p, hay_origen=False, guardadas=[("C1", "Rio", hoy, "23:59")])
+        self.assertEqual(conn.params(SQL_HAY_ORIGEN), [None])
+        self.assertEqual((conn.params(SQL_CAUDAL), conn.params(SQL_FECHA_ULTIMA_LECTURA)), ([], []))
+        [filas] = conn.params(SQL_CAUDAL_SIN_ORIGEN)
+        self.assertEqual(len(filas), resumen["caudal"])
+        self.assertEqual(conn.params(SQL_FECHA_ULTIMA_LECTURA_SIN_ORIGEN), [None])
+        self.assertNotIn("origen", SQL_CAUDAL_SIN_ORIGEN + SQL_FECHA_ULTIMA_LECTURA_SIN_ORIGEN)
+        # la de C1 de hoy guardada más nueva: no se toca, como siempre
+        self.assertNotIn("C1 (Rio)", self._borrados(conn)["caudal"])
+
+    def test_una_hora_anterior_del_mismo_dia_no_reemplaza_la_alerta(self):
+        # se compara fecha y hora: con la última guardada de hoy a las 14:00 (la trajo ANA directo), una pasada
+        # con la de las 13:00 de hoy (el relevo comunitario todavía no confirma la de las 14:00) no borra su
+        # alerta ni escribe otra; con la misma hora, sí se re-evalúa (una corrección de ANA)
+        hoy = datetime.now(senamhi.HORA_PERU).date()
+        for hora, tocada in (("14:00", False), ("13:00", True), ("12:00", True)):
+            with self.subTest(hora=hora):
+                p, _ = self._recolectar(ana_por_fecha={"ayer": _normales(), "hoy": [_caudal("C1", "Loreto", 25.0)]})
+                conn, resumen = self._guardar(p, guardadas=[("C1", "Rio", hoy, hora)])
+                self.assertEqual("C1 (Rio)" in self._borrados(conn)["caudal"], tocada)
+                self.assertEqual(bool(resumen["avisos"]), not tocada)
 
     def test_lectura_de_hoy_gana_salvo_que_venga_sin_dato(self):
         p, _ = self._recolectar(ana_por_fecha={
@@ -797,8 +841,21 @@ class TestIngestaYRelevo(_BaseIngesta):
         self.assertEqual((resumen["caudal"], resumen["alertas"]), (None, None))
         self.assertEqual(resumen["fallas"], ["igp"])      # ninguna de ANA
         # las lecturas y las alertas de ríos son del relevo: ni se borran ni se escriben
-        for sql in (SQL_CAUDAL, SQL_FECHA_ULTIMA_LECTURA, SQL_BORRAR_ALERTAS, SQL_ALERTA_RIO, SQL_HAY_CAUCES):
+        for sql in (SQL_CAUDAL, SQL_FECHA_ULTIMA_LECTURA, SQL_BORRAR_ALERTAS, SQL_ALERTA_RIO, SQL_HAY_CAUCES,
+                    SQL_HAY_ORIGEN):
             self.assertEqual(conn.params(sql), [], sql)
+
+    def test_relevo_comunitario_fresco_la_ingesta_igual_consulta_a_ana(self):
+        # el latido 'ana' que escriben los teléfonos con la app SIFEC (relevo_comunidad.py) no frena a la ingesta:
+        # lo que llega por los teléfonos lo puede mandar cualquiera, y ANA directo, si responde, es mejor
+        for hace_min in (10, 30, relevo_ana.RELEVO_FRESCO_MIN + 1):
+            with self.subTest(hace_min=hace_min):
+                fila = _latido_relevo(hace_min=hace_min, escritor="sifec-railway", fuente="comunidad",
+                                      al_dia_en=(AHORA_BD - timedelta(minutes=hace_min)).isoformat())
+                _, resumen, orden = self.correr(fila)
+                self.assertEqual(orden, ["latido del relevo", "ana", "ana", "guardar"])
+                self.assertNotIn("ana", resumen)
+                self.assertEqual((resumen["caudal"], resumen["alertas"]), (1 + MIN_ESTACIONES_ANA, 1))
 
     def test_relevo_fresco_hasta_90_minutos(self):
         _, resumen, orden = self.correr(_latido_relevo(hace_min=relevo_ana.RELEVO_FRESCO_MIN))

@@ -409,6 +409,18 @@ class TestMensaje(unittest.TestCase):
         self.assertEqual(tarea.cuerpo_mensaje(_titular("Lima", "alerta", corto="", titular="largo")), "largo")
         self.assertIn("Lima", tarea.cuerpo_mensaje({"departamento": "Lima", "titular_corto": None, "titular": None}))
 
+    def test_cuerpo_dice_si_los_caudales_llegan_por_telefonos(self):
+        # el titular lo anota en insumos.horas.caudal_telefonos (jsonb: True, o su texto)
+        for telefonos in (True, "true"):
+            with self.subTest(telefonos=telefonos):
+                fila = {**_titular("Piura", "alerta", corto="Piura: río Chira en alerta."), "telefonos": telefonos}
+                self.assertEqual(tarea.cuerpo_mensaje(fila), "Piura: río Chira en alerta. Los caudales de ANA llegan "
+                                                             "desde teléfonos con la app SIFEC.")
+        for telefonos in (None, False, "false", "sí", 1):
+            with self.subTest(telefonos=telefonos):
+                fila = {**_titular("Piura", "alerta", corto="Piura: río Chira en alerta."), "telefonos": telefonos}
+                self.assertEqual(tarea.cuerpo_mensaje(fila), "Piura: río Chira en alerta.")
+
     def test_prevision(self):
         m = tarea.mensaje_prevision("Cajamarca", PREVISION, GENERADO)
         self.assertEqual(m["notification"]["title"], "SIFEC: SENAMHI prevé lluvias de nivel rojo en Cajamarca el domingo 25")
@@ -741,7 +753,8 @@ class TestTarea(unittest.TestCase):
     def test_solo_titulares_revisados_hace_poco(self):
         # si la tarea titular se detiene, el avisador no decide con un nivel viejo
         self.assertIn("where revisado_en > now() - interval '90 minutes'", tarea.SQL_TITULARES)
-        for columna in ("revisado_en", "insumos->'faltan' as faltan", "insumos->'prevision' as prevision"):
+        for columna in ("revisado_en", "insumos->'faltan' as faltan", "insumos->'prevision' as prevision",
+                        "insumos->'horas'->'caudal_telefonos' as telefonos"):
             self.assertIn(columna, tarea.SQL_TITULARES)
 
     # --- la calma se confirma con otra revisión del titular ---

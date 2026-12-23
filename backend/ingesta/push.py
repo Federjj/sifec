@@ -205,8 +205,11 @@ SQL_VERSION = (f"select resumen->>'version', resumen->'rebase_pendiente' from la
                f"where servicio = '{SERVICIO}'")
 # El mismo candado sin esperar: para cada envío (si lo tiene otro worker, no se espera con la red abierta).
 SQL_TURNO = "select pg_try_advisory_xact_lock(hashtext('push'))"
+# telefonos: los caudales de ANA del titular los confirmaron teléfonos con la app SIFEC (insumos.horas,
+# titular.py); la notificación lo dice.
 SQL_TITULARES = ("select departamento, nivel, titular_corto, titular, generado_en, revisado_en, "
-                 "insumos->'faltan' as faltan, insumos->'prevision' as prevision from titular_zona "
+                 "insumos->'faltan' as faltan, insumos->'prevision' as prevision, "
+                 "insumos->'horas'->'caudal_telefonos' as telefonos from titular_zona "
                  f"where revisado_en > now() - interval '{TITULAR_FRESCO_MIN} minutes'")
 SQL_PREVIOS = ("select zona, nivel, titular, enviado_en, mensaje_id, prevision, prevision_en, pendiente, "
                "pendiente_desde from push_estado")
@@ -419,10 +422,16 @@ def _hora_iso(momento) -> str:
     return str(momento or "")
 
 
+# Lo que se agrega a la notificación cuando los caudales de ANA los confirmaron teléfonos con la app SIFEC.
+NOTA_TELEFONOS = "Los caudales de ANA llegan desde teléfonos con la app SIFEC."
+
+
 def cuerpo_mensaje(fila: dict) -> str:
-    """titular_corto; si aún no está (filas anteriores a esa columna), el titular completo."""
+    """titular_corto; si aún no está (filas anteriores a esa columna), el titular completo. Si los caudales
+    de ANA los confirmaron teléfonos con la app SIFEC (telefonos), lo dice (NOTA_TELEFONOS)."""
     texto = (fila.get("titular_corto") or fila.get("titular") or "").strip()
-    return texto or f"{fila.get('departamento') or 'Tu zona'}: hay un cambio en las fuentes oficiales. Abre SIFEC."
+    texto = texto or f"{fila.get('departamento') or 'Tu zona'}: hay un cambio en las fuentes oficiales. Abre SIFEC."
+    return f"{texto} {NOTA_TELEFONOS}" if _json(fila.get("telefonos")) is True else texto
 
 
 def armar_mensaje(zona: str, nivel: str, cuerpo: str, generado_en, tipo: str, titulo: str | None = None) -> dict:

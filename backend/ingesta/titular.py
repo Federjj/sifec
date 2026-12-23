@@ -28,8 +28,8 @@ Cómo se arma (plan de seguridad del informe):
      caracteres como mucho, empieza con el nombre del departamento, cada número que trae aparece en
      los insumos, no afirma emergencia, desborde o inundación que las fuentes no indiquen ni
      "normal" o "tranquilo" cuando no hay datos o falta una fuente, ni "sin señales" cuando el aviso
-     hidrológico del río vigilado va entre los del departamento. Si falla una sola regla se descarta y
-     entra el respaldo.
+     hidrológico del río vigilado va entre los del departamento, ni le atribuye a ANA a secas lo que
+     leyeron teléfonos con la app SIFEC. Si falla una sola regla se descarta y entra el respaldo.
   4. Respaldo determinista (origen 'reglas'): el titular lo arma Python con las mismas frases del
      frontend (nivel más alto vigente, cuántas alertas, la fuente que falta, lo que prevé SENAMHI, el
      río vigilado si tiene señales, El Niño en una frase corta). Es lo que sale sin clave.
@@ -45,18 +45,30 @@ dic de 2026 no llegó ninguna lectura de ANA. La hidrometría de SENAMHI reempla
 departamento solo si tiene lecturas recientes y todas en 'normal': si marca amarillo, naranja o rojo,
 falta igual ANA (nadie convierte esos niveles en alertas) y el texto dice lo que marca. Por qué falta
 ANA (_motivo_ana): ANA respondió si el latido 'ingesta' de las últimas LATIDO_VIEJO_H horas trae caudal
-o el relevo de ANA (latido 'ana', relevo_ana.py) está fresco con esa misma ventana; si no, el texto
-dice 'no pudimos leer los datos de ANA' (se detuvo el relevo, que la leía: la falla es nuestra, no de
-ANA) o 'ANA no responde', desde lo último que llegó de ANA al país. Un departamento cuya lectura más
-nueva es anterior a la del país lleva su propia fecha, con las palabras y la forma de fecha de la web
-('No sabemos cómo están los ríos: no llegan mediciones de ANA de sus ríos desde el 20 dic.' o, si ANA no
-responde, 'ANA no envía mediciones de sus ríos'; _falta_atrasada); con el relevo detenido, solo si ya no
-tenía datos DIARIA_H horas antes de que se detuviera. En un corte largo (la lectura más nueva del país
-tiene más de DIARIA_H horas; desde diciembre de 2026 ANA no le responde a Railway, que está fuera del
-Perú) no se dice de quién es la falla y va una sola fecha, la de esa lectura: 'No sabemos cómo están los
-ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 19 dic.', la misma frase de la web
-(_falta_larga; con el relevo detenido se dice como arriba). Igual, con la fecha de su última lectura, un
-departamento cuyas estaciones no publican hace más de DIARIA_H horas mientras ANA llega al resto del país.
+o el relevo de ANA (latido 'ana', relevo_ana.py, o el del relevo comunitario, relevo_comunidad.py) está
+fresco con esa misma ventana; si no, el texto dice 'no pudimos leer los datos de ANA' (se detuvo el
+relevo, que la leía: la falla es nuestra, no de ANA), 'ningún teléfono con la app SIFEC confirma los
+caudales de ANA' (el relevo comunitario dejó de escribir cuando era el que la leía) o 'ANA no
+responde', desde lo último que llegó de ANA al país; si la tarea del relevo comunitario dice que el reporte
+de hoy más reciente vino vacío (de madrugada ANA todavía no trae nada de hoy), no se culpa a nadie. Las
+estaciones a las que les llegan otros niveles de alerta (esa tarea las deja sin dato hasta revisarlas) se
+nombran en su departamento, que tampoco queda en 'normal' por ellas. Un departamento cuya lectura más nueva es anterior
+a la del país lleva su propia fecha, con las palabras y la forma de fecha de la web ('No sabemos cómo
+están los ríos: no llegan mediciones de ANA de sus ríos desde el 20 dic.' o, si ANA no responde, 'ANA
+no envía mediciones de sus ríos'; _falta_atrasada); con el relevo detenido, solo si ya no tenía datos
+DIARIA_H horas antes de que se detuviera (también el comunitario). En un corte largo (la lectura más
+nueva del país tiene más de DIARIA_H horas; desde diciembre de 2026 ANA no le responde a Railway, que
+está fuera del Perú) no se dice de quién es la falla y va una sola fecha, la de esa lectura: 'No
+sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 19 dic.', la
+misma frase de la web (_falta_larga; con el relevo detenido o el comunitario parado se dice como
+arriba). Igual, con la fecha de su última lectura, un departamento cuyas estaciones no publican hace
+más de DIARIA_H horas mientras ANA llega al resto del país.
+
+Una lectura de ANA que mandaron teléfonos con la app SIFEC (el relevo comunitario, relevo_comunidad.py:
+caudal_actual.origen 'comunidad' en el río vigilado, guardar.DETALLE_COMUNIDAD en el detalle de la alerta
+de un río) SIFEC no la leyó de ANA: nunca se dice "según ANA" a secas, sino 'según lo que teléfonos con la
+app SIFEC leyeron de ANA' (en el corto, 'según lo que teléfonos leyeron de ANA', que cabe en el cuerpo del
+push como "según ANA"). Si una de varias lecturas que se cuentan juntas llegó así, se dice de todas.
 
 Los días que vienen de un aviso (filas de alerta con desde en el futuro) no cuentan para el nivel
 de ahora: si subirían el nivel del departamento, el titular lo dice con su día ("SENAMHI prevé
@@ -105,8 +117,13 @@ from backend.config import ajustes
 from backend.connectors.senamhi import HORA_PERU
 from backend.db import conectar
 from backend.ingesta.departamentos import CIUDAD_REFERENCIA, DEPARTAMENTOS, clave, nombre_departamento
-from backend.ingesta.guardar import SQL_LATIDO
+from backend.ingesta.guardar import DETALLE_COMUNIDAD, SQL_LATIDO
 from backend.ingesta.relevo_ana import fresco as relevo_fresco
+from backend.ingesta.relevo_comunidad import FUENTE as FUENTE_COMUNIDAD
+from backend.ingesta.relevo_comunidad import al_dia as al_dia_comunidad
+from backend.ingesta.relevo_comunidad import faltan_telefonos
+from backend.ingesta.relevo_comunidad import hoy_vacio as hoy_vacio_comunidad
+from backend.ingesta.relevo_comunidad import umbrales_por_revisar
 
 log = logging.getLogger(__name__)
 
@@ -176,8 +193,10 @@ AVISO_SIN_TABLA = "titular_zona: falta la tabla (migración pendiente); no se es
 SQL_CANDADO = "select pg_advisory_xact_lock(hashtext('titular'))"
 SQL_ALERTAS = ("select tipo, referencia, zona, nivel, detalle, valor, umbral, ventana_h, ts, lat, lon, hasta, "
                "cobertura, en_capital from alerta_actual")
+# origen: 'comunidad' si la lectura la mandaron teléfonos con la app SIFEC (relevo comunitario). Por to_jsonb, null
+# si caudal_actual todavía no tiene esa columna (antes de la migración del relevo comunitario): ANA directo.
 SQL_CAUDAL = ("select estacion, rio, departamento, fecha, hora, valor, unidad, umbral_alerta, "
-              "umbral_emergencia, tendencia, estado from caudal_actual")
+              "umbral_emergencia, tendencia, estado, to_jsonb(c) ->> 'origen' as origen from caudal_actual c")
 SQL_LLUVIA = ("select nombre, departamento, pp_1h, umbral_1h, pp_6h, umbral_6h, medido_en, lat, lon "
               "from lluvia_senamhi_actual")
 SQL_AVISOS = ("select id, tipo, numero, nivel, titulo, tema, inicio, fin, en_curso, departamentos, ts_captura "
@@ -194,9 +213,10 @@ SQL_PROXIMAS = ("select tipo, referencia, zona, nivel, detalle, desde, hasta, co
                 "from alerta where vigente and tipo = 'aviso' and desde > now() "
                 f"and desde <= now() + interval '{PROXIMOS_DIAS} days'")
 # Latido de las tareas de las que depende el titular (fallas, fallando_desde y ok_en en resumen); 'ana'
-# es el relevo de ANA (relevo_ana.py).
+# es el relevo de ANA (relevo_ana.py) o el relevo comunitario (relevo_comunidad.py, con resumen.fuente
+# 'comunidad'); 'ana_comunidad', la tarea del relevo comunitario, que dice si faltan teléfonos.
 SQL_LATIDOS = ("select servicio, ts, resumen from latido "
-               "where servicio in ('ingesta', 'ana', 'avisos', 'rios', 'lluvia_nacional')")
+               "where servicio in ('ingesta', 'ana', 'ana_comunidad', 'avisos', 'rios', 'lluvia_nacional')")
 # La lectura de ANA más nueva por departamento (fecha y hora de Perú de la lectura, 'AAAA-MM-DD HH:MM')
 # y cuándo llegó la última lectura nueva, de las estaciones con nivel de alerta. De todo el historial
 # (lectura_caudal no se purga; ~25 mil filas en dic de 2026): con una ventana de días, un corte largo de
@@ -438,6 +458,37 @@ SIN_SENTIDO = "no indica si es crecida o descenso"
 # termina así (_rio_vigilado) y el corto lo dice entre paréntesis (_texto_hidro, _rio_corto).
 SENAL_SIN_SENTIDO = "que no dice si el río crece o baja"
 SIN_SENTIDO_CORTO = " (no dice si crece o baja)"
+# De quién es una lectura de ANA en las frases de SIFEC: SEGUN_ANA si SIFEC la leyó de ANA; si la mandaron
+# teléfonos con la app SIFEC (_de_telefonos), SEGUN_TELEFONOS, y en el corto SEGUN_TELEFONOS_CORTO (cabe en el
+# cuerpo del push como "según ANA": con la frase larga se caía el río). Nunca "según ANA" a secas.
+SEGUN_ANA = "según ANA"
+SEGUN_TELEFONOS = "según lo que teléfonos con la app SIFEC leyeron de ANA"
+SEGUN_TELEFONOS_CORTO = "según lo que teléfonos leyeron de ANA"
+
+
+def _de_telefonos(x: dict) -> bool:
+    """
+    La lectura llegó desde teléfonos con la app SIFEC (relevo_comunidad.py): una fila de caudal_actual con origen
+    'comunidad', o la alerta de un río cuyo detalle trae guardar.DETALLE_COMUNIDAD (escribir_ana lo agrega a cada
+    alerta que escribe el relevo comunitario). Sin origen (ANA directo, o caudal_actual sin esa columna), no.
+    """
+    return x.get("origen") == FUENTE_COMUNIDAD or DETALLE_COMUNIDAD in (x.get("detalle") or "")
+
+
+def _marca_telefonos(x: dict) -> dict:
+    """{'telefonos': True} para el río de los insumos cuya lectura llegó desde teléfonos; si no, nada (la huella
+    de siempre)."""
+    return {"telefonos": True} if _de_telefonos(x) else {}
+
+
+def _segun(rios: list[dict], corto: bool = False) -> str:
+    """
+    SEGUN_ANA, o la frase de los teléfonos si alguno de los ríos (de los insumos) llegó desde ellos: en la duda,
+    no se dice que SIFEC los leyó de ANA.
+    """
+    if any(r.get("telefonos") for r in rios):
+        return SEGUN_TELEFONOS_CORTO if corto else SEGUN_TELEFONOS
+    return SEGUN_ANA
 
 
 def _color_hidro(alerta: dict) -> str:
@@ -575,7 +626,8 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
                   contados: tuple[set, set] = (frozenset(), frozenset())) -> dict:
     """
     Señales del río vigilado, como estadoZona (lib/zonaRio.js); solo lo que sube de nivel. `caudales`
-    son las lecturas de ANA que todavía valen; `contados` = (números, claves de río) de los avisos
+    son las lecturas de ANA que todavía valen (la que mandaron teléfonos con la app SIFEC lo dice en su señal,
+    con SEGUN_TELEFONOS, y deja 'telefonos' en la salida); `contados` = (números, claves de río) de los avisos
     hidrológicos que ya son alertas del departamento: esos no se cuentan dos veces, pero sus números van
     en 'hidro_arriba' (solo si hay alguno: la huella de los demás no cambia), así hechos() no deja al río
     sin señales al lado de la línea de su propio aviso. Un aviso hidrológico que todavía no empieza
@@ -586,17 +638,22 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
     senales: list[tuple[str, str]] = []
     caudal = next((c for c in caudales if clave(c["estacion"] or "") == clave(rio.get("estacion_ana") or "")
                    and clave(c["rio"] or "") == clave(rio.get("rio_ana") or "")), None)
+    de_telefonos = False
     if caudal:
         estado = _estado_crecida(caudal)
         medida = f"{_num(caudal['valor'])} {caudal['unidad']}"
+        # si la lectura la mandaron teléfonos con la app SIFEC, la señal lo dice (SIFEC no la leyó de ANA)
+        de_telefonos = _de_telefonos(caudal) and estado in ("emergencia", "alerta", "atento")
+        segun = SEGUN_TELEFONOS if de_telefonos else SEGUN_ANA
         if estado == "emergencia":
-            senales.append(("emergencia", f"pasó su nivel de emergencia según ANA: lleva {medida} y el nivel de "
+            senales.append(("emergencia", f"pasó su nivel de emergencia {segun}: lleva {medida} y el nivel de "
                                           f"emergencia es {_num(caudal['umbral_emergencia'])} {caudal['unidad']}"))
         elif estado == "alerta":
-            senales.append(("alerta", f"pasó su nivel de alerta según ANA: lleva {medida} y el nivel de alerta es "
+            senales.append(("alerta", f"pasó su nivel de alerta {segun}: lleva {medida} y el nivel de alerta es "
                                       f"{_num(caudal['umbral_alerta'])} {caudal['unidad']}"))
         elif estado == "atento":
-            senales.append(("atentos", f"está cerca de su nivel de alerta (lleva {medida}; el nivel de alerta de ANA es "
+            cerca = f" {SEGUN_TELEFONOS}" if de_telefonos else ""
+            senales.append(("atentos", f"está cerca de su nivel de alerta{cerca} (lleva {medida}; el nivel de alerta de ANA es "
                                        f"{_num(caudal['umbral_alerta'])} {caudal['unidad']}; 'cerca' es un criterio de SIFEC)"))
     nombres = {clave(rio.get("rio_ana") or ""), clave(re.sub(r"^r[ií]o\s+", "", rio.get("nombre") or "", flags=re.I))}
     de_su_rio = bool((nombres - {""}) & set(rios_contados))
@@ -633,6 +690,10 @@ def _rio_vigilado(rio: dict, caudales: list[dict], ahora: datetime,
     nivel = senales[0][0] if senales else "sin_senales"
     salida = {"nombre": rio["nombre"], "nivel": nivel, "senales": [s[1] for s in senales],
               "medicion_ana": bool(caudal)}
+    if de_telefonos:
+        # una señal de su lectura la mandaron teléfonos (validar no deja que el modelo diga "según ANA"); solo
+        # entonces, así la huella de los demás no cambia
+        salida["telefonos"] = True
     ya_contados = sorted({n for h in vigentes if arriba(h) and (n := _numero(h.get("numero"))) is not None})
     if ya_contados:
         salida["hidro_arriba"] = ya_contados
@@ -716,18 +777,51 @@ def _cuando(falla: dict, ahora: datetime) -> str:
 
 def _ana_fallo(resumen: dict) -> bool:
     """El latido de la ingesta o del relevo dice que ANA no respondió: una falla 'ana:...' o caudal null
-    (en la ingesta, sin la marca 'ana' de que la lee el relevo)."""
+    (en la ingesta, sin la marca 'ana' de que la lee el relevo). Del relevo comunitario no se usa: una
+    falla suya es una fecha que no mandaron bastantes teléfonos, no que ANA no responda (_motivo_ana)."""
     return any(isinstance(f, str) and f.startswith("ana:") for f in resumen.get("fallas") or []) \
         or ("caudal" in resumen and resumen["caudal"] is None and "ana" not in resumen)
 
 
 # El motivo con el relevo de ANA detenido (la falla es de SIFEC): se dice igual en un corte largo.
 RELEVO_DETENIDO = "no pudimos leer los datos de ANA"
+# El motivo con el relevo comunitario parado (su latido 'ana' viejo) cuando su tarea dice, hace poco, que hoy
+# no bastan los teléfonos que mandan el reporte (relevo_comunidad.faltan_telefonos): los teléfonos con la app
+# SIFEC dejaron de confirmar los caudales de ANA. No es una falla de ANA ni un worker de SIFEC detenido: no se
+# dice "relevo" ni se culpa a nadie, pero cuenta igual que el relevo detenido (RELEVO_PARADO). Parado por
+# otra cosa (la tarea no corre, el buzón se llenó, los teléfonos mandan pero no coinciden), la falla es
+# nuestra: RELEVO_DETENIDO.
+SIN_TELEFONOS = "ningún teléfono con la app SIFEC confirma los caudales de ANA"
+# Los motivos de un relevo que dejó de escribir cuando era el que leía ANA (_falta_atrasada, _falta_larga).
+RELEVO_PARADO = (RELEVO_DETENIDO, SIN_TELEFONOS)
 # Sin motivo conocido (nadie anotó que ANA no respondió): no se culpa a nadie.
 SIN_MOTIVO_ANA = "no llegan datos nuevos de ANA"
 
 
-def _motivo_ana(ingesta: dict | None, relevo: dict | None, desde: datetime | None, ahora: datetime) -> str | None:
+def _ts_relevo(relevo: dict | None) -> datetime | None:
+    """Desde cuándo vale el latido 'ana': su ts o, si es del relevo comunitario, lo último que mandaron
+    CONSENSO_MIN redes (al_dia_en; relevo_comunidad.al_dia)."""
+    if not relevo:
+        return None
+    return al_dia_comunidad(_como_dict(relevo.get("resumen")), _fecha(relevo.get("ts")))
+
+
+def _faltan_telefonos(telefonos: dict | None, ahora: datetime) -> bool:
+    """El latido 'ana_comunidad' es reciente y dice que hoy no bastan los teléfonos (faltan_telefonos)."""
+    if not telefonos:
+        return False
+    return faltan_telefonos(_fecha(telefonos.get("ts")), _como_dict(telefonos.get("resumen")), ahora)
+
+
+def _hoy_vacio(telefonos: dict | None, ahora: datetime) -> bool:
+    """El latido 'ana_comunidad' es reciente y dice que el reporte de hoy más reciente vino vacío (hoy_vacio)."""
+    if not telefonos:
+        return False
+    return hoy_vacio_comunidad(_fecha(telefonos.get("ts")), _como_dict(telefonos.get("resumen")), ahora)
+
+
+def _motivo_ana(ingesta: dict | None, relevo: dict | None, desde: datetime | None, ahora: datetime,
+                telefonos: dict | None = None) -> str | None:
     """
     Por qué no llegan datos de ANA (el texto de la fuente que falta). None si ANA respondió (el latido
     'ingesta' de las últimas LATIDO_VIEJO_H horas trae caudal, o el relevo de ANA está fresco con esa
@@ -737,33 +831,65 @@ def _motivo_ana(ingesta: dict | None, relevo: dict | None, desde: datetime | Non
     relevo que se dejó de usar hace tiempo no cuenta. Esa falla es de SIFEC (se detuvo su worker en el
     Perú), no de ANA: el texto público no dice "relevo", y la hora que lo sigue es `desde`, la de lo
     último que llegó, no la del último latido del relevo (cuál se detuvo lo dice el latido 'ana', con su
-    escritor). 'ANA no responde' si la ingesta o el relevo, en una corrida de las últimas LATIDO_VIEJO_H
-    horas, dicen que ANA no respondió. En un corte largo el texto no lleva el motivo, salvo el del relevo
-    detenido (_falta_larga).
+    escritor). Si ese latido es del relevo comunitario (resumen.fuente 'comunidad', relevo_comunidad.py),
+    con la misma regla, midiendo desde su al_dia_en (_ts_relevo): 'ningún teléfono con la app SIFEC confirma
+    los caudales de ANA' (SIN_TELEFONOS) solo si `telefonos`, el latido 'ana_comunidad', es reciente y dice
+    que faltan teléfonos; si no, la falla es nuestra (RELEVO_DETENIDO). Con el relevo comunitario y ese latido
+    reciente diciendo que el reporte de hoy más reciente vino vacío (relevo_comunidad.hoy_vacio: de madrugada
+    ANA todavía no trae nada de hoy), None: los teléfonos la leen, no se culpa a SIFEC, a los teléfonos ni a ANA.
+    'ANA no responde' si la ingesta o el relevo, en una corrida de las últimas LATIDO_VIEJO_H horas, dicen
+    que ANA no respondió; nunca con un latido del relevo comunitario de esas horas: si escribió, los
+    teléfonos la están leyendo (sus fallas son fechas sin bastantes teléfonos) y no se culpa a nadie. En un
+    corte largo el texto no lleva el motivo, salvo el del relevo parado (_falta_larga).
     """
     ventana = timedelta(hours=LATIDO_VIEJO_H)
     r_ing, ts_ing = (_como_dict(ingesta.get("resumen")), _fecha(ingesta.get("ts"))) if ingesta else ({}, None)
-    r_rel, ts_rel = (_como_dict(relevo.get("resumen")), _fecha(relevo.get("ts"))) if relevo else ({}, None)
+    r_rel, ts_rel = (_como_dict(relevo.get("resumen")), _ts_relevo(relevo)) if relevo else ({}, None)
     ingesta_reciente = ts_ing is not None and ahora - ts_ing <= ventana
     relevo_reciente = ts_rel is not None and ahora - ts_rel <= ventana
+    comunidad = r_rel.get("fuente") == FUENTE_COMUNIDAD
     if (ingesta_reciente and r_ing.get("caudal") is not None) or relevo_fresco(ts_rel, r_rel, ahora, ventana):
         return None
+    if comunidad and _hoy_vacio(telefonos, ahora):
+        return None
     if ts_rel is not None and not relevo_reciente and (desde is None or ts_rel >= desde - ventana):
-        return RELEVO_DETENIDO
+        return SIN_TELEFONOS if comunidad and _faltan_telefonos(telefonos, ahora) else RELEVO_DETENIDO
+    if relevo_reciente and comunidad:
+        return None
     if (ingesta_reciente and _ana_fallo(r_ing)) or (relevo_reciente and _ana_fallo(r_rel)):
         return "ANA no responde"
     return None
+
+
+def _llegan_por_telefonos(ingesta: dict | None, relevo: dict | None, ahora: datetime) -> bool:
+    """Los caudales de ANA de ahora los confirmaron teléfonos con la app SIFEC: el latido 'ana' es del relevo
+    comunitario y está al día (LATIDO_VIEJO_H desde su al_dia_en), y la ingesta no leyó ANA directo en esas
+    horas."""
+    ventana = timedelta(hours=LATIDO_VIEJO_H)
+    if not relevo or _como_dict(relevo.get("resumen")).get("fuente") != FUENTE_COMUNIDAD:
+        return False
+    ts_rel = _ts_relevo(relevo)
+    if ts_rel is None or ahora - ts_rel > ventana:
+        return False
+    r_ing, ts_ing = (_como_dict(ingesta.get("resumen")), _fecha(ingesta.get("ts"))) if ingesta else ({}, None)
+    return not (ts_ing is not None and ahora - ts_ing <= ventana and r_ing.get("caudal") is not None)
 
 
 def _estado_fuentes(crudo: dict, ahora: datetime) -> dict:
     """
     Lo que vale para todo el país: la lectura de ANA más nueva por departamento (y si ANA está
     entregando lecturas; ana_larga: la más nueva del país, ana_ultima, tiene más de DIARIA_H horas), las
-    estaciones de la hidrometría de SENAMHI por departamento (hora y nivel de su lectura) y qué listas
-    de SENAMHI no se pudieron leer.
+    estaciones de la hidrometría de SENAMHI por departamento (hora y nivel de su lectura), qué listas
+    de SENAMHI no se pudieron leer y las estaciones de ANA a las que les llegan otros niveles de alerta
+    (ana_umbrales: "Estación (Río)", del latido 'ana_comunidad' reciente; relevo_comunidad.umbrales_por_revisar).
     """
     salida = {"ana_deptos": None, "ana_caida": False, "ana_larga": False, "ana_ultima": None, "ana_desde": None,
-              "ana_motivo": SIN_MOTIVO_ANA, "ana_parada": None, "ana_motivo_ingesta": None, "hidro_deptos": {}}
+              "ana_motivo": SIN_MOTIVO_ANA, "ana_parada": None, "ana_motivo_ingesta": None, "ana_telefonos": False,
+              "ana_umbrales": [], "hidro_deptos": {}}
+    telefonos = _latido_de(crudo, "ana_comunidad")
+    if telefonos:
+        salida["ana_umbrales"] = umbrales_por_revisar(_fecha(telefonos.get("ts")), _como_dict(telefonos.get("resumen")),
+                                                      ahora)
     filas = crudo.get("ana")
     if filas is not None:
         deptos: dict[str, datetime] = {}
@@ -781,13 +907,16 @@ def _estado_fuentes(crudo: dict, ahora: datetime) -> dict:
         salida["ana_ultima"] = ultima_pais
         salida["ana_desde"] = captura_pais or ultima_pais
         ingesta, relevo = _latido_de(crudo, "ingesta"), _latido_de(crudo, "ana")
-        motivo = _motivo_ana(ingesta, relevo, salida["ana_desde"], ahora)
+        motivo = _motivo_ana(ingesta, relevo, salida["ana_desde"], ahora, telefonos)
         if motivo:
             salida["ana_motivo"] = motivo
-        if motivo == RELEVO_DETENIDO:
-            # cuándo se detuvo el relevo (su último latido) y lo que se diría sin él, por lo que anotó la ingesta:
-            # para el departamento que ya no tenía datos cuando se detuvo (_falta_atrasada)
-            salida["ana_parada"] = _fecha(relevo.get("ts"))
+        # los caudales llegan por los teléfonos: el relevo comunitario está al día y la ingesta no leyó ANA directo
+        salida["ana_telefonos"] = _llegan_por_telefonos(ingesta, relevo, ahora)
+        if motivo in RELEVO_PARADO:
+            # cuándo se detuvo el relevo (su último latido; el comunitario, su al_dia_en) y lo que se diría sin
+            # él, por lo que anotó la ingesta: para el departamento que ya no tenía datos cuando se detuvo
+            # (_falta_atrasada)
+            salida["ana_parada"] = _ts_relevo(relevo)
             salida["ana_motivo_ingesta"] = _motivo_ana(ingesta, None, salida["ana_desde"], ahora) or SIN_MOTIVO_ANA
     for f in crudo.get("hidro") or []:
         d, t = nombre_departamento(f.get("departamento")), _fecha(f.get("fecha_hora"))
@@ -805,6 +934,27 @@ def _estado_fuentes(crudo: dict, ahora: datetime) -> dict:
 
 def _falta(fuente: str, afecta_nivel: bool, texto: str, corto: str) -> dict:
     return {"fuente": fuente, "afecta_nivel": afecta_nivel, "texto": texto, "corto": corto}
+
+
+def _falta_umbrales(referencias: list[str]) -> dict:
+    """
+    La falta de las estaciones de ANA del departamento a las que les llegan otros niveles de alerta que los que
+    SIFEC conoce (la tarea del relevo comunitario las deja sin dato hasta revisarlas): 'No sabemos cómo está la
+    estación Biavo (río Biavo): llegan otros niveles de alerta que los que SIFEC conoce y hay que revisarlos.' y,
+    en corto, 'estación Biavo sin datos'. Cuenta para el nivel: con una estación que no se puede leer no se dice
+    que los ríos están normales. No dice que ANA los cambió: SIFEC no lo pudo comprobar. Las mismas palabras de
+    la web (lib/salud.js textoUmbrales).
+    """
+    nombres = []
+    for referencia in referencias:
+        estacion, rio = _estacion_rio(referencia)
+        nombres.append(f"{estacion} (río {rio})" if rio else estacion)
+    if len(nombres) == 1:
+        que, corto = f"está la estación {nombres[0]}", f"estación {_estacion_rio(referencias[0])[0]} sin datos"
+    else:
+        que, corto = f"están las estaciones {_unir(nombres)}", f"{len(nombres)} estaciones sin datos"
+    return _falta("ana_umbrales", True, f"No sabemos cómo {que}: llegan otros niveles de alerta que los que SIFEC "
+                                        "conoce y hay que revisarlos.", corto)
 
 
 def _falta_larga(depto: str, desde: datetime, ahora: datetime) -> dict:
@@ -830,11 +980,12 @@ def _falta_atrasada(fuentes: dict, ultima: datetime, ahora: datetime) -> dict:
     relevo detenido la falla es nuestra y va la hora de lo último que llegó al país (la web: 'SIFEC no
     actualiza los ríos de ANA desde...'), salvo que el departamento ya no tuviera datos DIARIA_H horas antes de
     que se detuviera (ana_parada; yaSinDato de lib/zonaAhora.js): eso no es por el relevo, y va su fecha con lo
-    que anotó la ingesta (ana_motivo_ingesta), también en un corte largo.
+    que anotó la ingesta (ana_motivo_ingesta), también en un corte largo. Con el relevo comunitario parado,
+    igual, con sus palabras ('ningún teléfono con la app SIFEC confirma los caudales de ANA desde...').
     """
     motivo, desde, pais = fuentes["ana_motivo"], fuentes["ana_desde"], fuentes["ana_ultima"]
     propia = pais is not None and ultima <= pais
-    if motivo == RELEVO_DETENIDO:
+    if motivo in RELEVO_PARADO:
         parada = fuentes["ana_parada"]
         propia = parada is not None and parada - ultima > timedelta(hours=DIARIA_H)
         if propia:
@@ -1001,13 +1152,15 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
         if a["tipo"] != "caudal":
             continue
         r = {"referencia": a["referencia"], "nivel": a["nivel"], "detalle": a.get("detalle"),
-             "valor": a.get("valor"), "umbral": a.get("umbral"), "parcial": _nivel_efectivo(a) != a["nivel"]}
+             "valor": a.get("valor"), "umbral": a.get("umbral"), "parcial": _nivel_efectivo(a) != a["nivel"],
+             **_marca_telefonos(a)}
         if r["parcial"]:
             estacion, rio = _estacion_rio(a["referencia"])
             r.update({"estacion": estacion, "rio": rio, **_distancia(depto, a)})
         rios_crecida.append(r)
     rios_bajos = [{"referencia": a["referencia"], "nivel": a["nivel"], "detalle": a.get("detalle"),
-                   "valor": a.get("valor"), "umbral": a.get("umbral")} for a in alertas if a["tipo"] == "nivel_bajo"]
+                   "valor": a.get("valor"), "umbral": a.get("umbral"), **_marca_telefonos(a)}
+                  for a in alertas if a["tipo"] == "nivel_bajo"]
     sobre_ref: dict[str, dict] = {}
     for a in alertas:
         if a["tipo"] == "lluvia" and a["referencia"] not in sobre_ref:
@@ -1067,7 +1220,7 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
     senamhi_sin_marca = bool(con_nivel) and not marcan
     if ultima_ana is not None and not fresca(ultima_ana) and not senamhi_sin_marca:
         falta = None
-        if fuentes["ana_larga"] and fuentes["ana_motivo"] != RELEVO_DETENIDO:
+        if fuentes["ana_larga"] and fuentes["ana_motivo"] not in RELEVO_PARADO:
             # corte largo: la fecha es la de la lectura más nueva del país, la misma en todos los departamentos
             falta = _falta_larga(depto, fuentes["ana_ultima"], ahora)
         elif fuentes["ana_caida"]:
@@ -1081,6 +1234,13 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
     # Si ANA solo midió estaciones de vaciante (Enapu en Loreto), no se puede decir que los ríos estén
     # normales (la web: zonaAhora.js riosZona "solo_bajas"; la app: Semaforo.kt RiosZona.SOLO_BAJAS). La
     # hidrometría de SENAMHI toda en normal hace sus veces, como arriba.
+    # Las estaciones de aquí a las que les llegan otros niveles de alerta: sin dato hasta revisarlas (su
+    # departamento sale de su fila en caudal_actual, que esa tarea dejó sin dato)
+    del_depto = {f"{c.get('estacion')} ({c.get('rio')})" for c in crudo.get("caudales", [])
+                 if nombre_departamento(c.get("departamento")) == depto}
+    por_revisar = sorted(r for r in fuentes["ana_umbrales"] if r in del_depto)
+    if por_revisar:
+        faltan.append(_falta_umbrales(por_revisar))
     if bajas_medidas and not con_umbral and not senamhi_sin_marca and not any(f["fuente"] == "ana" for f in faltan):
         faltan.append(_con_marca(_falta("ana", True, "No sabemos cómo están los ríos: las estaciones de ANA medidas en "
                                                      f"{depto} solo tienen nivel de alerta por río bajo.",
@@ -1126,6 +1286,10 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
         "avisos_leidos": ultima(crudo.get("avisos", []), "ts_captura"),
         "revisado": _hora_peru(ahora),
     }
+    if horas["caudal"] and fuentes["ana_telefonos"]:
+        # los caudales los confirmaron teléfonos con la app SIFEC (la línea de fuentes y la notificación lo dicen);
+        # va en 'horas', fuera de la huella: no hace redactar de nuevo
+        horas["caudal_telefonos"] = True
     return {
         "departamento": depto,
         "plantillas": VERSION_PLANTILLAS,
@@ -1225,26 +1389,37 @@ def _texto_hidro(hidro: list[dict], d: str, corto: bool = False) -> str:
 
 
 def _texto_rio_parcial(r: dict, d: str, corto: bool = False) -> str:
-    """'río Ucayali en alerta según ANA en Requena, a 412 km de Pucallpa' (corto: sin la estación)."""
+    """
+    'río Ucayali en alerta según ANA en Requena, a 412 km de Pucallpa' (corto: sin la estación). Si la lectura
+    la mandaron teléfonos con la app SIFEC, la fuente va al final ('río Ucayali en alerta en Requena, a 412 km
+    de Pucallpa, según lo que teléfonos con la app SIFEC leyeron de ANA'): delante de la estación se leería que
+    los teléfonos estaban ahí.
+    """
     rio = f"río {r['rio']}" if r.get("rio") else "un río"
-    if corto:
-        return f"{rio} en {r['nivel']} según ANA, {_lejos(r, d)}"
-    return f"{rio} en {r['nivel']} según ANA en {r.get('estacion') or r['referencia']}, {_lejos(r, d)}"
+    donde = "" if corto else f" en {r.get('estacion') or r['referencia']}"
+    if r.get("telefonos"):
+        return f"{rio} en {r['nivel']}{donde}, {_lejos(r, d)}, {_segun([r], corto)}"
+    return f"{rio} en {r['nivel']} {SEGUN_ANA}{donde}, {_lejos(r, d)}"
 
 
 def _textos_rios(i: dict, corto: bool = False) -> list[tuple[str, str]]:
-    """[(nivel efectivo, frase)] de los ríos de ANA en alerta o emergencia."""
+    """
+    [(nivel efectivo, frase)] de los ríos de ANA en alerta o emergencia, con quién leyó la lectura (_segun: los
+    lejanos que mandaron teléfonos, con la fuente al final, como _texto_rio_parcial).
+    """
     d = i["departamento"]
     partes = []
     for nivel in ("emergencia", "alerta"):
         enteros = [r for r in i["rios_crecida"] if r["nivel"] == nivel and not r.get("parcial")]
         if enteros:
-            partes.append((nivel, f"{_plural(len(enteros), 'río', 'ríos')} en {nivel} según ANA"))
+            partes.append((nivel, f"{_plural(len(enteros), 'río', 'ríos')} en {nivel} {_segun(enteros, corto)}"))
         lejos = [r for r in i["rios_crecida"] if r["nivel"] == nivel and r.get("parcial")]
         if len(lejos) == 1:
             partes.append(("aviso", _texto_rio_parcial(lejos[0], d, corto)))
         elif lejos:
-            partes.append(("aviso", f"{len(lejos)} ríos en {nivel} según ANA en otras partes de {d}"))
+            segun = _segun(lejos, corto)
+            partes.append(("aviso", f"{len(lejos)} ríos en {nivel} {SEGUN_ANA} en otras partes de {d}" if segun == SEGUN_ANA
+                           else f"{len(lejos)} ríos en {nivel} en otras partes de {d}, {segun}"))
     return partes
 
 
@@ -1267,7 +1442,7 @@ def _describir(i: dict) -> str:
         partes.append(_texto_hidro(i["avisos_hidro"], d))
     partes += [frase for _, frase in _textos_rios(i)]
     if i["rios_bajos"]:
-        partes.append(_plural(len(i["rios_bajos"]), "río muy bajo", "ríos muy bajos") + " según ANA")
+        partes.append(f"{_plural(len(i['rios_bajos']), 'río muy bajo', 'ríos muy bajos')} {_segun(i['rios_bajos'])}")
     lluvia = _texto_lluvia(i)
     if lluvia:
         partes.append(lluvia)
@@ -1304,10 +1479,10 @@ def _rio_corto(rio: dict) -> str:
     'Río Mashcón tiene aviso hidrológico rojo de SENAMHI' (la señal más alta, sin el paréntesis ni la cifra).
     Si es un aviso hidrológico que no dice si el río crece o baja, lo conserva como el corto de _texto_hidro:
     'Río Mashcón tiene aviso hidrológico naranja de SENAMHI (no dice si crece o baja)'; sin eso se leería
-    como un aviso de crecida.
+    como un aviso de crecida. Una lectura que mandaron teléfonos va con SEGUN_TELEFONOS_CORTO.
     """
     senal = rio["senales"][0]
-    corta = re.split(r"\s*[:(;]", senal)[0]
+    corta = re.split(r"\s*[:(;]", senal)[0].replace(SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO)
     if senal.endswith(SENAL_SIN_SENTIDO):
         corta += SIN_SENTIDO_CORTO
     return f"{rio['nombre']} {corta}"
@@ -1436,7 +1611,8 @@ def _frase_fuentes(i: dict) -> str:
     if h.get("avisos_leidos") or h.get("alertas"):
         partes.append(f"avisos de SENAMHI leídos el {h.get('avisos_leidos') or h.get('alertas')}")
     if h.get("caudal"):
-        partes.append(f"caudales de ANA del {h['caudal']}")
+        telefonos = " (llegan desde teléfonos con la app SIFEC)" if h.get("caudal_telefonos") else ""
+        partes.append(f"caudales de ANA del {h['caudal']}{telefonos}")
     if h.get("lluvia"):
         partes.append(f"lluvia de SENAMHI hasta las {h['lluvia'].split(' ')[-1]} del {h['lluvia'].split(' ')[0]} {h['lluvia'].split(' ')[1]}")
     e = i.get("enfen")
@@ -1506,7 +1682,8 @@ def _partes_alertas(i: dict) -> list[tuple[str, str]]:
                        _texto_hidro(hidro, d, corto=True)))
     partes += _textos_rios(i, corto=True)
     if i["rios_bajos"]:
-        partes.append(("aviso", _plural(len(i["rios_bajos"]), "río muy bajo", "ríos muy bajos") + " según ANA"))
+        partes.append(("aviso", f"{_plural(len(i['rios_bajos']), 'río muy bajo', 'ríos muy bajos')} "
+                                f"{_segun(i['rios_bajos'], corto=True)}"))
     lluvia = _texto_lluvia(i, corto=True)
     if lluvia:
         partes.append(("aviso", lluvia))
@@ -1605,7 +1782,8 @@ SISTEMA = (
     "inundación si los hechos no lo dicen. Si los hechos dicen que no hay datos o que falta una fuente, dilo con "
     "su hora y no digas que todo está normal ni tranquilo. Si un aviso llega solo a una parte del departamento, "
     "dilo. Empieza con el nombre del departamento seguido de dos puntos y nombra la fuente de cada hecho "
-    "(SENAMHI, ANA, ENFEN). Responde solo con el titular, nada más."
+    "(SENAMHI, ANA, ENFEN). Si un hecho dice que el dato de ANA lo leyeron teléfonos con la app SIFEC, dilo así "
+    "y no escribas según ANA a secas. Responde solo con el titular, nada más."
 )
 
 
@@ -1630,10 +1808,10 @@ def hechos(i: dict) -> str:
         lineas.append(f"Aviso hidrológico de SENAMHI ({h['referencia']}), color {h['color']}{rio}{parte}: {h['detalle']}")
     for r in i["rios_crecida"]:
         parte = f", lejos de la ciudad de referencia ({_lejos(r, d)}): cuenta como aviso" if r.get("parcial") else ""
-        lineas.append(f"Río que pasó su nivel de {r['nivel']} según ANA ({r['referencia']}){parte}: {r['detalle']}")
+        lineas.append(f"Río que pasó su nivel de {r['nivel']} {_segun([r])} ({r['referencia']}){parte}: {r['detalle']}")
     for r in i["rios_bajos"]:
         # sin la palabra del nivel de ANA (alerta/emergencia): un río muy bajo no es una emergencia de crecida
-        lineas.append(f"Río muy bajo (vaciante) según ANA ({r['referencia']}): {r['detalle']}")
+        lineas.append(f"Río muy bajo (vaciante) {_segun([r])} ({r['referencia']}): {r['detalle']}")
     for e in i["lluvia_sobre_referencia"]:
         cerca = " cerca del Callao" if e.get("cercana") else ""
         lineas.append(f"Estación de SENAMHI{cerca} que midió más lluvia que su referencia (no es aviso oficial): {e['detalle']}")
@@ -1741,6 +1919,14 @@ def _numeros(texto: str) -> set[str]:
     return salida
 
 
+_SEGUN_ANA = re.compile(r"\bseg[uú]n (?:la )?ANA\b", re.I)
+
+
+def _hay_telefonos(i: dict) -> bool:
+    """Un río en crecida o muy bajo de los insumos, o una señal del río vigilado, llegó desde teléfonos."""
+    return any(r.get("telefonos") for r in (*i["rios_crecida"], *i["rios_bajos"], i.get("rio_vigilado") or {}))
+
+
 def validar(texto: str, i: dict) -> str:
     """
     Titular del modelo limpio (espacios colapsados) si pasa todas las reglas; RespuestaInvalida con el
@@ -1748,7 +1934,8 @@ def validar(texto: str, i: dict) -> str:
     fuera de los de un titular, empieza con el departamento, cada número aparece en los insumos, no
     afirma emergencia, desborde o inundación que las fuentes no respalden, no dice "normal" sin datos o
     con una fuente caída ni "sin alertas" con alertas, ni "sin señales" cuando el aviso hidrológico del
-    río vigilado va entre los del departamento (hidro_arriba).
+    río vigilado va entre los del departamento (hidro_arriba), ni "según ANA" (ni ANA sin los teléfonos)
+    cuando un río llegó desde teléfonos con la app SIFEC (_hay_telefonos).
     """
     limpio = re.sub(r"\s+", " ", (texto or "")).strip().strip("\"“”")
     if not limpio:
@@ -1788,6 +1975,10 @@ def validar(texto: str, i: dict) -> str:
     if rio.get("hidro_arriba") and re.search(r"\bsin se[ñn]al(es)?\b", limpio, re.I):
         raise RespuestaInvalida("dice sin señales y el río vigilado tiene su aviso hidrológico entre los del "
                                 "departamento")
+    # SIFEC no leyó de ANA lo que mandaron teléfonos con la app SIFEC: ni "según ANA" ni ANA sin los teléfonos
+    if _hay_telefonos(i) and (_SEGUN_ANA.search(limpio)
+                              or (re.search(r"\bANA\b", limpio) and not re.search(r"tel[eé]fono", limpio, re.I))):
+        raise RespuestaInvalida("le atribuye a ANA a secas lo que leyeron teléfonos con la app SIFEC")
     return limpio
 
 

@@ -3,8 +3,10 @@ Ingesta horaria a Supabase: recolectar() baja de las fuentes y guardar() escribe
 
 La corre el worker Celery cada hora (ver celery_app.py). Antes de salir a la red mira el latido del
 relevo de ANA (relevo_ana.vigente, una consulta corta en su propia conexión): si está fresco, esta
-pasada no consulta a ANA (sus lecturas y alertas las escribe el relevo). Si ese latido no se puede
-leer, se consulta a ANA como siempre y queda un aviso.
+pasada no consulta a ANA (sus lecturas y alertas las escribe el relevo). Cuenta solo el latido 'ana' del
+relevo de siempre (relevo_ana.py): el del relevo comunitario (relevo_comunidad.py, con fuente
+'comunidad') no frena a la ingesta, que igual prueba ANA directo. Si ese latido no se puede leer, se
+consulta a ANA como siempre y queda un aviso.
 
 Para una corrida suelta, dentro del contenedor worker (tiene SUPABASE_DB_URL):
     docker compose run --rm worker python -m backend.ingesta

@@ -5,7 +5,8 @@ cuándo vence una corrida que quedó esperando en la cola, cuándo sale la prime
 pruebas lo revisan fuera del contenedor.
 
 SIMPAC_TAREAS (backend/config.py la lee; sin valor = 'todas'): nombres separados por coma.
-  todas      todas las tareas menos las opcionales (hoy solo 'ana', el relevo de ANA)
+  todas      todas las tareas menos las opcionales (hoy solo 'ana', el relevo de ANA; el relevo
+             comunitario, 'ana_comunidad', sí va: no sale a la red)
   nombre     agrega esa tarea
   -nombre    la quita, esté donde esté en la lista (gana sobre 'todas' y sobre 'nombre')
 Sin 'todas' la lista empieza vacía: 'ana' programa solo el relevo y '-push' solo no programa nada
@@ -142,6 +143,20 @@ TAREAS: dict[str, Tarea] = {t.nombre: t for t in (
     # cada uno cuesta hasta ~82 s (dos intentos), así que el último termina antes de ~262 s y la escritura
     # tiene ~158 s hasta el soft.
     Tarea("quebradas", intervalo_s=1800, soft_s=420, hard_s=480, expira_s=1620),
+    # relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py): pasa a lectura_caudal lo que confirman
+    # los teléfonos con la app SIFEC (la misma lectura desde dos redes distintas o más y sin disputa; lo que
+    # baja o borra una alerta, recién cuando madura). No sale a la red: lee de la base las formas de cada
+    # lectura de ayer y hoy ya agrupadas (SQL_FORMAS; el buzón tiene techo de 32 MiB de votos y vistos y
+    # 200 000 envíos, los de la RPC relevo_ana) y escribe con el código de la ingesta. Cada 10 min: los
+    # teléfonos mandan cuando leen ANA, no a una hora fija, y lo confirmado sale a la web 10 min después a lo
+    # sumo. Lo más largo es esperar el candado de la ingesta (guardar.SQL_CANDADO), hasta lock_timeout (120 s,
+    # db.py); del soft de 180 s quedan ~60 s para leer y escribir, que con la BD normal toman unos segundos.
+    # Las formas se leen antes, sin el candado (SQL_FORMAS toma unos segundos aun con el buzón lleno), con ese
+    # mismo minuto de tope (relevo_comunidad.LIMITE_FORMAS_S; si no alcanza, la falla 'buzon_lento' y no se
+    # decide nada). Si el soft llega igual (las dos esperas en su tope en la misma corrida, o en plena
+    # escritura), la corrida no deja nada, ni sus latidos, y la siguiente lo vuelve a intentar. Su latido 'ana'
+    # (solo cuando escribe) cuenta como fresco 90 min (RELEVO_FRESCO_MIN), como el del relevo 'ana'.
+    Tarea("ana_comunidad", intervalo_s=600, soft_s=180, hard_s=240, expira_s=540),
     # relevo de ANA (backend/ingesta/relevo_ana.py): ANA no le responde al worker de Railway, así que lo
     # corre solo un worker en el Perú que la pide en SIMPAC_TAREAS. Pide los reportes de ayer y hoy, uno
     # detrás del otro, y después escribe. Con ANA colgada cada reporte cuesta hasta ~145 s y los dos ~290 s:

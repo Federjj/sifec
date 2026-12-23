@@ -29,9 +29,9 @@ RAIZ = Path(__file__).resolve().parents[2]
 HAY_CELERY = importlib.util.find_spec("celery") is not None
 SIN_CELERY = "celery solo está en la imagen del worker"
 
-# 'todas', en el orden de la tabla: todas menos el relevo de ANA
+# 'todas', en el orden de la tabla: todas menos el relevo de ANA (el relevo comunitario sí va)
 TODAS = ("ingesta", "refresh_cache", "enfen", "avisos", "lluvia_nacional", "pronostico", "nowcast", "rios",
-         "titular", "push", "hidrometria", "quebradas")
+         "titular", "push", "hidrometria", "quebradas", "ana_comunidad")
 # (intervalo, soft, hard, expira, arranque) de cada tarea, en segundos
 NUMEROS = {
     "ingesta": (3600, 420, 480, 3240, 0),
@@ -46,6 +46,7 @@ NUMEROS = {
     "push": (300, 60, 90, 270, 420),
     "hidrometria": (3600, 360, 420, 3240, 0),
     "quebradas": (1800, 420, 480, 1620, 0),
+    "ana_comunidad": (600, 180, 240, 540, 0),
     "ana": (3600, 360, 420, 3240, 0),
 }
 VARIABLES_WORKER = ("SIMPAC_TAREAS", "SIMPAC_ESCRITOR", "SIMPAC_DB_STATEMENT_TIMEOUT_S", "SIMPAC_DB_LOCK_TIMEOUT_S",
@@ -96,7 +97,7 @@ class TestLeerTareas(unittest.TestCase):
         # antes del despliegue: el local no corre titular ni push (siguen en Railway) y releva ANA
         activas, desconocidas = tareas.leer_tareas("todas,-titular,-push,ana")
         self.assertEqual(activas, ("ingesta", "refresh_cache", "enfen", "avisos", "lluvia_nacional", "pronostico",
-                                   "nowcast", "rios", "hidrometria", "quebradas", "ana"))
+                                   "nowcast", "rios", "hidrometria", "quebradas", "ana_comunidad", "ana"))
         self.assertEqual(desconocidas, ())
         # después: solo el relevo
         self.assertEqual(tareas.leer_tareas("ana"), (("ana",), ()))
@@ -137,6 +138,21 @@ class TestTablaTareas(unittest.TestCase):
             # expira "un poco antes" del intervalo: ni deja juntarse dos corridas ni descarta una a tiempo
             self.assertLess(t.expira_s, t.intervalo_s, nombre)
             self.assertGreaterEqual(t.expira_s, 0.8 * t.intervalo_s, nombre)
+
+    def test_relevo_comunitario(self):
+        # no sale a la red: va en 'todas' (también en Railway) y lo más largo es esperar el candado de la
+        # ingesta, que la sesión corta en lock_timeout; después le queda un minuto para leer y escribir
+        t = tareas.TAREAS["ana_comunidad"]
+        self.assertFalse(t.opcional)
+        self.assertIn("ana_comunidad", tareas.leer_tareas("todas")[0])
+        comentario = _comentario("ana_comunidad")
+        self.assertIn("No sale a la red", comentario)
+        self.assertIn(f"lock_timeout ({config.LIMITE_CANDADO_DEFECTO_S:g} s", comentario)
+        self.assertIn(f"~{t.soft_s - config.LIMITE_CANDADO_DEFECTO_S:g} s para leer y escribir", comentario)
+        self.assertGreaterEqual(t.soft_s - config.LIMITE_CANDADO_DEFECTO_S, 60)
+        # su latido 'ana' vale como el del relevo: con una corrida cada 10 min nunca envejece por esperar
+        from backend.ingesta import relevo_ana
+        self.assertLess(t.intervalo_s, relevo_ana.RELEVO_FRESCO_MIN * 60)
 
     def test_push_lee_el_titular_del_arranque(self):
         titular, push = tareas.TAREAS["titular"], tareas.TAREAS["push"]
@@ -234,12 +250,12 @@ class TestTablaTareas(unittest.TestCase):
 
     def test_describir(self):
         self.assertEqual(tareas.describir(["ana"]), "1 tarea programada: ana; primera corrida al arrancar")
-        self.assertEqual(tareas.describir(TODAS), "12 tareas programadas: " + ", ".join(TODAS)
+        self.assertEqual(tareas.describir(TODAS), "13 tareas programadas: " + ", ".join(TODAS)
                          + "; primera corrida al arrancar (titular a los 300 s, push a los 420 s)")
         self.assertEqual(tareas.describir([]), "ninguna tarea programada")
         # con la espera de SIMPAC_ARRANQUE_S
         self.assertEqual(tareas.describir(["ana"], 120.0), "1 tarea programada: ana; primera corrida a los 120 s de arrancar")
-        self.assertEqual(tareas.describir(TODAS, 120.0), "12 tareas programadas: " + ", ".join(TODAS)
+        self.assertEqual(tareas.describir(TODAS, 120.0), "13 tareas programadas: " + ", ".join(TODAS)
                          + "; primera corrida a los 120 s de arrancar (titular a los 420 s, push a los 540 s)")
         self.assertEqual(tareas.describir(["push"], 2.5), "1 tarea programada: push; primera corrida a los 2.5 s de "
                                                            "arrancar (push a los 422.5 s)")
@@ -515,7 +531,7 @@ class TestSimpacTareasEnCeleryApp(unittest.TestCase):
     def test_sin_variable_programa_todas_menos_el_relevo(self):
         datos, log = self.importar(None)
         self.revisar(datos, TODAS)
-        self.assertIn("beat (SIMPAC_TAREAS=todas): 12 tareas programadas: ingesta, refresh_cache,", log)
+        self.assertIn("beat (SIMPAC_TAREAS=todas): 13 tareas programadas: ingesta, refresh_cache,", log)
         # sin SIMPAC_ARRANQUE_S (Railway), la espera de 120 s
         self.assertIn("; primera corrida a los 120 s de arrancar (titular a los 420 s, push a los 540 s)", log)
 
@@ -586,6 +602,13 @@ class TestCeleryApp(unittest.TestCase):
         falso.actualizar = mock.Mock(return_value={"caudal": 131, "alertas": 2, "fallas": []})
         with _modulo("backend.ingesta.relevo_ana", falso):
             self.assertEqual(self.ca.ana.run(), {"caudal": 131, "alertas": 2, "fallas": []})
+        falso.actualizar.assert_called_once_with()
+
+    def test_ana_comunidad_llama_al_relevo_comunitario(self):
+        falso = types.ModuleType("backend.ingesta.relevo_comunidad")
+        falso.actualizar = mock.Mock(return_value={"salto": None, "caudal": 131, "fallas": []})
+        with _modulo("backend.ingesta.relevo_comunidad", falso):
+            self.assertEqual(self.ca.ana_comunidad.run(), {"salto": None, "caudal": 131, "fallas": []})
         falso.actualizar.assert_called_once_with()
 
     def test_arrancar_beat_no_encola_nada_aparte(self):

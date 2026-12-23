@@ -20,7 +20,7 @@ from backend.connectors.senamhi_avisos_hidro import FilaAviso
 from backend.ingesta import push
 from backend.ingesta import rios as tarea_rios
 from backend.ingesta import titular as tarea
-from backend.ingesta.guardar import SQL_LATIDO
+from backend.ingesta.guardar import DETALLE_COMUNIDAD, SQL_LATIDO
 
 AHORA = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)      # 07:00 del 14-10 en Lima
 TS = datetime(2026, 10, 14, 11, 30, tzinfo=timezone.utc)        # 06:30 en Lima
@@ -1792,6 +1792,405 @@ class TestDepartamentoAtrasado(unittest.TestCase):
         relevos = [self.insumos(latidos=_latidos() + [_latido_relevo(hace_min=m)]) for m in (3 * 60, 5 * 60)]
         self.assertEqual(relevos[0]["faltan"], relevos[1]["faltan"])
         self.assertEqual(relevos[0]["huella"], relevos[1]["huella"])
+
+
+
+# ---------------------------------------------------------------------------------------
+# El relevo comunitario de ANA (los teléfonos con la app SIFEC)
+# ---------------------------------------------------------------------------------------
+def _latido_comunidad(hace_min=30, al_dia_min=None, **cambios):
+    """Fila del latido 'ana' que escribe el relevo comunitario (relevo_comunidad.actualizar) hace `hace_min` min,
+    con lo último que mandaron dos redes hace `al_dia_min` (por defecto, a la misma hora)."""
+    al_dia_en = (AHORA - timedelta(minutes=hace_min if al_dia_min is None else al_dia_min)).isoformat()
+    extra = {"fuente": "comunidad", "al_dia_en": al_dia_en, "confirmadas": {"2026-10-13": 120, "2026-10-14": 98}}
+    return _latido_relevo(hace_min, **{**extra, **cambios})
+
+
+def _latido_telefonos(hace_min=5, sin_telefonos=True, **cambios):
+    """Fila del latido 'ana_comunidad' (la tarea del relevo comunitario, cada 10 min) de hace `hace_min` min."""
+    resumen = {"salto": None, "sin_telefonos": sin_telefonos, "caudal": None, "alertas": None, "fallas": [],
+               "avisos": [], **cambios}
+    return {"servicio": "ana_comunidad", "ts": (AHORA - timedelta(minutes=hace_min)).isoformat(), "resumen": resumen}
+
+
+# la ingesta que no consultó a ANA porque el latido del relevo comunitario estaba fresco
+LATIDO_INGESTA_CON_COMUNIDAD = {**LATIDO_INGESTA_SIN_ANA,
+                                "ana": {"relevo": "sifec-railway", "ts": "2026-10-14T11:00:00+00:00",
+                                        "fuente": "comunidad"}}
+
+
+class TestRelevoComunitario(unittest.TestCase):
+    """
+    El latido 'ana' del relevo comunitario (resumen.fuente 'comunidad'), al día desde su al_dia_en (lo último que
+    mandaron dos redes), no desde la corrida. Fresco, ANA respondió, como con el relevo de siempre. Viejo cuando
+    todavía era el que la leía: si la tarea dice hace poco (latido 'ana_comunidad') que faltan teléfonos, el texto
+    dice que ningún teléfono con la app SIFEC confirma los caudales de ANA, desde lo último que llegó (nunca
+    "relevo" ni una PC); si no (la tarea no corre, el buzón se llenó, los teléfonos no coinciden), la falla es
+    nuestra, como con el relevo detenido. Cuenta como el relevo detenido para los departamentos atrasados y el
+    corte largo. Con una corrida de las últimas 2 h que no lo dejó fresco (una fecha sin bastantes teléfonos), los
+    teléfonos la están leyendo: no se culpa a ANA.
+    """
+    NO_LLEGAN = TestAnaRespondio.NO_LLEGAN
+    NO_RESPONDE = TestAnaRespondio.NO_RESPONDE
+    SIN_TELEFONOS = ("No sabemos cómo están los ríos: ningún teléfono con la app SIFEC confirma los caudales de ANA "
+                     "desde las 03:40.")
+    DETENIDO = "No sabemos cómo están los ríos: no pudimos leer los datos de ANA desde las 03:40."
+
+    def texto(self, ingesta=None, relevo=None, depto="Piura", ana=ANA_CAIDA, telefonos="faltan"):
+        """El texto de la falta de ANA con el latido 'ingesta' (cambios), el del relevo (fila o None) y el de la
+        tarea del relevo comunitario (por defecto, reciente y diciendo que faltan teléfonos; None: sin él)."""
+        latidos = _latidos(ingesta=ingesta or {})
+        if relevo is not None:
+            latidos.append(relevo)
+        if telefonos is not None:
+            latidos.append(_latido_telefonos() if telefonos == "faltan" else telefonos)
+        i = _insumos(depto, caudales=CAUDALES_VIEJOS, ana=ana, latidos=latidos, alertas=[], rios=[])
+        self.assertEqual((i["nivel"], [f["fuente"] for f in i["faltan"]]), ("sin_dato", ["ana"]))
+        return i["faltan"][0]["texto"]
+
+    def test_constantes(self):
+        from backend.ingesta import relevo_comunidad
+        self.assertEqual(tarea.FUENTE_COMUNIDAD, relevo_comunidad.FUENTE)
+        self.assertEqual(tarea.SIN_TELEFONOS, "ningún teléfono con la app SIFEC confirma los caudales de ANA")
+        self.assertEqual(tarea.RELEVO_PARADO, (tarea.RELEVO_DETENIDO, tarea.SIN_TELEFONOS))
+
+    def test_fresco_es_ana_al_dia(self):
+        for ingesta in ({"resumen": LATIDO_INGESTA_CON_COMUNIDAD}, LATIDO_ANA_CAIDA, {}):
+            for hace_min in (10, 120):
+                with self.subTest(ingesta=ingesta, hace_min=hace_min):
+                    self.assertEqual(self.texto(ingesta, _latido_comunidad(hace_min)), self.NO_LLEGAN)
+
+    def test_parado_ningun_telefono_confirma(self):
+        # pasadas las 2 h sin que escriba (los teléfonos dejaron de mandar el reporte de hoy): da igual que la
+        # ingesta haya vuelto a pedir a ANA y no le haya respondido
+        for ingesta in (LATIDO_ANA_CAIDA, {}, {"resumen": LATIDO_INGESTA_CON_COMUNIDAD},
+                        {"ts": AHORA - timedelta(hours=3), **LATIDO_ANA_CAIDA}):
+            for hace_min in (121, 3 * 60, 320):      # 320 min: justo 2 h antes de lo último que llegó (03:40)
+                with self.subTest(ingesta=ingesta, hace_min=hace_min):
+                    self.assertEqual(self.texto(ingesta, _latido_comunidad(hace_min)), self.SIN_TELEFONOS)
+
+    def test_parado_por_otra_causa_la_falla_es_nuestra(self):
+        # sin el latido de la tarea, con uno viejo (la tarea no corre), o con uno que no dice que falten teléfonos
+        # (el buzón se llenó, los teléfonos mandan pero no coinciden): no se culpa a los teléfonos
+        for telefonos in (None, _latido_telefonos(hace_min=31), _latido_telefonos(sin_telefonos=False),
+                          _latido_telefonos(sin_telefonos=False, fallas=["buzon_lleno"])):
+            with self.subTest(telefonos=telefonos):
+                self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_comunidad(3 * 60), telefonos=telefonos),
+                                 self.DETENIDO)
+        # el de la tarea solo cuenta con el relevo comunitario: con el de siempre, como siempre
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_relevo(3 * 60)), self.DETENIDO)
+
+    def test_al_dia_desde_lo_ultimo_que_mandaron_dos_redes(self):
+        # la tarea escribió hace 10 min, pero lo último que mandaron dos redes es de hace 2 h y 1 min: ya no está al
+        # día (antes se esperaban otras 2 h desde la corrida)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_comunidad(10, al_dia_min=121)), self.SIN_TELEFONOS)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_comunidad(10, al_dia_min=119)), self.NO_LLEGAN)
+        # sin al_dia_en (un latido de antes), desde la corrida
+        sin_al_dia = _latido_comunidad(10)
+        del sin_al_dia["resumen"]["al_dia_en"]
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, sin_al_dia), self.NO_LLEGAN)
+
+    def test_la_linea_de_fuentes_dice_que_llegan_por_los_telefonos(self):
+        latidos = _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_comunidad(20)]
+        i = _insumos(latidos=latidos)
+        self.assertTrue(i["horas"].get("caudal_telefonos"))
+        self.assertIn("(llegan desde teléfonos con la app SIFEC)", tarea._frase_fuentes(i))
+        # con la ingesta leyendo ANA directo, o el relevo de siempre, no
+        directa = {"resumen": {"fallas": [], "caudal": 120, "alertas": 1}}   # la ingesta leyó ANA directo
+        for otros in (_latidos(ingesta=directa) + [_latido_comunidad(20)],
+                      _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_relevo(20)],
+                      _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_comunidad(10, al_dia_min=125)]):
+            with self.subTest(latidos=otros[-1]):
+                i = _insumos(latidos=otros)
+                self.assertNotIn("caudal_telefonos", i["horas"])
+                self.assertNotIn("teléfonos", tarea._frase_fuentes(i))
+        # va fuera de la huella: no hace redactar de nuevo
+        self.assertEqual(_insumos(latidos=latidos)["huella"],
+                         _insumos(latidos=_latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_relevo(20)])["huella"])
+
+    def test_reciente_con_una_fecha_sin_telefonos_no_culpa_a_ana(self):
+        # escribió hace 20 min con el reporte de ayer sin bastantes teléfonos: no está fresco, pero ANA responde
+        a_medias = _latido_comunidad(hace_min=20, fallas=["ana:2026-10-13"],
+                                     fechas={"2026-10-13": "error", "2026-10-14": "completo"})
+        for ingesta in (LATIDO_ANA_CAIDA, {}):
+            with self.subTest(ingesta=ingesta):
+                self.assertEqual(self.texto(ingesta, a_medias), self.NO_LLEGAN)
+        # el relevo de siempre con la misma falla sí dice que ANA no respondió
+        self.assertEqual(self.texto({}, _latido_relevo(hace_min=20, fallas=["ana:2026-10-13"])), self.NO_RESPONDE)
+        # pasadas las 2 h, ningún teléfono confirma
+        viejo = _latido_comunidad(hace_min=121, fallas=["ana:2026-10-13"])
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, viejo), self.SIN_TELEFONOS)
+
+    def test_con_el_reporte_de_hoy_vacio_no_se_culpa_a_nadie(self):
+        # de madrugada ANA todavía no trae nada de hoy: los teléfonos mandan el reporte vacío y la tarea lo dice
+        # (hoy_vacio). Que el relevo no esté al día no es de SIFEC ni de los teléfonos, y ANA no dejó de
+        # responder: el texto no culpa a nadie (antes, pasadas 2 h, "no pudimos leer los datos de ANA")
+        vacio = _latido_telefonos(sin_telefonos=False, hoy_vacio=True)
+        for ingesta in (LATIDO_ANA_CAIDA, {}):
+            for hace_min in (10, 3 * 60, 320):
+                with self.subTest(ingesta=ingesta, hace_min=hace_min):
+                    self.assertEqual(self.texto(ingesta, _latido_comunidad(hace_min), telefonos=vacio), self.NO_LLEGAN)
+        # con la tarea vieja o sin decirlo así, como siempre
+        for telefonos in (_latido_telefonos(hace_min=31, sin_telefonos=False, hoy_vacio=True),
+                          _latido_telefonos(sin_telefonos=False, hoy_vacio="sí"),
+                          _latido_telefonos(sin_telefonos=False, hoy_vacio=False)):
+            with self.subTest(telefonos=telefonos):
+                self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_comunidad(3 * 60), telefonos=telefonos),
+                                 self.DETENIDO)
+        # el de la PC del Perú, como siempre
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_relevo(3 * 60), telefonos=vacio), self.DETENIDO)
+
+    def test_estaciones_con_otros_niveles_de_alerta(self):
+        # dos redes mandan otros niveles de alerta para una estación de Piura (ANA se los cambió o alguien quiere
+        # dejarla sin dato): la tarea la deja sin dato y la nombra (resumen.umbrales). El titular de Piura lo dice
+        # y Piura no queda en "normal" por sus demás estaciones (antes su alerta se borraba por vieja y Piura
+        # quedaba en calma); el de Cajamarca no la nombra
+        sin_dato = _caudal("Puente Sanchez Cerro", "Piura", "PIURA", None, 1300.0, 1900.0)
+        caudales = [*CAUDALES, sin_dato]
+        latidos = _latidos() + [_latido_telefonos(sin_telefonos=False, umbrales=["Puente Sanchez Cerro (Piura)"])]
+        i = _insumos("Piura", caudales=caudales, latidos=latidos, alertas=[], rios=[])
+        self.assertEqual(i["nivel"], "sin_dato")
+        self.assertEqual(i["faltan"], [{
+            "fuente": "ana_umbrales", "afecta_nivel": True,
+            "texto": "No sabemos cómo está la estación Puente Sanchez Cerro (río Piura): llegan otros niveles de alerta "
+                     "que los que SIFEC conoce y hay que revisarlos.",
+            "corto": "estación Puente Sanchez Cerro sin datos"}])
+        titular, detalle = tarea.titular_reglas(i)
+        corto = tarea.titular_corto(i)
+        self.assertIn(i["faltan"][0]["texto"], titular)
+        self.assertIn(i["faltan"][0]["texto"], detalle)
+        self.assertIn("estación Puente Sanchez Cerro sin datos", corto)
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+            self.assertNotIn("normal", texto.lower())
+        # lo revisado sigue diciéndose en el detalle: su otra estación con nivel de alerta no lo pasa
+        self.assertIn("su río con nivel de alerta de ANA no lo pasa", detalle)
+        # dos de Piura y una de otro departamento: una sola falta con las dos
+        otra = _caudal("El Ciruelo", "Chira", "PIURA", None, 800.0, 1000.0)
+        latidos2 = _latidos() + [_latido_telefonos(sin_telefonos=False, umbrales=[
+            "Chilete (Jequetepeque)", "El Ciruelo (Chira)", "Puente Sanchez Cerro (Piura)"])]
+        [falta] = _insumos("Piura", caudales=[*caudales, otra], latidos=latidos2, alertas=[], rios=[])["faltan"]
+        self.assertEqual((falta["texto"], falta["corto"]), (
+            "No sabemos cómo están las estaciones El Ciruelo (río Chira) y Puente Sanchez Cerro (río Piura): llegan "
+            "otros niveles de alerta que los que SIFEC conoce y hay que revisarlos.", "2 estaciones sin datos"))
+        # en Cajamarca, solo la suya; con la tarea vieja o sin la lista, nada
+        c = _insumos("Cajamarca", caudales=[*caudales, otra], latidos=latidos2)
+        self.assertEqual([f["texto"] for f in c["faltan"] if f["fuente"] == "ana_umbrales"],
+                         ["No sabemos cómo está la estación Chilete (río Jequetepeque): llegan otros niveles de alerta "
+                          "que los que SIFEC conoce y hay que revisarlos."])
+        for telefonos in (_latido_telefonos(hace_min=31, sin_telefonos=False, umbrales=["Puente Sanchez Cerro (Piura)"]),
+                          _latido_telefonos(sin_telefonos=False, umbrales="Puente Sanchez Cerro (Piura)"),
+                          _latido_telefonos(sin_telefonos=False)):
+            with self.subTest(telefonos=telefonos):
+                i = _insumos("Piura", caudales=caudales, latidos=_latidos() + [telefonos], alertas=[], rios=[])
+                self.assertEqual((i["nivel"], i["faltan"]), ("normal", []))
+
+    def test_retirado_hace_tiempo_no_cuenta(self):
+        # su último latido es de mucho antes de lo último que llegó de ANA: manda lo que dice la ingesta
+        retirado = _latido_comunidad(hace_min=3 * 24 * 60)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, retirado), self.NO_RESPONDE)
+        self.assertEqual(self.texto({}, retirado), self.NO_LLEGAN)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, _latido_comunidad(hace_min=321)), self.NO_RESPONDE)
+
+    def test_en_el_titular_y_el_corto(self):
+        latidos = _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_comunidad(hace_min=3 * 60), _latido_telefonos()]
+        i = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=latidos)
+        titular, detalle = tarea.titular_reglas(i)
+        corto = tarea.titular_corto(i)
+        self.assertIn(self.SIN_TELEFONOS, titular)
+        self.assertIn(self.SIN_TELEFONOS, detalle)
+        self.assertEqual(corto, "Piura: ríos sin datos de ANA desde las 03:40; sin avisos de SENAMHI vigentes.")
+        for texto in (titular, detalle, corto):
+            for nunca in ("relevo", " pc", "computadora", "no pudimos", "responde", "servidor", "normal"):
+                self.assertNotIn(nunca, texto.lower())
+            self.assertNotIn("04:00", texto)             # la hora de su último latido no es la de lo último que llegó
+        for texto in (titular, corto):
+            self.assertEqual(tarea.validar(texto, i), texto)
+
+    def test_departamento_atrasado(self):
+        # como con el relevo detenido: si Cajamarca tenía datos cuando paró, va la hora de lo último que llegó al
+        # país con sus palabras; si ya no los tenía DIARIA_H horas antes, su fecha con lo que anotó la ingesta
+        parado = [_latido_comunidad(hace_min=3 * 60)]
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, parado[0], "Cajamarca", _ana_cajamarca("2026-10-13 18:09")),
+                         self.SIN_TELEFONOS)
+        self.assertEqual(self.texto(LATIDO_ANA_CAIDA, parado[0], "Cajamarca", ANA_DEPTO_VIEJO),
+                         f"No sabemos cómo están los ríos: {ANA_NO_ENVIA} desde el 12 oct.")
+        self.assertEqual(self.texto({}, parado[0], "Cajamarca", ANA_DEPTO_VIEJO),
+                         f"No sabemos cómo están los ríos: {SIN_LECTOR} desde el 12 oct.")
+
+    def test_corte_largo(self):
+        # sin la nota del corte largo, como con el relevo detenido: Piura tenía datos cuando paró (00:10 del 13 oct)
+        latidos = _latidos(ingesta=LATIDO_ANA_CAIDA) + [_latido_comunidad(hace_min=30 * 60), _latido_telefonos()]
+        [falta] = _insumos("Piura", caudales=[], ana=ANA_LARGA, latidos=latidos)["faltan"]
+        self.assertEqual((falta["texto"], falta["corto"]),
+                         ("No sabemos cómo están los ríos: ningún teléfono con la app SIFEC confirma los caudales de "
+                          "ANA desde las 00:10 del 13 oct.", "ríos sin datos de ANA desde las 00:10 del 13 oct"))
+        # Cajamarca ya no tenía datos cuando paró: su fecha, con lo que anotó la ingesta
+        [falta] = _insumos("Cajamarca", caudales=[], ana=ANA_LARGA, latidos=latidos, alertas=[], rios=[])["faltan"]
+        self.assertEqual(falta["texto"], f"No sabemos cómo están los ríos: {ANA_NO_ENVIA} desde el 11 oct.")
+
+    def test_huella(self):
+        # el texto de la falta va en los insumos: cambia la huella cuando cambia el texto y no mientras siga igual
+        base = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA)
+        parados = [_insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA,
+                            latidos=_latidos() + [_latido_comunidad(hace_min=m), _latido_telefonos()])
+                   for m in (3 * 60, 5 * 60)]
+        self.assertEqual(parados[0]["faltan"][0]["texto"], self.SIN_TELEFONOS)
+        self.assertEqual(parados[0]["huella"], parados[1]["huella"])
+        self.assertNotEqual(parados[0]["huella"], base["huella"])
+        fresco = _insumos("Piura", caudales=CAUDALES_VIEJOS, ana=ANA_CAIDA, latidos=_latidos() + [_latido_comunidad()])
+        self.assertEqual(fresco["huella"], base["huella"])
+
+
+# ---------------------------------------------------------------------------------------
+# Lecturas de ANA que mandaron teléfonos con la app SIFEC (caudal_actual.origen 'comunidad' y las alertas que
+# escribe el relevo comunitario, con guardar.DETALLE_COMUNIDAD): nunca "según ANA" a secas
+# ---------------------------------------------------------------------------------------
+TELEFONOS = "según lo que teléfonos con la app SIFEC leyeron de ANA"
+TELEFONOS_CORTO = "según lo que teléfonos leyeron de ANA"
+
+
+def _por_telefonos(alerta):
+    """La alerta de un río como la escribe el relevo comunitario (guardar.escribir_ana con comunidad)."""
+    return {**alerta, "detalle": alerta["detalle"] + DETALLE_COMUNIDAD}
+
+
+def _mashcon(valor, origen="comunidad"):
+    """La lectura del río vigilado (Mashcón: nivel de alerta 1,5 m y de emergencia 2 m), con su origen."""
+    c = _caudal("Mashcón", "Mashcon", "Cajamarca", valor, 1.5, 2.0, unidad="m", hora="05:00")
+    return {**c, "origen": origen}
+
+
+class TestLecturasDeTelefonos(unittest.TestCase):
+    """
+    Lo que SIFEC dice de una lectura de ANA que mandaron teléfonos con la app SIFEC (el relevo comunitario) nombra
+    a los teléfonos: SIFEC no la leyó de ANA. El río vigilado, por el origen de su lectura en caudal_actual; los
+    ríos en crecida y los muy bajos, por el detalle de su alerta. Sin origen (ANA directo, o caudal_actual todavía
+    sin esa columna), como siempre: "según ANA".
+    """
+
+    def assertSinSegunAna(self, *textos):
+        for texto in textos:
+            self.assertNotIn("según ANA", texto)
+
+    def assertValida(self, i):
+        titular, detalle = tarea.titular_reglas(i)
+        corto = tarea.titular_corto(i)
+        self.assertEqual(tarea.validar(titular, i), titular)
+        self.assertEqual(tarea.validar(corto, i), corto)
+        self.assertLessEqual(len(corto), tarea.MAX_CORTO, corto)
+        return titular, detalle, corto
+
+    def test_constantes(self):
+        self.assertEqual((tarea.SEGUN_ANA, tarea.SEGUN_TELEFONOS, tarea.SEGUN_TELEFONOS_CORTO),
+                         ("según ANA", TELEFONOS, TELEFONOS_CORTO))
+        self.assertEqual(tarea.DETALLE_COMUNIDAD, DETALLE_COMUNIDAD)
+        # el modelo sabe que no puede atribuirle a ANA a secas lo que leyeron los teléfonos
+        self.assertIn("teléfonos con la app SIFEC", tarea.SISTEMA)
+
+    def test_la_consulta_trae_el_origen_aunque_falte_la_columna(self):
+        # to_jsonb: sin la migración del relevo comunitario, caudal_actual no tiene origen y sale null (no falla)
+        self.assertEqual(_columnas(tarea.SQL_CAUDAL)[-1], "origen")
+        self.assertIn("to_jsonb(c) ->> 'origen' as origen", tarea.SQL_CAUDAL)
+        self.assertTrue(tarea.SQL_CAUDAL.endswith(" from caudal_actual c"))
+
+    def test_rio_en_crecida(self):
+        i = _insumos(alertas=(AVISO, _por_telefonos(CAUDAL_ALERTA), LLUVIA))
+        self.assertIs(i["rios_crecida"][0]["telefonos"], True)
+        titular, detalle, corto = self.assertValida(i)
+        self.assertTrue(titular.startswith(f"Cajamarca: aviso naranja de SENAMHI por lluvias, 1 río en alerta {TELEFONOS} y "
+                                           "lluvia por encima de la referencia de SENAMHI en 1 estación."), titular)
+        self.assertIn(f"1 río en alerta {TELEFONOS}", detalle)
+        # en el corto (el cuerpo del push) entra igual que con "según ANA": no se pierde el río
+        self.assertEqual(corto, f"Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta {TELEFONOS_CORTO}.")
+        self.assertIn(f"Río que pasó su nivel de alerta {TELEFONOS} (Chilete (Jequetepeque)): ", tarea.hechos(i))
+        self.assertSinSegunAna(titular, detalle, corto, tarea.hechos(i))
+        # ANA directo: como siempre, y sin la marca en los insumos (la misma huella de antes)
+        i = _insumos()
+        self.assertNotIn("telefonos", i["rios_crecida"][0])
+        self.assertIn("1 río en alerta según ANA", tarea.titular_reglas(i)[0])
+        self.assertEqual(tarea.titular_corto(i), "Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta según ANA.")
+
+    def test_rio_lejos_de_la_ciudad(self):
+        i = _insumos("Ucayali", alertas=[_por_telefonos(ATALAYA)])
+        km = i["rios_crecida"][0]["km"]
+        titular, detalle, corto = self.assertValida(i)
+        # la fuente va al final: "leyeron de ANA en Atalaya" diría que los teléfonos estaban en Atalaya
+        self.assertTrue(titular.startswith(f"Ucayali: río Ucayali en alerta en Atalaya, a {km} km de Pucallpa, {TELEFONOS}."),
+                        titular)
+        self.assertEqual(corto, f"Ucayali: río Ucayali en alerta, a {km} km de Pucallpa, {TELEFONOS_CORTO}.")
+        self.assertSinSegunAna(titular, detalle, corto, tarea.hechos(i))
+        dos = [_por_telefonos(ATALAYA), _por_telefonos({**ATALAYA, "referencia": "Puerto Breu (Yurúa)"})]
+        i = _insumos("Ucayali", alertas=dos)
+        self.assertIn(f"2 ríos en alerta en otras partes de Ucayali, {TELEFONOS}", tarea.titular_reglas(i)[0])
+        self.assertIn(f"2 ríos en alerta en otras partes de Ucayali, {TELEFONOS_CORTO}", tarea.titular_corto(i))
+        # uno de los dos llegó desde teléfonos: en la duda, no se dice que SIFEC los leyó de ANA
+        i = _insumos("Ucayali", alertas=[ATALAYA, dos[1]])
+        self.assertIn(f"2 ríos en alerta en otras partes de Ucayali, {TELEFONOS}", tarea.titular_reglas(i)[0])
+
+    def test_rio_muy_bajo(self):
+        i = _insumos("Loreto", alertas=[_por_telefonos(NIVEL_BAJO)])
+        self.assertIs(i["rios_bajos"][0]["telefonos"], True)
+        titular, detalle, corto = self.assertValida(i)
+        self.assertTrue(titular.startswith(f"Loreto: 1 río muy bajo {TELEFONOS}."), titular)
+        self.assertIn(f"1 río muy bajo {TELEFONOS_CORTO}", corto)
+        self.assertIn(f"Río muy bajo (vaciante) {TELEFONOS} (Santa María de Nanay (Nanay)): ", tarea.hechos(i))
+        self.assertSinSegunAna(titular, detalle, corto, tarea.hechos(i))
+        self.assertNotIn("telefonos", _insumos("Loreto", alertas=[NIVEL_BAJO])["rios_bajos"][0])
+
+    def test_rio_vigilado(self):
+        sin_otras = [{**RIOS[0], "avisos_lluvia": []}]
+        casos = (
+            (2.1, "emergencia", f"pasó su nivel de emergencia {TELEFONOS}: lleva 2,1 m y el nivel de emergencia es 2 m",
+             f"Río Mashcón pasó su nivel de emergencia {TELEFONOS_CORTO}"),
+            (1.7, "alerta", f"pasó su nivel de alerta {TELEFONOS}: lleva 1,7 m y el nivel de alerta es 1,5 m",
+             f"Río Mashcón pasó su nivel de alerta {TELEFONOS_CORTO}"),
+            (1.2, "atentos", f"está cerca de su nivel de alerta {TELEFONOS} (lleva 1,2 m; el nivel de alerta de ANA es "
+                             "1,5 m; 'cerca' es un criterio de SIFEC)",
+             f"Río Mashcón está cerca de su nivel de alerta {TELEFONOS_CORTO}"),
+        )
+        for valor, nivel, senal, rio_corto in casos:
+            with self.subTest(nivel=nivel):
+                i = _insumos(alertas=[], caudales=[_mashcon(valor)], rios=sin_otras)
+                rio = i["rio_vigilado"]
+                self.assertEqual((rio["nivel"], rio["senales"], rio.get("telefonos")), (nivel, [senal], True))
+                titular, detalle, corto = self.assertValida(i)
+                self.assertTrue(titular.startswith(f"Cajamarca: Río Mashcón {senal}."), titular)
+                self.assertEqual(corto, f"Cajamarca: {rio_corto}.")
+                self.assertIn(f"Río vigilado Río Mashcón: nivel {nivel}: {senal}", tarea.hechos(i))
+                self.assertSinSegunAna(titular, detalle, corto, tarea.hechos(i))
+        # con una alerta de menor nivel, su frase va primero también en el corto
+        i = _insumos(alertas=[AVISO_AMARILLO], caudales=[_mashcon(2.1)], rios=sin_otras)
+        self.assertTrue(tarea.titular_corto(i).startswith(f"Cajamarca: Río Mashcón pasó su nivel de emergencia {TELEFONOS_CORTO}"))
+        # ANA directo (origen null o caudal_actual sin la columna): como siempre, y la misma huella de antes
+        for c in (_mashcon(1.7, origen=None), _caudal("Mashcón", "Mashcon", "Cajamarca", 1.7, 1.5, 2.0, unidad="m",
+                                                      hora="05:00")):
+            with self.subTest(c=c):
+                rio = _insumos(alertas=[], caudales=[c], rios=sin_otras)["rio_vigilado"]
+                self.assertEqual(rio["senales"], ["pasó su nivel de alerta según ANA: lleva 1,7 m y el nivel de alerta es 1,5 m"])
+                self.assertNotIn("telefonos", rio)
+        # tranquilo según los teléfonos: sin señal del río, nada que nombrar
+        rio = _insumos(alertas=[], caudales=[_mashcon(0.13)], rios=sin_otras)["rio_vigilado"]
+        self.assertEqual((rio["nivel"], rio["senales"]), ("sin_senales", []))
+        self.assertNotIn("telefonos", rio)
+
+    def test_el_modelo_no_puede_decir_segun_ana(self):
+        i = _insumos(alertas=(AVISO, _por_telefonos(CAUDAL_ALERTA), LLUVIA))
+        for texto in ("Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta según ANA.",
+                      "Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta según ANA, leído por teléfonos.",
+                      "Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta (ANA)."):
+            with self.subTest(texto=texto), self.assertRaises(tarea.RespuestaInvalida) as ctx:
+                tarea.validar(texto, i)
+            self.assertIn("teléfonos", str(ctx.exception))
+        bien = f"Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta {TELEFONOS}."
+        self.assertEqual(tarea.validar(bien, i), bien)
+        # el río vigilado de los teléfonos, igual
+        i = _insumos(alertas=[], caudales=[_mashcon(1.7)], rios=[{**RIOS[0], "avisos_lluvia": []}])
+        with self.assertRaises(tarea.RespuestaInvalida):
+            tarea.validar("Cajamarca: el río Mashcón pasó su nivel de alerta según ANA.", i)
+        # con ANA directo, sí
+        texto = "Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta según ANA."
+        self.assertEqual(tarea.validar(texto, _insumos()), texto)
 
 
 # ---------------------------------------------------------------------------------------
