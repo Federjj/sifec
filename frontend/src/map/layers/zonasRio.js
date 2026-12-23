@@ -5,7 +5,7 @@ import {
   getUltimaLecturaCaudal, getZonasRio,
 } from "@/lib/queries";
 import { ultimaLecturaCaudal } from "@/lib/consultasRio";
-import { FRASES_RIO_PAIS, textoRio } from "@/lib/lenguaje";
+import { DESDE_TELEFONOS, FRASES_RIO_PAIS, deTelefonos, fuenteLectura, textoRio } from "@/lib/lenguaje";
 import { caudalDelRio, estadoZona, notaZonas, tituloZona, ultimasSinFila } from "@/lib/zonaRio";
 import {
   GEOMETRIAS, SENAMHI_CERCA_KM, ZONAS_DESDE, aLatLngs, aligerar, avisosDe, azulPorSenamhi, cajaConMargen, cajasSeCruzan, emparejarCauces, enVista, esFuerte,
@@ -104,17 +104,18 @@ function senalYAccion(est) {
   return { aviso, principal, accion, t };
 }
 
-// Popup del aura de un río del país: la señal que manda (ANA o el aviso de SENAMHI) y qué es el aura.
+// Popup del aura de un río del país: la señal que manda (ANA o el aviso de SENAMHI) y qué es el aura. La
+// lectura que mandaron teléfonos con la app SIFEC lo dice ("En alerta (ANA, desde teléfonos con la app SIFEC)").
 function popupAura(rio, est) {
   const { fila } = rio;
   const { cauce, peor } = est;
   const { aviso, principal, accion, t } = senalYAccion(est);
   return popupHtml({
     title: fila.nombre,
-    meta: [aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI)` : `${t?.etiqueta ?? "Sin estación de ANA"} (ANA)`, peor ? `Estación ${peor.estacion}` : null, fila.departamento],
+    meta: [aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI)` : `${t?.etiqueta ?? "Sin estación de ANA"} (${fuenteLectura(peor)})`, peor ? `Estación ${peor.estacion}` : null, fila.departamento],
     resumen: principal ? `${principal.titulo}. ${principal.texto}` : null,
     nota: [
-      aviso && t ? `Última medición de ANA: ${t.frase}` : null,
+      aviso && t ? `Última medición de ANA${deTelefonos(peor) ? ` (${DESDE_TELEFONOS})` : ""}: ${t.frase}` : null,
       accion,
       "El aura marca el cauce que hay que vigilar, no hasta dónde llegaría el agua. Al acercarte (zoom 13) se ve la franja de atención junto al río y, si SIFEC las estimó con el relieve, las zonas que podría afectar.",
       `Trazo del río: ${fila.fuente}.`,
@@ -132,7 +133,7 @@ function popupFranja(rio, est, anchoM) {
   const { aviso, principal, accion, t } = senalYAccion(est);
   return popupHtml({
     title: `Franja de atención · ${minuscula(fila.nombre)}`,
-    meta: [aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI)` : `${t?.etiqueta ?? "Sin estación de ANA"} (ANA)`, peor ? `Estación ${peor.estacion}` : null, fila.departamento],
+    meta: [aviso ? `Aviso hidrológico ${cauce.color} (SENAMHI)` : `${t?.etiqueta ?? "Sin estación de ANA"} (${fuenteLectura(peor)})`, peor ? `Estación ${peor.estacion}` : null, fila.departamento],
     resumen: principal ? `${principal.titulo}. ${principal.texto}` : null,
     nota: [
       accion,

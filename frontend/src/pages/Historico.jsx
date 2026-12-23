@@ -26,7 +26,7 @@ import {
   unirLecturas,
   validarParametros,
 } from "@/lib/historico";
-import { estadoConFrase, nombreEstacion, textoRio } from "@/lib/lenguaje";
+import { estadoConFrase, fuenteLectura, fuenteSerie, nombreEstacion, textoRio } from "@/lib/lenguaje";
 import { cifra } from "@/lib/formato";
 import { cn } from "@/lib/utils";
 
@@ -187,7 +187,8 @@ export default function Historico() {
               { titulo: "umbral_emergencia", valor: "umbral_emergencia" },
               { titulo: "tendencia", valor: "tendencia" },
               { titulo: "estado", valor: "estado" },
-              { titulo: "fuente", valor: () => "ANA" },
+              // la que mandaron teléfonos con la app SIFEC lo dice (lib/lenguaje.js fuenteLectura)
+              { titulo: "fuente", valor: (f) => fuenteLectura(f) },
             ],
             estado.datos.filter((f) => instanteCaudal(f) >= vista.desde.ms)
           )
@@ -355,7 +356,7 @@ export default function Historico() {
                 <Download aria-hidden="true" />
                 Descargar CSV
               </Button>
-              <span className="text-xs text-muted-foreground">Fuente: {q.tipo === "rio" ? "ANA" : "SENAMHI"} · horas de Perú · guardado por SIFEC</span>
+              <span className="text-xs text-muted-foreground">Fuente: {q.tipo === "rio" ? fuenteSerie(estado.datos) : "SENAMHI"} · horas de Perú · guardado por SIFEC</span>
             </div>
             <table className="mt-4 w-full border-separate border-spacing-0 text-left text-[13px] leading-5">
               <caption className="sr-only">Lecturas del rango elegido, de la más nueva a la más vieja</caption>

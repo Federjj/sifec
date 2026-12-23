@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lineaEstado } from "./lineaEstado.js";
+import { fallasDeSalud, saludDeLatidos } from "./salud.js";
 
 const HOY = "2026-12-18";
 const A_LAS = (hhmm, dia = HOY) => `${dia}T${hhmm}:00-05:00`;
@@ -58,6 +59,30 @@ test("el relevo de ANA detenido: la falla es de SIFEC, no 'ANA no respondió'", 
   });
   // con el worker detenido manda "Sin actualizar"
   assert.equal(lineaEstado({ actualizado: A_LAS("15:10"), desactualizado: true, fallasFuentes: [{ codigo: "relevo" }] }, HOY).tipo, "atrasado");
+});
+
+test("el relevo comunitario detenido: ningún teléfono confirma los caudales de ANA, nunca una PC ni un relevo", () => {
+  // la falla de lib/salud.js: los teléfonos con la app SIFEC confirmaron los caudales de ANA por última vez a las 12:00
+  // y la tarea del relevo comunitario dice que hoy faltan teléfonos
+  const ahora = Date.parse(A_LAS("19:00"));
+  const hace = (h) => new Date(ahora - h * 3_600_000).toISOString();
+  const salud = saludDeLatidos(
+    [
+      { servicio: "ana", ts: hace(7), resumen: { fallas: [], caudal: 120, fuente: "comunidad" } },
+      { servicio: "ana_comunidad", ts: hace(0.1), resumen: { fallas: [], sin_telefonos: true } },
+    ],
+    ahora
+  );
+  const fallasFuentes = fallasDeSalud(salud, { anaUltima: hace(7), atrasada: true, hoy: HOY });
+  assert.deepEqual(fallasFuentes.map((f) => [f.codigo, f.comunidad]), [["relevo", true]]);
+  const l = lineaEstado({ actualizado: A_LAS("18:48"), fallasFuentes }, HOY);
+  assert.deepEqual(l, { tipo: "ana", texto: "Actualizado 18:48 · ningún teléfono confirma los caudales de ANA" });
+  assert.doesNotMatch(l.texto, /SIFEC no|relevo|\bPC\b/);
+  // en un corte largo, igual que el relevo detenido; con el worker detenido manda "Sin actualizar"
+  assert.equal(lineaEstado({ actualizado: A_LAS("23:23"), anaLarga: true, fallasFuentes }, HOY).texto, "Actualizado 23:23 · ningún teléfono confirma los caudales de ANA");
+  assert.equal(lineaEstado({ actualizado: A_LAS("15:10"), desactualizado: true, fallasFuentes }, HOY).tipo, "atrasado");
+  // sin la marca de la comunidad, el relevo detenido de siempre
+  assert.equal(lineaEstado({ actualizado: A_LAS("18:48"), fallasFuentes: [{ codigo: "relevo" }] }, HOY).texto, "Actualizado 18:48 · SIFEC no actualiza los ríos de ANA");
 });
 
 test("corte largo de ANA: 'sin caudales de ANA', sin decir de quién es la falla", () => {

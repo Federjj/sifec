@@ -8,7 +8,10 @@ import {
   caudalesNoLlegan,
   capturaMasNueva,
   CADENCIA_MIN,
+  FUENTE_COMUNIDAD,
+  NOTA_COMUNIDAD,
   RELEVO_VIEJO_H,
+  SIN_TELEFONOS,
   VENTANA_CON_DATO_H,
   VENTANA_MEDIDOS_H,
   coberturaRios,
@@ -17,19 +20,26 @@ import {
   edadHoras,
   estadoLector,
   fallasDeSalud,
+  faltanTelefonos,
   frescura,
+  hoyVacio,
   lecturaMasNueva,
   lectorAnaConocido,
   lectorFalla,
   lectorSinAna,
   lectorSinConfirmar,
   momentoLectura,
+  notaCaudalesComunidad,
   relevoAlDia,
+  relevoComunidad,
   relevoDetenido,
   saludDeLatidos,
   textoCorteLargo,
   textoFalla,
+  textoUmbrales,
+  tsRelevo,
   ultimaLecturaPais,
+  umbralesPorRevisar,
 } from "./salud.js";
 
 // 18-12-2026 a las 19:55 de Lima (00:55 del 19 en UTC), como en el latido real de esa noche
@@ -638,4 +648,242 @@ test("lectorSinAna: solo quien anotó que ANA no respondió (titular.py _motivo_
   // como fallasDeSalud: la falla 'ana' sale con ANA atrasada y ese lector
   assert.deepEqual(fallasDeSalud({ ingesta: falla, ana: l() }, { anaUltima: "2026-12-22T09:00:00Z", atrasada: true, hoy: "2026-12-22" }), []);
   assert.deepEqual(fallasDeSalud({ ingesta: falla }, { anaUltima: "2026-12-22T09:00:00Z", atrasada: true, hoy: "2026-12-22" }).map((f) => f.codigo), ["ana"]);
+});
+
+// El relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py): escribe el mismo latido 'ana', con
+// resumen.fuente "comunidad", solo cuando pasó a la base los caudales de ANA que confirmaron los teléfonos con la
+// app SIFEC en el Perú. Las reglas del latido son las del relevo (al día, detenido); cambian las palabras.
+const comunidad = (min, fallas = []) => ({ servicio: "ana", ts: hace(min), resumen: { fallas, caudal: 120, fuente: "comunidad" } });
+// el latido 'ana' del relevo comunitario con al_dia_en: lo último que mandaron dos redes distintas
+const comunidadAlDia = (min, alDiaMin, fallas = []) => ({ ...comunidad(min, fallas), resumen: { ...comunidad(min, fallas).resumen, al_dia_en: hace(alDiaMin) } });
+// el latido de la tarea del relevo comunitario ('ana_comunidad', cada 10 min): si hoy faltan teléfonos
+const telefonos = (min = 5, sin = true) => ({ servicio: "ana_comunidad", ts: hace(min), resumen: { fallas: [], sin_telefonos: sin } });
+
+test("saludDeLatidos: el latido 'ana' del relevo comunitario lleva su fuente; sin ella, como siempre", () => {
+  assert.equal(FUENTE_COMUNIDAD, "comunidad"); // relevo_comunidad.py FUENTE
+  const s = saludDeLatidos([comunidad(30), ingesta(5)], AHORA);
+  assert.equal(s.ana.fuente, "comunidad");
+  assert.equal(relevoComunidad(s), true);
+  assert.equal(relevoAlDia(s), true);
+  // viejo a las 2 h, como el del relevo (titular.py LATIDO_VIEJO_H)
+  assert.equal(saludDeLatidos([comunidad(119)], AHORA).ana.viejo, false);
+  assert.equal(saludDeLatidos([comunidad(121)], AHORA).ana.viejo, true);
+  // la PC del Perú (sin fuente): la misma forma de siempre, y no es el relevo comunitario
+  const pc = saludDeLatidos([relevo(30)], AHORA);
+  assert.deepEqual(Object.keys(pc.ana).sort(), ["desde", "fallas", "ok", "ts", "viejo"]);
+  assert.equal(relevoComunidad(pc), false);
+  assert.equal(relevoComunidad(saludDeLatidos(LATIDOS, AHORA)), false);
+  assert.equal(relevoComunidad(null), false);
+  // una fuente que no es un texto no cuenta
+  for (const fuente of [1, "", null, { nombre: "comunidad" }]) {
+    assert.equal(saludDeLatidos([{ servicio: "ana", ts: hace(30), resumen: { fallas: [], fuente } }], AHORA).ana.fuente, undefined);
+  }
+});
+
+test("saludDeLatidos: el relevo comunitario se mide desde su al_dia_en; la tarea dice si faltan teléfonos", () => {
+  // escribió hace 10 min, pero lo último que mandaron dos redes es de hace 2 h y 1 min: viejo (antes, 2 h más)
+  const s = saludDeLatidos([comunidadAlDia(10, 121)], AHORA);
+  assert.equal(s.ana.viejo, true);
+  assert.equal(s.ana.alDia, hace(121));
+  assert.equal(s.ana.desde, hace(121));
+  assert.equal(tsRelevo(s), hace(121));
+  assert.equal(relevoAlDia(s), false);
+  assert.equal(saludDeLatidos([comunidadAlDia(10, 119)], AHORA).ana.viejo, false);
+  // sin zona horaria no se sabe a qué hora es: desde su corrida, como un latido de antes
+  const sinZona = saludDeLatidos([{ ...comunidad(10), resumen: { ...comunidad(10).resumen, al_dia_en: "2026-12-18T10:00:00" } }], AHORA);
+  assert.equal(sinZona.ana.alDia, undefined);
+  assert.equal(sinZona.ana.viejo, false);
+  assert.equal(tsRelevo(sinZona), hace(10));
+  // el de la PC del Perú no la usa
+  const pc = saludDeLatidos([{ ...relevo(10), resumen: { ...relevo(10).resumen, al_dia_en: hace(300) } }], AHORA);
+  assert.equal(pc.ana.alDia, undefined);
+  assert.equal(pc.ana.viejo, false);
+  assert.equal(tsRelevo(null), null);
+  // la tarea corre cada 10 min: vieja pasados 30, como su LATIDO_VIVO_MIN (relevo_comunidad.py)
+  assert.equal(CADENCIA_MIN.ana_comunidad, 10);
+  assert.equal(saludDeLatidos([telefonos(30)], AHORA).ana_comunidad.viejo, false);
+  assert.equal(saludDeLatidos([telefonos(31)], AHORA).ana_comunidad.viejo, true);
+  assert.equal(saludDeLatidos([telefonos()], AHORA).ana_comunidad.sinTelefonos, true);
+  for (const sin of [false, "sí", 1, null]) {
+    assert.equal(saludDeLatidos([telefonos(5, sin)], AHORA).ana_comunidad.sinTelefonos, false);
+  }
+});
+
+test("faltanTelefonos: solo con el relevo comunitario y su tarea al día diciendo que faltan", () => {
+  assert.equal(faltanTelefonos(saludDeLatidos([comunidad(7 * 60), telefonos()], AHORA)), true);
+  for (const filas of [
+    [comunidad(7 * 60)], // sin el latido de la tarea
+    [comunidad(7 * 60), telefonos(31)], // la tarea no corre
+    [comunidad(7 * 60), telefonos(5, false)], // el buzón se llenó o los teléfonos no coinciden
+    [relevo(7 * 60), telefonos()], // la PC del Perú
+    [telefonos()],
+  ]) {
+    assert.equal(faltanTelefonos(saludDeLatidos(filas, AHORA)), false);
+  }
+  assert.equal(faltanTelefonos(null), false);
+});
+
+// la tarea del relevo comunitario con más cosas en su resumen: el reporte de hoy más reciente vino vacío
+// (hoy_vacio) o las estaciones a las que les llegan otros niveles de alerta (umbrales)
+const telefonosCon = (min, resumen) => ({ servicio: "ana_comunidad", ts: hace(min), resumen: { fallas: [], sin_telefonos: false, ...resumen } });
+
+test("hoyVacio: con el reporte de hoy vacío, el relevo comunitario que no está al día no culpa a nadie (titular.py _motivo_ana)", () => {
+  // de madrugada ANA todavía no trae nada de hoy: la ingesta de Railway no llega a ANA y el relevo no escribe hace 3 h
+  const s = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidad(3 * 60), telefonosCon(5, { hoy_vacio: true })], AHORA);
+  assert.equal(s.ana_comunidad.hoyVacio, true);
+  assert.equal(hoyVacio(s), true);
+  assert.equal(relevoDetenido(s, hace(3 * 60)), false);
+  assert.equal(lectorSinAna(s), null);
+  // ni "SIFEC no actualiza...", ni "Ningún teléfono...", ni "ANA no respondió..." (antes, pasadas 2 h, SIFEC detenido)
+  assert.deepEqual(fallasDeSalud(s, { anaUltima: hace(5 * 60), atrasada: true, hoy: HOY }), []);
+  // con la tarea vieja, sin decirlo así o con la PC del Perú: como siempre
+  for (const filas of [
+    [comunidad(3 * 60), telefonosCon(31, { hoy_vacio: true })],
+    [comunidad(3 * 60), telefonosCon(5, { hoy_vacio: "sí" })],
+    [comunidad(3 * 60), telefonosCon(5, {})],
+    [relevo(3 * 60), telefonosCon(5, { hoy_vacio: true })],
+  ]) {
+    const t = saludDeLatidos(filas, AHORA);
+    assert.equal(hoyVacio(t), false);
+    assert.equal(relevoDetenido(t, hace(3 * 60)), true);
+  }
+  assert.equal(hoyVacio(null), false);
+});
+
+test("fallasDeSalud: las estaciones a las que les llegan otros niveles de alerta se nombran (titular.py _falta_umbrales)", () => {
+  // la tarea del relevo comunitario las deja sin dato hasta revisarlas: las mismas palabras del titular
+  const s = saludDeLatidos([comunidad(20), telefonosCon(5, { fallas: ["umbrales"], umbrales: ["Biavo (Biavo)", 3, "Pucallpa (Ucayali)"] })], AHORA);
+  assert.deepEqual(s.ana_comunidad.umbrales, ["Biavo (Biavo)", "Pucallpa (Ucayali)"]);
+  assert.deepEqual(umbralesPorRevisar(s), ["Biavo (Biavo)", "Pucallpa (Ucayali)"]);
+  assert.deepEqual(
+    fallasDeSalud(s, { hoy: HOY }).map((x) => [x.servicio, x.codigo, x.fuente, x.texto]),
+    [
+      [
+        "ana_comunidad",
+        "umbrales",
+        "SIFEC",
+        "No sabemos cómo están las estaciones Biavo (río Biavo) y Pucallpa (río Ucayali): llegan otros niveles de alerta que los que SIFEC conoce y hay que revisarlos.",
+      ],
+    ]
+  );
+  assert.equal(
+    textoUmbrales(["Biavo (Biavo)"]),
+    "No sabemos cómo está la estación Biavo (río Biavo): llegan otros niveles de alerta que los que SIFEC conoce y hay que revisarlos."
+  );
+  assert.equal(
+    textoUmbrales(["A (a)", "B", "C (c)"]),
+    "No sabemos cómo están las estaciones A (río a), B y C (río c): llegan otros niveles de alerta que los que SIFEC conoce y hay que revisarlos."
+  );
+  // sin tecnicismos ni decir que ANA los cambió (SIFEC no lo pudo comprobar)
+  assert.doesNotMatch(textoUmbrales(["Biavo (Biavo)"]), /umbral|relevo|\bIP\b|servidor|ANA cambi/i);
+  // con la tarea vieja, sin la lista o sin su latido: nada
+  for (const filas of [
+    [comunidad(20), telefonosCon(31, { umbrales: ["Biavo (Biavo)"] })],
+    [comunidad(20), telefonosCon(5, { umbrales: "Biavo (Biavo)" })],
+    [comunidad(20), telefonosCon(5, {})],
+    [comunidad(20)],
+  ]) {
+    const t = saludDeLatidos(filas, AHORA);
+    assert.deepEqual(umbralesPorRevisar(t), []);
+    assert.deepEqual(fallasDeSalud(t, { hoy: HOY }), []);
+  }
+  assert.deepEqual(umbralesPorRevisar(null), []);
+});
+
+test("fallasDeSalud: el relevo comunitario detenido por otra causa es una falla nuestra", () => {
+  // la tarea no corre, o corre y no dice que falten teléfonos (el buzón se llenó, no coinciden): no se culpa a los teléfonos
+  for (const extra of [[], [telefonos(31)], [telefonos(5, false)]]) {
+    const s = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidad(7 * 60), ...extra], AHORA);
+    assert.deepEqual(
+      fallasDeSalud(s, { anaUltima: hace(7 * 60), atrasada: true, hoy: HOY }).map((x) => [x.codigo, x.texto, x.comunidad]),
+      [["relevo", "SIFEC no actualiza los ríos de ANA desde las 12:55.", undefined]]
+    );
+  }
+  // escribió hace 10 min pero lo último de dos redes es de hace 7 h: detenido desde entonces
+  const alDia = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidadAlDia(10, 7 * 60), telefonos()], AHORA);
+  assert.equal(relevoDetenido(alDia, hace(7 * 60)), true);
+  assert.deepEqual(
+    fallasDeSalud(alDia, { atrasada: true, hoy: HOY }).map((x) => [x.codigo, x.texto, x.desde]),
+    [["relevo", "Ningún teléfono con la app SIFEC confirma los caudales de ANA desde las 12:55.", hace(7 * 60)]]
+  );
+});
+
+test("fallasDeSalud: el relevo comunitario detenido dice desde cuándo ningún teléfono confirma los caudales de ANA", () => {
+  // los teléfonos confirmaron por última vez a las 12:55 y la ingesta de Railway, que vuelve a consultar a ANA, no
+  // llega; la tarea del relevo comunitario dice que hoy faltan teléfonos
+  const s = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidad(7 * 60), telefonos()], AHORA);
+  const f = fallasDeSalud(s, { anaUltima: hace(7 * 60), atrasada: true, hoy: HOY });
+  assert.deepEqual(
+    f.map(({ servicio, codigo, texto, comunidad: c }) => ({ servicio, codigo, texto, comunidad: c })),
+    [{ servicio: "ingesta", codigo: "relevo", texto: "Ningún teléfono con la app SIFEC confirma los caudales de ANA desde las 12:55.", comunidad: true }]
+  );
+  assert.equal(SIN_TELEFONOS, "ningún teléfono con la app SIFEC confirma los caudales de ANA"); // titular.py SIN_TELEFONOS
+  // nunca que la falla es de SIFEC, de una PC o de un relevo detenido, ni que ANA no respondió
+  assert.ok(!f.some((x) => /SIFEC no|relevo|\bPC\b|ANA no respondió/.test(x.texto)));
+  // la hora es la de lo último que llegó (ts_captura), como con el relevo
+  const g = fallasDeSalud(saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidad(7 * 60 - 40), telefonos()], AHORA), {
+    anaUltima: hace(7 * 60),
+    anaCaptura: hace(7 * 60 - 40),
+    atrasada: true,
+    hoy: HOY,
+  });
+  assert.deepEqual(g.map((x) => [x.codigo, x.texto, x.desde]), [["relevo", "Ningún teléfono con la app SIFEC confirma los caudales de ANA desde las 13:35.", hace(7 * 60 - 40)]]);
+  // alguien trajo datos más de 2 h después (la ingesta lee ANA directo otra vez): ya no era el que los traía
+  assert.deepEqual(fallasDeSalud(s, { anaUltima: hace(60), atrasada: anaAtrasada(s, hace(60), AHORA), hoy: HOY }), []);
+  // en un corte largo, como el relevo detenido: no se dice como corte largo
+  const largo = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidad(31 * 60), telefonos()], AHORA);
+  assert.deepEqual(
+    fallasDeSalud(largo, { anaUltima: hace(31 * 60), atrasada: true, hoy: HOY, ahora: AHORA }).map((x) => [x.codigo, x.texto]),
+    [["relevo", "Ningún teléfono con la app SIFEC confirma los caudales de ANA desde ayer a las 12:55."]]
+  );
+  assert.equal(anaEnCorteLargo(largo, { ultimaPais: hace(31 * 60), atrasada: true, ahora: AHORA }), false);
+  // con la ingesta detenida también, los ríos son de los teléfonos: lo que deja de llegar es la lluvia de 24 h
+  const ambos = saludDeLatidos([...LATIDOS.filter((l) => l.servicio !== "ingesta"), ingesta(8 * 60), comunidad(7 * 60), telefonos()], AHORA);
+  assert.deepEqual(
+    fallasDeSalud(ambos, { anaUltima: hace(7 * 60), atrasada: true, hoy: HOY }).filter((x) => x.servicio === "ingesta").map((x) => x.codigo),
+    ["lluvia24h", "relevo"]
+  );
+  // la PC del Perú detenida: como hoy
+  const pc = fallasDeSalud(saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), relevo(7 * 60)], AHORA), { anaUltima: hace(7 * 60), atrasada: true, hoy: HOY });
+  assert.deepEqual(pc.map((x) => [x.codigo, x.texto, x.comunidad]), [["relevo", "SIFEC no actualiza los ríos de ANA desde las 12:55.", undefined]]);
+});
+
+test("lectorSinAna: con el relevo comunitario al día no se culpa a ANA (titular.py _motivo_ana)", () => {
+  // sus fallas son fechas que no mandaron bastantes teléfonos, no que ANA no respondiera; la ingesta de Railway que
+  // la consulta igual no llega a ANA
+  const conFalla = saludDeLatidos([comunidad(30, ["ana:2026-12-17"]), ingesta(5, ["ana:2026-12-18"])], AHORA);
+  assert.equal(lectorSinAna(conFalla), null);
+  assert.deepEqual(fallasDeSalud(conFalla, { anaUltima: hace(300), atrasada: true, hoy: HOY, ahora: AHORA }), []);
+  assert.equal(lectorSinAna(saludDeLatidos([comunidad(30), ingesta(5, ["ana:2026-12-18"])], AHORA)), null);
+  // detenido no cuenta: la ingesta al día que anotó la falla de ANA, sí
+  const viejo = saludDeLatidos([comunidad(3 * 24 * 60), ingesta(5, ["ana:2026-12-18"])], AHORA);
+  assert.equal(lectorSinAna(viejo), viejo.ingesta);
+  // la PC del Perú al día con la falla de ANA: como hoy
+  const pc = saludDeLatidos([relevo(30, ["ana:2026-12-18"])], AHORA);
+  assert.equal(lectorSinAna(pc), pc.ana);
+});
+
+test("notaCaudalesComunidad (la nota de Fuentes): de dónde llegan los caudales de ANA con el relevo comunitario; sin él, nada", () => {
+  assert.equal(
+    NOTA_COMUNIDAD,
+    "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo si llega igual desde al menos dos redes de internet distintas."
+  );
+  // se cuentan redes, no conexiones (dos teléfonos de la misma red son una), y sin tecnicismos
+  assert.doesNotMatch(NOTA_COMUNIDAD, /relevo|\bPC\b|\bIP\b|servidor|conexi/i);
+  // al día, con o sin fallas y aunque ANA no publique nada nuevo
+  assert.equal(notaCaudalesComunidad(saludDeLatidos([comunidad(30)], AHORA)), NOTA_COMUNIDAD);
+  assert.equal(notaCaudalesComunidad(saludDeLatidos([comunidad(30, ["ana:2026-12-17"])], AHORA), { llegoAna: hace(300), atrasada: true }), NOTA_COMUNIDAD);
+  // detenido cuando todavía los traía, con ANA atrasada (lo que fallasDeSalud dice con "ningún teléfono..."): la
+  // nota dice de qué teléfonos se habla
+  const parado = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidad(7 * 60)], AHORA);
+  assert.equal(notaCaudalesComunidad(parado, { llegoAna: hace(7 * 60), atrasada: true }), NOTA_COMUNIDAD);
+  // sin el atraso decidido (los caudales cargan) o si otro trajo datos después: nada
+  assert.equal(notaCaudalesComunidad(parado, { llegoAna: hace(7 * 60), atrasada: false }), null);
+  assert.equal(notaCaudalesComunidad(parado), null);
+  assert.equal(notaCaudalesComunidad(parado, { llegoAna: hace(60), atrasada: true }), null);
+  // sin latido de la comunidad (la PC del Perú, al día o detenida, solo la ingesta o nada): como hoy
+  for (const filas of [[relevo(30)], [relevo(7 * 60)], LATIDOS, []]) {
+    assert.equal(notaCaudalesComunidad(saludDeLatidos(filas, AHORA), { llegoAna: hace(7 * 60), atrasada: true }), null);
+  }
+  assert.equal(notaCaudalesComunidad(null), null);
 });

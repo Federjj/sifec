@@ -706,6 +706,7 @@ export default function Mapa({
             cambios={cambios}
             dondeGuarda={dondeGuarda}
             estados={estados}
+            notaRios={p.notaComunidad ?? null}
             onToggle={toggle}
             onOpcion={elegir}
             onRestablecer={restablecer}

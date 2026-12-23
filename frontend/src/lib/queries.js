@@ -1,6 +1,6 @@
 import { supabase } from "./supabaseClient";
 import { partirFEN } from "@/lib/fen";
-import { cache, cached, faltaColumna, filas, siExiste, todas, vigente } from "./consultaCache";
+import { cache, cached, conColumnaOpcional, faltaColumna, filas, siExiste, todas, vigente } from "./consultaCache";
 import { ESPERA_VERIFICAR_MS, MARGEN_RELOJ_MS, buscarEnviado, esErrorDeRed, espera, puntoDeEwkt } from "./red";
 import { buscarNuevo } from "./envio";
 
@@ -22,14 +22,13 @@ export function getEstaciones() {
 
 // Última lectura de cada estación, de ayer u hoy (vista caudal_actual; lectura_caudal
 // es el historial). ts_captura: cuándo llegó a SIFEC (lib/salud.js capturaMasNueva, la hora del
-// relevo de ANA detenido, como titular.py ana_desde).
+// relevo de ANA detenido, como titular.py ana_desde). origen: 'comunidad' si la mandaron teléfonos con
+// la app SIFEC (lib/lenguaje.js deTelefonos: la web lo dice); si la base todavía no tiene esa columna
+// (la migración del relevo comunitario), se pide sin ella y cada lectura cuenta como de ANA directo.
+const CAUDAL_COLUMNAS = "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,ts_captura";
 export function getCaudales() {
   return cached("caudales", () =>
-    filas(
-      supabase
-        .from("caudal_actual")
-        .select("estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,ts_captura")
-    )
+    conColumnaOpcional("caudal_actual", (cols) => filas(supabase.from("caudal_actual").select(cols)), CAUDAL_COLUMNAS, "origen")
   );
 }
 
@@ -472,19 +471,16 @@ export function getMensajes(zona) {
 }
 
 // Histórico de una estación de río (lectura_caudal; una fila por fecha y hora) desde una fecha de
-// Perú "AAAA-MM-DD". Por páginas: 30 días pueden pasar de 1000 filas si ANA publica cada hora.
+// Perú "AAAA-MM-DD". Por páginas: 30 días pueden pasar de 1000 filas si ANA publica cada hora. Con
+// origen ('comunidad': la mandaron teléfonos con la app SIFEC) si la base ya tiene esa columna.
 export function getHistoricoCaudal({ estacion, rio = null, desde }) {
-  return todas(() => {
-    let q = supabase
-      .from("lectura_caudal")
-      .select("fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado")
-      .eq("estacion", estacion)
-      .gte("fecha", desde)
-      .order("fecha")
-      .order("hora");
-    if (rio) q = q.eq("rio", rio);
-    return q;
-  });
+  const pedir = (cols) =>
+    todas(() => {
+      let q = supabase.from("lectura_caudal").select(cols).eq("estacion", estacion).gte("fecha", desde).order("fecha").order("hora");
+      if (rio) q = q.eq("rio", rio);
+      return q;
+    });
+  return conColumnaOpcional("lectura_caudal", pedir, "fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado", "origen");
 }
 
 // Primera lectura guardada de una estación de río ("hay datos desde..."); null si no hay ninguna.

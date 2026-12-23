@@ -410,3 +410,16 @@ test("avisos vigentes: el nivel que cuenta en el departamento sale de sus filas 
   const viejas = alcanceAvisoEn(g, "Cajamarca", [{ tipo: "aviso", referencia: "SENAMHI aviso 522", zona: "Cajamarca", nivel: "emergencia", detalle: "x", ts: t(9) }]);
   assert.deepEqual([nivelDe(viejas), viejas.parcial], ["emergencia", false]);
 });
+
+import { DETALLE_TELEFONOS, SEGUN_TELEFONOS } from "./lenguaje.js";
+
+test("río de ANA lejos de la ciudad que mandaron teléfonos con la app SIFEC: la tarjeta lo dice", () => {
+  const atalaya = { tipo: "caudal", referencia: "Atalaya (Ucayali)", zona: "Ucayali", nivel: "alerta", detalle: `Nivel 8.2 m${DETALLE_TELEFONOS}`, lat: -10.73, lon: -73.755, en_capital: false, ts: t(10) };
+  const [r] = agruparAlertas([atalaya]);
+  const km = Math.round(haversineKm(atalaya.lat, atalaya.lon, -8.3791, -74.5539));
+  assert.equal(notaAlcance(r), `En alerta ${SEGUN_TELEFONOS}, a ${km} km de Pucallpa: en Ucayali cuenta como aviso.`);
+  // la fuente de la tarjeta también (un río muy bajo igual); la de ANA directo, como siempre
+  assert.equal(fuenteAlerta(r).nombre, "ANA (niveles de alerta de la estación), desde teléfonos con la app SIFEC");
+  assert.equal(fuenteAlerta({ tipo: "nivel_bajo", detalle: `Río bajo (vaciante)${DETALLE_TELEFONOS}` }).nombre, "ANA (niveles de alerta de la estación), desde teléfonos con la app SIFEC");
+  assert.equal(fuenteAlerta({ ...atalaya, detalle: "Nivel 8.2 m" }).nombre, "ANA (niveles de alerta de la estación)");
+});

@@ -23,8 +23,13 @@ export const CADENCIA_MIN = {
   nowcast: 5,
   push: 5,
   enfen: 360,
-  // el relevo de ANA: una PC en el Perú lee ANA cada hora (el worker de Railway no llega a ANA)
+  // el relevo de ANA: una PC en el Perú lee ANA cada hora (el worker de Railway no llega a ANA). El mismo
+  // latido lo escribe el relevo comunitario (FUENTE_COMUNIDAD) cuando pasa a la base lo que confirman los
+  // teléfonos. Ninguno de los dos usa esta cadencia: su latido está viejo pasadas RELEVO_VIEJO_H horas
   ana: 60,
+  // la tarea del relevo comunitario (backend/ingesta/relevo_comunidad.py): su latido dice si hoy faltan
+  // teléfonos (faltanTelefonos); viejo pasadas 3 vueltas, 30 min, como su LATIDO_VIVO_MIN
+  ana_comunidad: 10,
 };
 // Un latido con más de 3 vueltas sin llegar está viejo: el worker de esa tarea se cayó. El del relevo de
 // ANA, con más de RELEVO_VIEJO_H, como en el titular.
@@ -43,6 +48,22 @@ export const ANA_ATRASADA_H = 3;
 // esto y, detenido, todavía era el que leía ANA si su última vuelta no es más de esto anterior a la
 // lectura de ANA más nueva del país.
 export const RELEVO_VIEJO_H = 2;
+// El relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py, tarea 'ana_comunidad'): escribe el mismo
+// latido 'ana', con resumen.fuente FUENTE_COMUNIDAD, solo cuando pasó a la base los caudales de ANA que confirmaron
+// los teléfonos con la app SIFEC en el Perú (una lectura cuenta si llega igual desde al menos dos redes distintas
+// y sin disputa; todo se cuenta por redes, no por conexiones: dos teléfonos de la misma red son una). Ese latido
+// sigue las reglas del relevo (relevoAlDia, relevoDetenido), medido desde su al_dia_en (lo último que mandaron dos
+// redes distintas), no desde su corrida; cambian las palabras: detenido porque faltan teléfonos (faltanTelefonos),
+// no se habla de SIFEC ni de un relevo (SIN_TELEFONOS).
+export const FUENTE_COMUNIDAD = "comunidad";
+// Lo que se dice con el relevo comunitario detenido cuando todavía traía los caudales de ANA, en lugar de "SIFEC
+// no actualiza los ríos de ANA": no es una falla de ANA ni una tarea de SIFEC detenida. Las palabras del titular
+// (backend/ingesta/titular.py SIN_TELEFONOS), en minúscula: van después de dos puntos o con la hora detrás.
+export const SIN_TELEFONOS = "ningún teléfono con la app SIFEC confirma los caudales de ANA";
+// De dónde llegan los caudales de ANA con el relevo comunitario: la nota de las fuentes (notaCaudalesComunidad).
+// Cuenta redes, como la regla: dos teléfonos en la misma red son uno.
+export const NOTA_COMUNIDAD =
+  "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo si llega igual desde al menos dos redes de internet distintas.";
 
 const tiempo = (iso) => Date.parse(iso ?? "");
 
@@ -60,21 +81,52 @@ function fechaMinima(v) {
   return mejor;
 }
 
+// Un ISO con zona horaria (Z o +hh:mm): sin ella no se sabe a qué hora se refiere (relevo_comunidad.py al_dia).
+const conZona = (iso) => typeof iso === "string" && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso.trim()) && Number.isFinite(tiempo(iso));
+
 // { [servicio]: { ts, ok, fallas, desde, viejo } } a partir de las filas de latido.
 //   ok     sin fallas en la última vuelta y con el latido al día
 //   desde  desde cuándo falla, si se sabe: resumen.fallando_desde (si el worker lo escribe; por parte,
-//          el más viejo) o, con el latido viejo, la hora de su última vuelta; null si está bien o no se sabe
+//          el más viejo) o, con el latido viejo, la hora de su última vuelta (alDia, si la trae); null si está
+//          bien o no se sabe
+//   fuente resumen.fuente, solo si el latido la trae como texto: FUENTE_COMUNIDAD en el latido 'ana' del relevo
+//          comunitario (relevoComunidad)
+//   alDia  en el latido 'ana' del relevo comunitario, resumen.al_dia_en (con zona horaria): lo último que mandaron
+//          dos redes distintas. Desde ahí se mide si está viejo, no desde su corrida (titular.py _ts_relevo)
+//   sinTelefonos  en el latido 'ana_comunidad', true si resumen.sin_telefonos es true: hoy no bastan los teléfonos
+//          que mandan el reporte (faltanTelefonos)
+//   hoyVacio  en el latido 'ana_comunidad', true si resumen.hoy_vacio es true: el reporte de hoy más reciente vino
+//          vacío (hoyVacio)
+//   umbrales  en el latido 'ana_comunidad', los textos de resumen.umbrales: las estaciones ("Estación (Río)") a las
+//          que les llegan otros niveles de alerta (umbralesPorRevisar)
 export function saludDeLatidos(latidos, ahora = Date.now()) {
   const salud = {};
   for (const l of latidos ?? []) {
     if (!l?.servicio) continue;
     const fallas = Array.isArray(l.resumen?.fallas) ? l.resumen.fallas.map(String) : [];
-    const t = tiempo(l.ts);
+    const fuente = typeof l.resumen?.fuente === "string" && l.resumen.fuente ? l.resumen.fuente : null;
+    const alDia = l.servicio === "ana" && fuente === FUENTE_COMUNIDAD && conZona(l.resumen?.al_dia_en) ? l.resumen.al_dia_en : null;
+    const t = tiempo(alDia ?? l.ts);
     const limite = l.servicio === "ana" ? RELEVO_VIEJO_H * HORA_MS : VUELTAS * (CADENCIA_MIN[l.servicio] ?? 60) * 60_000;
     const viejo = !Number.isFinite(t) || ahora - t > limite;
     const ok = !fallas.length && !viejo;
-    const desde = ok ? null : fechaMinima(l.resumen?.fallando_desde) ?? (viejo && Number.isFinite(t) ? l.ts : null);
-    salud[l.servicio] = { ts: l.ts ?? null, ok, fallas, desde, viejo };
+    const desde = ok ? null : fechaMinima(l.resumen?.fallando_desde) ?? (viejo && Number.isFinite(t) ? alDia ?? l.ts : null);
+    salud[l.servicio] = {
+      ts: l.ts ?? null,
+      ok,
+      fallas,
+      desde,
+      viejo,
+      ...(fuente ? { fuente } : {}),
+      ...(alDia ? { alDia } : {}),
+      ...(l.servicio === "ana_comunidad"
+        ? {
+            sinTelefonos: l.resumen?.sin_telefonos === true,
+            hoyVacio: l.resumen?.hoy_vacio === true,
+            umbrales: Array.isArray(l.resumen?.umbrales) ? l.resumen.umbrales.filter((r) => typeof r === "string") : [],
+          }
+        : {}),
+    };
   }
   return salud;
 }
@@ -171,7 +223,8 @@ export const corteLargoZona = (desde, { atrasada = false, ahora = Date.now() } =
 
 // El corte largo que se dice como tal: ANA atrasada, la lectura más nueva del país con más de
 // VENTANA_CON_DATO_H horas y sin el relevo de ANA ni la ingesta detenidos (ahí la falla es de SIFEC y sus
-// textos "SIFEC no actualiza los ríos de ANA..." se quedan, como titular.py con RELEVO_DETENIDO). `captura`:
+// textos "SIFEC no actualiza los ríos de ANA..." se quedan, como titular.py con RELEVO_DETENIDO; con el relevo
+// comunitario detenido, los de SIN_TELEFONOS, como titular.py con RELEVO_PARADO). `captura`:
 // cuándo llegó lo último de ANA (capturaMasNueva). Lo calcula usePanorama (p.anaLarga).
 export function anaEnCorteLargo(salud, { ultimaPais = null, captura = null, atrasada = false, ahora = Date.now() } = {}) {
   if (!atrasada || !anaCorteLargo(ultimaPais, ahora)) return false;
@@ -244,19 +297,65 @@ export function capturaMasNueva(caudales) {
   return mejor;
 }
 
-// El relevo de ANA (latido 'ana', backend/ingesta/relevo_ana.py) lee ANA mientras está al día: la ingesta
-// de Railway no la consulta y su latido no dice nada de los ríos.
+// El relevo de ANA (latido 'ana', backend/ingesta/relevo_ana.py, o el del relevo comunitario,
+// relevo_comunidad.py) lee ANA mientras está al día: la ingesta de Railway no la consulta y su latido no dice
+// nada de los ríos.
 export const relevoAlDia = (salud) => Boolean(salud?.ana && !salud.ana.viejo);
+
+// El latido 'ana' es del relevo comunitario (resumen.fuente FUENTE_COMUNIDAD): sus caudales de ANA los
+// confirmaron teléfonos con la app SIFEC. false sin latido 'ana' o con el del relevo de la PC del Perú
+// (relevo_ana.py, sin fuente).
+export const relevoComunidad = (salud) => salud?.ana?.fuente === FUENTE_COMUNIDAD;
+
+// Desde cuándo vale el latido 'ana': su alDia con el relevo comunitario (lo último que mandaron dos redes
+// distintas) o la hora de su corrida (titular.py _ts_relevo). null sin latido 'ana'.
+export const tsRelevo = (salud) => salud?.ana?.alDia ?? salud?.ana?.ts ?? null;
+
+// El relevo comunitario se detuvo porque hoy no bastan los teléfonos que mandan el reporte: su tarea
+// ('ana_comunidad') lo dijo en un latido al día (backend/ingesta/relevo_comunidad.py faltan_telefonos). Solo
+// entonces se dice SIN_TELEFONOS; parado por otra cosa (la tarea no corre, el buzón se llenó, los teléfonos mandan
+// pero no coinciden) la falla es nuestra y se dice "SIFEC no actualiza los ríos de ANA", como titular.py.
+export const faltanTelefonos = (salud) =>
+  relevoComunidad(salud) && Boolean(salud?.ana_comunidad && !salud.ana_comunidad.viejo && salud.ana_comunidad.sinTelefonos);
+
+// El reporte de hoy más reciente que mandaron los teléfonos vino vacío ("[]": de madrugada ANA todavía no trae nada
+// de hoy) y la tarea del relevo comunitario lo dijo en un latido al día (relevo_comunidad.py hoy_vacio): que el
+// relevo comunitario no esté al día no es una falla de nadie. No es un relevo detenido (relevoDetenido) ni ANA que
+// no respondió (lectorSinAna): los textos de ANA atrasada no culpan a nadie, como titular.py _motivo_ana.
+export const hoyVacio = (salud) =>
+  relevoComunidad(salud) && Boolean(salud?.ana_comunidad && !salud.ana_comunidad.viejo && salud.ana_comunidad.hoyVacio);
+
+// Las estaciones ("Estación (Río)") a las que les llegan otros niveles de alerta que los que SIFEC conoce: la tarea
+// del relevo comunitario las deja sin dato hasta revisarlas y lo dice en un latido al día (relevo_comunidad.py
+// umbrales_por_revisar). [] sin ese latido o con él viejo.
+export const umbralesPorRevisar = (salud) =>
+  salud?.ana_comunidad && !salud.ana_comunidad.viejo ? salud.ana_comunidad.umbrales ?? [] : [];
+
+const unir = (partes) => (partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}` : partes[0]);
+
+// "No sabemos cómo está la estación Biavo (río Biavo): llegan otros niveles de alerta que los que SIFEC conoce y hay
+// que revisarlos.": las palabras de titular.py _falta_umbrales. No dice que ANA los cambió: SIFEC no lo comprobó.
+export function textoUmbrales(referencias) {
+  const nombres = (referencias ?? []).map((r) => {
+    const m = /^\s*(.+?)\s*\(([^()]+)\)\s*$/.exec(r ?? "");
+    return m ? `${m[1]} (río ${m[2].trim()})` : String(r ?? "").trim();
+  });
+  const que = nombres.length === 1 ? `está la estación ${nombres[0]}` : `están las estaciones ${unir(nombres)}`;
+  return `No sabemos cómo ${que}: llegan otros niveles de alerta que los que SIFEC conoce y hay que revisarlos.`;
+}
 
 // Quien anotó que ANA no respondió en su última vuelta (el relevo al día o la ingesta al día, con una falla
 // "ana:..."), o null; también null si el relevo al día la leyó sin fallas (la ingesta de Railway que la
-// consulta igual no llega a ANA). Es el "ANA no responde" de titular.py _motivo_ana y la falla 'ana' de
-// fallasDeSalud: sin esa anotación los textos de ANA atrasada no la culpan ("no llegan datos nuevos de ANA").
+// consulta igual no llega a ANA) y con el relevo comunitario al día, con fallas o sin ellas: las suyas son
+// fechas que no mandaron bastantes teléfonos, no que ANA no respondiera (titular.py _motivo_ana no culpa a
+// nadie). Es el "ANA no responde" de titular.py _motivo_ana y la falla 'ana' de fallasDeSalud: sin esa
+// anotación los textos de ANA atrasada no la culpan ("no llegan datos nuevos de ANA").
 export function lectorSinAna(salud) {
-  if (!salud) return null;
+  // con el reporte de hoy vacío (hoyVacio) los teléfonos sí leen ANA: no se la culpa
+  if (!salud || hoyVacio(salud)) return null;
   const ing = salud.ingesta;
   const relevo = relevoAlDia(salud) ? salud.ana : null;
-  if (relevo && !(relevo.fallas ?? []).length) return null;
+  if (relevo && (relevoComunidad(salud) || !(relevo.fallas ?? []).length)) return null;
   return [relevo, ing && !ing.viejo ? ing : null].find((l) => (l?.fallas ?? []).some((f) => f.startsWith("ana:"))) ?? null;
 }
 
@@ -264,13 +363,28 @@ export function lectorSinAna(salud) {
 // vuelta no es más de RELEVO_VIEJO_H anterior a lo último que llegó de ANA (`ultimaPais`: la captura más
 // nueva del país, como titular.py ana_desde, o la lectura más nueva; sin ninguna, también). Los ríos no se
 // actualizan por una falla de SIFEC, no de ANA (titular.py _motivo_ana: "no pudimos leer los datos de ANA").
-// Un relevo que se dejó de usar hace tiempo no cuenta.
+// Un relevo que se dejó de usar hace tiempo no cuenta. Con el relevo comunitario, la misma regla desde su alDia
+// (tsRelevo): si faltan teléfonos (faltanTelefonos), los teléfonos dejaron de confirmar los caudales (titular.py
+// SIN_TELEFONOS; fallasDeSalud lo dice así); con el reporte de hoy vacío (hoyVacio), no está detenido: ANA todavía
+// no trae nada de hoy.
 export function relevoDetenido(salud, ultimaPais) {
   const r = salud?.ana;
-  const t = tiempo(r?.ts);
-  if (!r?.viejo || !Number.isFinite(t)) return false;
+  const t = tiempo(tsRelevo(salud));
+  if (!r?.viejo || !Number.isFinite(t) || hoyVacio(salud)) return false;
   const u = tiempo(ultimaPais);
   return !Number.isFinite(u) || t >= u - RELEVO_VIEJO_H * HORA_MS;
+}
+
+// La nota de las fuentes con el relevo comunitario (components/PanelZona.jsx y el panel de capas, por
+// usePanorama notaComunidad): de dónde llegan los caudales de ANA (NOTA_COMUNIDAD) mientras el relevo
+// comunitario está al día o, con ANA atrasada (`atrasada`: anaAtrasada), si se detuvo cuando todavía los traía
+// (relevoDetenido con `llegoAna`, lo último que llegó de ANA: su captura o su lectura más nueva del país). En
+// ese caso fallasDeSalud dice "Ningún teléfono con la app SIFEC confirma..." y la nota dice de qué teléfonos se
+// habla. null sin su latido, si ya no es el que los trae o mientras no se sabe si ANA está atrasada (los
+// caudales cargan): entonces las notas dicen lo de siempre.
+export function notaCaudalesComunidad(salud, { llegoAna = null, atrasada = false } = {}) {
+  if (!relevoComunidad(salud)) return null;
+  return relevoAlDia(salud) || (atrasada && relevoDetenido(salud, llegoAna)) ? NOTA_COMUNIDAD : null;
 }
 
 // Estación de nivel bajo (vaciante): su nivel de emergencia queda por debajo del de alerta (Enapu en
@@ -365,8 +479,10 @@ export function textoFalla(salud, servicio, { hoy = fechaPeru(), conDia = false 
 // (capturaMasNueva; null si no se sabe); `atrasada`: anaAtrasada(...); `conDia`, como en textoFalla. Los
 // ríos de ANA (servicio 'ingesta'): 'ana' si ANA no respondió ("ANA no respondió ..."), 'relevo' si se
 // detuvo el relevo que la leía ("SIFEC no actualiza los ríos de ANA desde..."; la hora es la de lo último
-// que llegó, como titular.py ana_desde) y 'viejo' si se detuvo la ingesta sin relevo. Con el relevo, la
-// ingesta detenida solo atrasa la lluvia de 24 h ('lluvia24h', como cuando SENAMHI no responde).
+// que llegó, como titular.py ana_desde; si era el relevo comunitario y faltan teléfonos, con `comunidad: true` y
+// "Ningún teléfono con la app SIFEC confirma los caudales de ANA desde...", SIN_TELEFONOS) y 'viejo' si se detuvo la ingesta
+// sin relevo. Con el relevo, la ingesta detenida solo atrasa la lluvia de 24 h ('lluvia24h', como cuando
+// SENAMHI no responde).
 // `ahora` (milisegundos): con él, un corte largo de ANA (anaCorteLargo) va como 'ana' con `larga` y el texto
 // de textoCorteLargo ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."), sin decir de quién es la
 // falla; sin él, siempre el de una vuelta que falló.
@@ -405,14 +521,17 @@ export function fallasDeSalud(salud, { anaUltima = null, anaCaptura = null, atra
     agregar(s, "viejo", conCola(`SIFEC no ${verbo} ${q.texto} ${desdeCuando(salud[s].ts, hoy)}`, q.cola), { fuente: "SIFEC" });
   }
 
-  // ANA (titular.py _motivo_ana): con el relevo detenido la falla es de SIFEC; si no, ANA no respondió si
-  // quien la leyó en su última vuelta (el relevo al día o la ingesta) lo anotó, salvo que el relevo al día
-  // la haya leído sin fallas (la ingesta de Railway que la consulta igual no llega a ANA)
+  // ANA (titular.py _motivo_ana): con el relevo detenido la falla es de SIFEC (con el comunitario, son los
+  // teléfonos los que dejaron de confirmar los caudales: ni SIFEC ni ANA); si no, ANA no respondió si quien la
+  // leyó en su última vuelta (el relevo al día o la ingesta) lo anotó, salvo que el relevo al día la haya leído
+  // sin fallas (la ingesta de Railway que la consulta igual no llega a ANA) o sea el comunitario (lectorSinAna)
   const ing = salud.ingesta;
   const lectorAna = lectorSinAna(salud);
   if (atrasada && relevoParado) {
-    const desde = llegoAna ?? relevo.ts;
-    agregar("ingesta", "relevo", `SIFEC no actualiza los ríos de ANA ${desdeCuando(desde, hoy)}.`, { fuente: "SIFEC", ts: relevo.ts, desde });
+    const desde = llegoAna ?? tsRelevo(salud);
+    const comunidad = faltanTelefonos(salud);
+    const quien = comunidad ? `${SIN_TELEFONOS.charAt(0).toUpperCase()}${SIN_TELEFONOS.slice(1)}` : "SIFEC no actualiza los ríos de ANA";
+    agregar("ingesta", "relevo", `${quien} ${desdeCuando(desde, hoy)}.`, { fuente: "SIFEC", ts: relevo.ts, desde, ...(comunidad ? { comunidad: true } : {}) });
   } else if (atrasada && lectorAna) {
     const larga = ahora != null && anaCorteLargo(anaUltima, ahora);
     agregar(
@@ -426,6 +545,9 @@ export function fallasDeSalud(salud, { anaUltima = null, anaCaptura = null, atra
       { fuente: "ANA", ts: lectorAna.ts, desde: lectorAna.desde, ...(larga ? { larga: true } : {}) }
     );
   }
+  // las estaciones de ANA a las que les llegan otros niveles de alerta: sin dato hasta revisarlas
+  const porRevisar = umbralesPorRevisar(salud);
+  if (porRevisar.length) agregar("ana_comunidad", "umbrales", textoUmbrales(porRevisar));
   if (ing && !ing.viejo) {
     const series = ing.fallas.find((f) => f.startsWith("senamhi:series:"));
     if (series) {

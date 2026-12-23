@@ -275,6 +275,7 @@ export default function LayersPanel({
   cambios = false,
   dondeGuarda = "navegador",
   estados = {}, // estado de carga por capa (MapView onEstado; map/estadoCapas.js)
+  notaRios = null, // de dónde llegan los caudales de ANA con el relevo comunitario (usePanorama notaComunidad); null: nada
   onToggle,
   onOpcion,
   onRestablecer,
@@ -354,7 +355,8 @@ export default function LayersPanel({
           )}
         </div>
         <p className="mt-3">
-          Ríos: ANA y red hidrométrica de SENAMHI. Lluvia, avisos y mapas: SENAMHI. Pronóstico y nowcasting: SENAMHI.{" "}
+          Ríos: ANA y red hidrométrica de SENAMHI. {notaRios ? `${notaRios} ` : null}
+          Lluvia, avisos y mapas: SENAMHI. Pronóstico y nowcasting: SENAMHI.{" "}
           {ATRIBUCION_SENAMHI} Lluvia por satélite: NASA. El Niño: ENFEN, IGP y NOAA. Zonas de ríos: estimación SIFEC
           (Copernicus DEM), INDECI-PNUD 2005 y ANA. Trazo de ríos: © OpenStreetMap.
         </p>

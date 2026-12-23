@@ -4,7 +4,7 @@ import {
   getCauceRio, getCaucesRios, getCaudales, getLatido, getRiosVigilados, getSenalesCauces, getSenalesRio, getUltimaLecturaCaudal, getZonasRio,
 } from "@/lib/queries";
 import { ultimaLecturaCaudal } from "@/lib/consultasRio";
-import { etiquetaEstacion, lecturaRio, textoRio } from "@/lib/lenguaje";
+import { DESDE_TELEFONOS, cuandoLectura, deTelefonos, etiquetaEstacion, fuenteLectura, lecturaRio, textoRio } from "@/lib/lenguaje";
 import { avisoEsDeEstacion, caudalDelRio, diaHora, estacionDeAviso, estadoCauce, estadoZona, notaCuenca, ultimasSinFila } from "@/lib/zonaRio";
 import {
   GEOMETRIAS, ROTULOS_DESDE, aLatLngs, aligerar, avisosDe, cajaConMargen, detallePorZoom, elegirRotulados, emparejarCauces,
@@ -215,7 +215,7 @@ function popupEstacion(c, t, { nota, vig, vieja = false } = {}) {
       ],
       resumen: aviso ? notaAviso(aviso, vig.cauce.color, vig.cauce.indeterminado) : sinAna ?? pasada ?? t.frase,
       filas: filasAna(c, t),
-      nota: [aviso || sinAna ? `Última medición de ANA: ${t.frase}` : null, cuenca?.texto, t.accion, nota],
+      nota: [aviso || sinAna ? `Última medición de ANA${deTelefonos(c) ? ` (${DESDE_TELEFONOS})` : ""}: ${t.frase}` : null, cuenca?.texto, t.accion, nota],
       enlace: enlaceAviso ?? enlaceCuenca,
     }) +
     (enlaceAviso && enlaceCuenca ? enlaceLluvia(cuenca) : "") +
@@ -292,18 +292,20 @@ function dibujarRio(group, map, vig, c, fajas) {
 // se suma «· aviso naranja de SENAMHI por lluvias sobre su cuenca, el caudal puede subir». Con la
 // lectura vieja y el trazo en gris (`vieja`, map/luzRio.js estadoTrazo): «... · sin medición reciente
 // de ANA (la última, 18 dic 10:00: tranquilo, 0,13 m³/s)»; vieja en alerta o emergencia (conserva el
-// color): «... · en alerta (150 m³/s, ANA, 18 dic 10:00)».
+// color): «... · en alerta (150 m³/s, ANA, 18 dic 10:00)». La lectura que mandaron teléfonos con la app
+// SIFEC lo dice: «... · tranquilo (938,54 m³/s, ANA, desde teléfonos con la app SIFEC)».
 function tooltipRio(nombre, c, t, cauce, estacionAviso = null, cuenca = null, vieja = false) {
   const rot = c ? textoRotulo(c, t) : null;
-  const cuando = (lecturaRio(c ?? {}) ?? "").replace(/\s*\(ANA\)$/, "");
-  const ana = !c || c.valor == null ? null : `ANA${cuando ? `, ${cuando}` : ""}: ${rot.estado.toLowerCase()}, ${rot.valor}`;
+  const cuando = cuandoLectura(c) ?? "";
+  const fuente = fuenteLectura(c);
+  const ana = !c || c.valor == null ? null : `${fuente}${cuando ? `, ${cuando}` : ""}: ${rot.estado.toLowerCase()}, ${rot.valor}`;
   const mas = cuenca ? ` · ${cuenca.corto}` : "";
   if (cauce.porAviso)
     return `${nombre} · aviso hidrológico ${cauce.color} de SENAMHI${estacionAviso ? ` en la estación ${estacionAviso}` : ""}${ana ? ` (${ana})` : ""}${cauce.indeterminado ? `; ${NO_INDICA}` : ""}${mas}`;
   if (!c || c.valor == null) return `${nombre} · sin medición${mas}`;
   if (vieja && estadoTrazo(cauce, true) === "sd")
-    return `${nombre} · sin medición reciente de ANA (la última${cuando ? `, ${cuando}` : ""}: ${rot.estado.toLowerCase()}, ${rot.valor})${mas}`;
-  return `${nombre} · ${rot.estado.toLowerCase()} (${rot.valor}, ANA${vieja && cuando ? `, ${cuando}` : ""})${mas}`;
+    return `${nombre} · sin medición reciente de ANA (la última${cuando ? `, ${cuando}` : ""}${deTelefonos(c) ? `, ${DESDE_TELEFONOS}` : ""}: ${rot.estado.toLowerCase()}, ${rot.valor})${mas}`;
+  return `${nombre} · ${rot.estado.toLowerCase()} (${rot.valor}, ${fuente}${vieja && cuando ? `, ${cuando}` : ""})${mas}`;
 }
 
 // ---------------------------------------------------------------------------

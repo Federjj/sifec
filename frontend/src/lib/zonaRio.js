@@ -15,7 +15,7 @@
 // lluvia sola deja "atentos". Un aviso amarillo de lluvia o uno de mañana se menciona, no sube. La
 // zona refleja siempre hoy (no sigue el selector de día). Ningún nivel dice hasta dónde llegará el
 // agua: no hay relación entre m³/s y la extensión de la zona.
-import { minusculaInicial, referenciaLluvia, sinDatosEstacion, textoRio, unidadRio } from "./lenguaje.js";
+import { DESDE_TELEFONOS, deTelefonos, fuenteLectura, minusculaInicial, referenciaLluvia, sinDatosEstacion, textoRio, unidadRio } from "./lenguaje.js";
 import { MESES_CORTOS, deCuando, diaCorto, fechaPeru, hhmmPeru, horaPeru, isoPeru, sufijoAnio } from "./tiempo.js";
 import { cifra } from "./formato.js";
 import { VENTANA_CON_DATO_H } from "./salud.js";
@@ -157,20 +157,24 @@ export function estadoZona({
   const tLectura = caudal ? textoRio(caudal) : null;
   const t = vieja ? null : tLectura;
 
-  // 1. ANA (crecida; un río muy bajo no se desborda)
+  // 1. ANA (crecida; un río muy bajo no se desborda). La lectura que mandaron teléfonos con la app SIFEC
+  // (lib/lenguaje.js deTelefonos) lo dice en el título y, vieja, en su hora; la señal lleva `telefonos`
   if (tLectura && !tLectura.bajo) {
     const unidad = unidadRio(caudal.unidad);
     const medida = caudal.valor != null ? `${num(caudal.valor)} ${unidad}` : null;
-    const lleva = vieja ? `Su última medición de ANA (${horaPeru(iso, hoy)}) marcaba ${medida}` : `Lleva ${medida}`;
-    const deCuandoEs = vieja ? { vieja: true, desde: iso } : {};
+    const tel = deTelefonos(caudal);
+    const desde = tel ? `, ${DESDE_TELEFONOS}` : "";
+    const lleva = vieja ? `Su última medición de ANA (${horaPeru(iso, hoy)}${desde}) marcaba ${medida}` : `Lleva ${medida}`;
+    const deCuandoEs = { ...(vieja ? { vieja: true, desde: iso } : {}), ...(tel ? { telefonos: true } : {}) };
+    const fuente = fuenteLectura(caudal);
     if (tLectura.estado === "emergencia")
-      senales.push({ clave: "ana", nivel: "emergencia", titulo: "El río pasó su nivel de emergencia (ANA)",
+      senales.push({ clave: "ana", nivel: "emergencia", titulo: `El río pasó su nivel de emergencia (${fuente})`,
         texto: conPunto(`${lleva}; su nivel de emergencia es ${num(tLectura.ue)} ${unidad}`), ...deCuandoEs });
     else if (tLectura.estado === "alerta")
-      senales.push({ clave: "ana", nivel: "alerta", titulo: "El río pasó su nivel de alerta (ANA)",
+      senales.push({ clave: "ana", nivel: "alerta", titulo: `El río pasó su nivel de alerta (${fuente})`,
         texto: conPunto(`${lleva}; su nivel de alerta es ${num(tLectura.ua)} ${unidad}`), ...deCuandoEs });
     else if (tLectura.estado === "atento")
-      senales.push({ clave: "ana", nivel: "atentos", titulo: "El río está cerca de su nivel de alerta",
+      senales.push({ clave: "ana", nivel: "atentos", titulo: `El río está cerca de su nivel de alerta${tel ? ` (${fuente})` : ""}`,
         texto: vieja
           ? `${conPunto(`${lleva}, cerca de su nivel de alerta`)} “Cerca” es un criterio de SIFEC, no un aviso de ANA.`
           : `${tLectura.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.`, ...deCuandoEs });
@@ -423,10 +427,12 @@ export function fraseCorta(rio, estado) {
   if (principal.clave === "ana" || principal.clave === "hidro") {
     const color = principal.color ?? { emergencia: "rojo", alerta: "naranja", atentos: "amarillo" }[nivel];
     // de una medición vieja (estadoZona `vieja`) se dice de cuándo es
+    // la lectura que mandaron teléfonos con la app SIFEC lo dice (estadoZona: `telefonos`)
+    const tel = principal.clave === "ana" && deTelefonos(principal);
     const quien = principal.clave === "ana"
       ? principal.vieja && principal.desde
-        ? `${{ emergencia: "pasó su nivel de emergencia", alerta: "pasó su nivel de alerta", atentos: "estaba cerca de su nivel de alerta" }[nivel]} en su última medición de ANA (${horaPeru(principal.desde)})`
-        : { emergencia: "pasó su nivel de emergencia (ANA)", alerta: "pasó su nivel de alerta (ANA)", atentos: "cerca de su nivel de alerta (ANA)" }[nivel]
+        ? `${{ emergencia: "pasó su nivel de emergencia", alerta: "pasó su nivel de alerta", atentos: "estaba cerca de su nivel de alerta" }[nivel]} en su última medición de ANA (${horaPeru(principal.desde)})${tel ? `, ${DESDE_TELEFONOS}` : ""}`
+        : `${{ emergencia: "pasó su nivel de emergencia", alerta: "pasó su nivel de alerta", atentos: "cerca de su nivel de alerta" }[nivel]} (${fuenteLectura(principal)})`
       : `aviso hidrológico ${color} de SENAMHI${principal.indeterminado ? " (no indica si es crecida o descenso)" : ""}`;
     return { texto: `${n}: ${quien}.`, accion: ACCION[nivel] };
   }

@@ -3,6 +3,7 @@ import { claveDepto, mismoDepto } from "./departamento.js";
 import { DIAS, deCuando, desdeCuando, diaSemana, fechaPeru } from "./tiempo.js";
 import { haversineKm } from "./geo.js";
 import { VENTANA_CON_DATO_H, VENTANA_MEDIDOS_H, corteLargoZona } from "./salud.js";
+import { SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO, deTelefonos } from "./lenguaje.js";
 import { CITIES } from "../data/cities.js";
 
 export { claveDepto, mismoDepto };
@@ -269,6 +270,8 @@ export function riosEnCrecida(alertas = []) {
         lat: a.lat ?? null,
         lon: a.lon ?? null,
         enCapital: a.en_capital ?? null,
+        // la mandaron teléfonos con la app SIFEC (lib/lenguaje.js deTelefonos): solo entonces
+        ...(deTelefonos(a) ? { telefonos: true } : {}),
       };
       if (r.parcial) {
         const [estacion, rio] = estacionRio(a.referencia);
@@ -324,23 +327,33 @@ export function textoHidro(hidro, d, { corto = false } = {}) {
   return `${hidro.length} avisos hidrológicos de SENAMHI (el más alto, ${peor}${nota})`;
 }
 
+// "según ANA" o, si alguno de los ríos (o filas de alerta) llegó desde teléfonos con la app SIFEC, quién leyó
+// la lectura (titular.py _segun): en la duda, no se dice que SIFEC los leyó de ANA.
+const segun = (rios, corto = false) => (rios.some(deTelefonos) ? (corto ? SEGUN_TELEFONOS_CORTO : SEGUN_TELEFONOS) : "según ANA");
+
 // Los ríos de ANA en crecida (riosEnCrecida) en palabras (titular.py _textos_rios): por nivel, "2 ríos
 // en emergencia según ANA" si llegan enteros, y los lejanos aparte (cuentan como aviso): "río Ucayali en
 // alerta según ANA en Requena, a 412 km de Pucallpa" (corto: sin la estación) o "3 ríos en alerta según
-// ANA en otras partes de Ucayali".
+// ANA en otras partes de Ucayali". Los que mandaron teléfonos con la app SIFEC: "1 río en alerta según lo
+// que teléfonos con la app SIFEC leyeron de ANA"; los lejanos, con la fuente al final ("río Ucayali en
+// alerta en Requena, a 412 km de Pucallpa, según lo que..."): delante de la estación se leería que los
+// teléfonos estaban ahí.
 function textosRios(rios, d, { corto = false } = {}) {
   const partes = [];
   for (const nivel of ["emergencia", "alerta"]) {
     const enteros = rios.filter((r) => r.nivel === nivel && !r.parcial);
-    if (enteros.length) partes.push(`${n(enteros.length, "río", "ríos")} en ${nivel} según ANA`);
+    if (enteros.length) partes.push(`${n(enteros.length, "río", "ríos")} en ${nivel} ${segun(enteros, corto)}`);
     const lejanos = rios.filter((r) => r.nivel === nivel && r.parcial);
     const donde = enDonde(d, unir(lejanos.map((r) => (r.zona ? [r.zona] : []))));
+    const fuente = segun(lejanos, corto);
+    const deAna = fuente === "según ANA";
     if (lejanos.length === 1) {
       const [r] = lejanos;
       const rio = r.rio ? `río ${r.rio}` : "un río";
-      partes.push(corto ? `${rio} en ${r.nivel} según ANA, ${lejos(r, donde)}` : `${rio} en ${r.nivel} según ANA en ${r.estacion || r.referencia}, ${lejos(r, donde)}`);
+      const enEstacion = corto ? "" : ` en ${r.estacion || r.referencia}`;
+      partes.push(deAna ? `${rio} en ${r.nivel} según ANA${enEstacion}, ${lejos(r, donde)}` : `${rio} en ${r.nivel}${enEstacion}, ${lejos(r, donde)}, ${fuente}`);
     } else if (lejanos.length) {
-      partes.push(`${lejanos.length} ríos en ${nivel} según ANA en otras partes de ${donde}`);
+      partes.push(deAna ? `${lejanos.length} ríos en ${nivel} según ANA en otras partes de ${donde}` : `${lejanos.length} ríos en ${nivel} en otras partes de ${donde}, ${fuente}`);
     }
   }
   return partes;
@@ -362,8 +375,8 @@ export function describir(alertas, depto = null) {
   const hidro = agruparAvisos(alertas, "aviso_hidro");
   if (hidro.length) partes.push(textoHidro(hidro, d));
   partes.push(...textosRios(riosEnCrecida(alertas), d));
-  const bajos = alertas.filter((a) => a.tipo === "nivel_bajo").length;
-  if (bajos) partes.push(`${n(bajos, "río muy bajo", "ríos muy bajos")} según ANA`);
+  const bajos = alertas.filter((a) => a.tipo === "nivel_bajo");
+  if (bajos.length) partes.push(`${n(bajos.length, "río muy bajo", "ríos muy bajos")} ${segun(bajos)}`);
   // una fila por estación que pasó la referencia de SENAMHI (en 1 h o en 6 h)
   const lluvia = new Set(alertas.filter((a) => a.tipo === "lluvia").map((a) => a.referencia)).size;
   if (lluvia) partes.push(`lluvia por encima de la referencia de SENAMHI en ${n(lluvia, "estación", "estaciones")}`);
@@ -538,6 +551,7 @@ export function frasesEstado(
       hidroAqui: [],
       riosAqui: [],
       bajosAqui: 0,
+      bajosTelefonos: false,
       lluviaAqui: [],
       local: error ? "No se pudo consultar las alertas. Revisa tu conexión." : "Consultando las alertas…",
       pais: "",
@@ -754,10 +768,11 @@ export function frasesEstado(
     })),
     // ríos de ANA de la zona que pasaron su nivel de alerta o emergencia (tipo caudal; riosEnCrecida:
     // nivel es el de ANA, nivelEfectivo el que cuenta y parcial si su estación queda lejos de la ciudad
-    // de referencia), y cuántos están muy bajos (vaciante): la tarjeta de inicio dice la causa del nivel
-    // con esto, no la adivina
+    // de referencia), y cuántos están muy bajos (vaciante; bajosTelefonos: alguno llegó desde teléfonos
+    // con la app SIFEC): la tarjeta de inicio dice la causa del nivel con esto, no la adivina
     riosAqui: riosEnCrecida(aqui),
     bajosAqui: aqui.filter((a) => a.tipo === "nivel_bajo").length,
+    bajosTelefonos: aqui.some((a) => a.tipo === "nivel_bajo" && deTelefonos(a)),
     // estaciones de la zona que pasaron la referencia de SENAMHI, la que más la pasó primero
     // (el detalle ya viene del worker listo para mostrar)
     lluviaAqui: aqui

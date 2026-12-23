@@ -14,6 +14,7 @@ import { COLOR_AVISO, NIVEL, colorHidro, distanciaCiudad, etiquetaAviso, frasePr
 import { claveDepto } from "./departamento.js";
 import { COLOR_NIVEL, claveAviso, fechaMapa } from "./avisoTexto.js";
 import { fechaPeru } from "./tiempo.js";
+import { DESDE_TELEFONOS, SEGUN_TELEFONOS, deTelefonos } from "./lenguaje.js";
 import { ENLACES_SENAMHI } from "../map/enlacesSenamhi.js";
 
 export const ORDEN_NIVEL = ["emergencia", "alerta", "aviso"];
@@ -216,6 +217,8 @@ export function textoPorcentaje(c) {
 //   aviso hidrológico           "A 152 km de Huánuco: en Huánuco cuenta como aviso." o "SENAMHI no dice
 //                               si el río crece o baja: en Loreto cuenta como aviso."
 //   río de ANA lejos            "En alerta según ANA, a 412 km de Pucallpa: en Ucayali cuenta como aviso."
+//                               (si su alerta llegó desde teléfonos con la app SIFEC, "En alerta según lo
+//                               que teléfonos con la app SIFEC leyeron de ANA, a 412 km...")
 // `depto`: con "Mi zona", solo lo de ese departamento (una tarjeta puede juntar varios).
 export function notaAlcance(t, { depto = null } = {}) {
   const k = claveDepto(depto);
@@ -248,7 +251,7 @@ export function notaAlcance(t, { depto = null } = {}) {
   if (t.tipo === "caudal" && t.parcial) {
     const z = zonas[0] ?? {};
     const lejos = z.km != null && z.ciudad ? `a ${z.km} km de ${z.ciudad}` : "lejos de la ciudad de referencia";
-    return `En ${t.nivel} según ANA, ${lejos}: en ${donde} cuenta como aviso.`;
+    return `En ${t.nivel} ${deTelefonos(t) ? SEGUN_TELEFONOS : "según ANA"}, ${lejos}: en ${donde} cuenta como aviso.`;
   }
   return null;
 }
@@ -459,7 +462,9 @@ export function tituloAlerta(a) {
 
 // Fuente oficial y su enlace (la lluvia medida no es oficial: enlaza a la red de estaciones de
 // SENAMHI solo como referencia). Las páginas del observatorio de SENAMHI (map/enlacesSenamhi.js):
-// desde el 17-12-2026 las de www.senamhi.gob.pe/?p=... ya no llevan a los avisos.
+// desde el 17-12-2026 las de www.senamhi.gob.pe/?p=... ya no llevan a los avisos. La alerta de un río
+// que escribió el relevo comunitario (lib/lenguaje.js deTelefonos) dice que la lectura la mandaron
+// teléfonos con la app SIFEC.
 export function fuenteAlerta(a) {
   if (a.tipo === "aviso") {
     return {
@@ -474,7 +479,8 @@ export function fuenteAlerta(a) {
   if (a.tipo === "lluvia") {
     return { nombre: "Lluvia medida por una estación de SENAMHI; no es un aviso oficial", oficial: false, url: ENLACES_SENAMHI.estaciones };
   }
-  return { nombre: "ANA (niveles de alerta de la estación)", oficial: true, url: "https://snirh.ana.gob.pe/observatorioSNIRH/" };
+  const nombre = `ANA (niveles de alerta de la estación)${deTelefonos(a) ? `, ${DESDE_TELEFONOS}` : ""}`;
+  return { nombre, oficial: true, url: "https://snirh.ana.gob.pe/observatorioSNIRH/" };
 }
 
 // "Cajamarca", "Cajamarca y La Libertad", "Cajamarca, Piura y 3 más". `primero`: con "Mi zona", el

@@ -3,7 +3,7 @@ import Seccion from "@/components/Seccion";
 import { cn } from "@/lib/utils";
 import { useContador } from "@/hooks/useContador";
 import { km as textoKm, num } from "@/lib/formato";
-import { estadoConFrase, lecturaRio, textoRio, textosSinMedicion, unidadRio } from "@/lib/lenguaje";
+import { estadoConFrase, fuenteLectura, lecturaRio, textoRio, textosSinMedicion, unidadRio } from "@/lib/lenguaje";
 import { esNivel, escalaMedidor, marcasRegla, separarRotulos } from "@/lib/medidor";
 import { diaLegible, horasDesde } from "@/lib/tiempo";
 import { TONOS, delRio, estadoLectura, momentoLectura } from "@/lib/zonaAhora";
@@ -128,6 +128,7 @@ export default function MedidorCaudal({
   const iso = vigente ? momentoLectura(c) : null;
   const fechaMs = iso ? Date.parse(iso) : NaN;
   const atrasado = vigente && (viejo || (Number.isFinite(fechaMs) && Date.now() - fechaMs > DIA_MS));
+  // "18 dic 10:00 (ANA)" o, si la mandaron teléfonos con la app SIFEC, "(ANA, desde teléfonos con la app SIFEC)"
   const lectura = vigente ? lecturaRio(c) : null;
   // la estación sin medición que valga y su última lectura: en un corte largo de ANA, con la fecha de esa
   // lectura (la del país la dice la nota del corte en la tarjeta); si no, como siempre (lib/lenguaje.js)
@@ -196,7 +197,7 @@ export default function MedidorCaudal({
             (atrasado ? (
               <p className="flex items-start gap-1.5 font-medium text-foreground">
                 <Clock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="tabular-nums">Último dato: {[c.fecha ? diaLegible(c.fecha) : null, c.hora ? String(c.hora).slice(0, 5) : null].filter(Boolean).join(" ")} (ANA); puede haber cambiado.</span>
+                <span className="tabular-nums">Último dato: {[c.fecha ? diaLegible(c.fecha) : null, c.hora ? String(c.hora).slice(0, 5) : null].filter(Boolean).join(" ")} ({fuenteLectura(c)}); puede haber cambiado.</span>
               </p>
             ) : (
               <p className="tabular-nums">Medido: {lectura}</p>

@@ -180,3 +180,72 @@ test("«Cómo se lee esto» (PanelZona): el límite de la zona estimada sigue a 
   assert.match(parrafo, /o, sin ella, una estación de SENAMHI del mismo río, a 40 km o menos, lo marca en nivel normal/);
   assert.match(parrafo, /ni de SENAMHI cerca que lo diga/);
 });
+
+// ---------------------------------------------------------------------------------------
+// Lecturas de ANA que mandaron teléfonos con la app SIFEC (el relevo comunitario): nunca "(ANA)" a secas
+// ---------------------------------------------------------------------------------------
+import {
+  DESDE_TELEFONOS, DETALLE_TELEFONOS, FUENTE_TELEFONOS, ORIGEN_TELEFONOS, SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO, cuandoLectura, deTelefonos,
+  etiquetaEstacion, fuenteLectura, fuenteSerie, lecturaRio,
+} from "./lenguaje.js";
+import { diaLegible } from "./tiempo.js";
+
+test("lecturas de los teléfonos: de dónde llegó una lectura de ANA (su origen o la marca de su alerta)", () => {
+  assert.equal(ORIGEN_TELEFONOS, "comunidad");
+  assert.equal(DESDE_TELEFONOS, "desde teléfonos con la app SIFEC");
+  assert.equal(FUENTE_TELEFONOS, "ANA, desde teléfonos con la app SIFEC");
+  const c = { ...MASHCON, valor: 15.4, fecha: "2026-10-03", hora: "10:00" };
+  const tel = { ...c, origen: "comunidad" };
+  assert.equal(deTelefonos(tel), true);
+  // origen null o sin la columna (una base sin la migración del relevo comunitario): de ANA directo
+  for (const x of [c, { ...c, origen: null }, { ...c, origen: "otro" }, null, undefined]) assert.equal(deTelefonos(x), false);
+  // la alerta de un río que escribió el relevo comunitario trae la marca al final de su detalle (guardar.py)
+  assert.equal(deTelefonos({ tipo: "caudal", detalle: `Caudal 80 m³/s, subiendo${DETALLE_TELEFONOS}` }), true);
+  assert.equal(deTelefonos({ tipo: "caudal", detalle: "Caudal 80 m³/s, subiendo" }), false);
+  assert.equal(deTelefonos({ telefonos: true }), true);
+  assert.equal(fuenteLectura(tel), FUENTE_TELEFONOS);
+  assert.equal(fuenteLectura(c), "ANA");
+  assert.equal(fuenteLectura(null), "ANA");
+  // la etiqueta y la hora de la medición dicen de dónde llegó
+  assert.equal(etiquetaEstacion(tel), "Estación Mashcón (ANA, desde teléfonos con la app SIFEC): río en alerta");
+  assert.equal(etiquetaEstacion(c), "Estación Mashcón (ANA): río en alerta");
+  const dia = diaLegible("2026-10-03");
+  assert.equal(lecturaRio(tel), `${dia} 10:00 (ANA, desde teléfonos con la app SIFEC)`);
+  assert.equal(lecturaRio(c), `${dia} 10:00 (ANA)`);
+  assert.equal(lecturaRio({ ...c, hora: null }), `${dia} (ANA)`);
+  assert.equal(cuandoLectura(tel), `${dia} 10:00`);
+  assert.equal(cuandoLectura({}), null);
+  assert.equal(lecturaRio({}), null);
+  // el histórico de una estación (pages/Historico.jsx): la fuente de la serie
+  assert.equal(fuenteSerie([c, { ...c, origen: null }]), "ANA");
+  assert.equal(fuenteSerie([tel, tel]), FUENTE_TELEFONOS);
+  assert.equal(fuenteSerie([c, tel]), "ANA (algunas lecturas, desde teléfonos con la app SIFEC)");
+  assert.equal(fuenteSerie([]), "ANA");
+  assert.equal(fuenteSerie(null), "ANA");
+});
+
+test("lecturas de los teléfonos: las mismas palabras y la misma marca que el servidor", async (t) => {
+  const leer = (ruta) => readFile(new URL(ruta, import.meta.url), "utf8").catch(() => null);
+  const [guardar, titular, relevo] = await Promise.all(
+    ["guardar", "titular", "relevo_comunidad"].map((m) => leer(`../../../backend/ingesta/${m}.py`))
+  );
+  if (!guardar || !titular || !relevo) return t.skip("sin la carpeta backend/");
+  assert.ok(guardar.includes(`DETALLE_COMUNIDAD = "${DETALLE_TELEFONOS}"`));
+  assert.ok(titular.includes(`SEGUN_TELEFONOS = "${SEGUN_TELEFONOS}"`));
+  assert.ok(titular.includes(`SEGUN_TELEFONOS_CORTO = "${SEGUN_TELEFONOS_CORTO}"`));
+  assert.ok(relevo.includes(`FUENTE = "${ORIGEN_TELEFONOS}"`));
+});
+
+test("resumenSinRepetir: la oración que nombra a los teléfonos al final es la misma que la de la web", () => {
+  const local = "En Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta.";
+  const enfen = "El Niño costero: alerta según el ENFEN (comunicado).";
+  for (const fuente of [SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO, `(${FUENTE_TELEFONOS})`]) {
+    const titular = `Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta ${fuente}. ${enfen}`;
+    assert.equal(resumenSinRepetir(titular, "", [local]), enfen, fuente);
+    // la de la web también puede nombrarlos (lib/nivel.js describir)
+    assert.equal(resumenSinRepetir(titular, "", [`En Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta ${SEGUN_TELEFONOS}.`]), enfen);
+  }
+  // el río lejano, con la fuente al final después de una coma
+  const lejos = `Ucayali: río Ucayali en alerta en Atalaya, a 276 km de Pucallpa, ${SEGUN_TELEFONOS}.`;
+  assert.equal(resumenSinRepetir(lejos, "", ["En Ucayali: río Ucayali en alerta en Atalaya, a 276 km de Pucallpa."]), "");
+});

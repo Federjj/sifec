@@ -97,3 +97,26 @@ test("todas: pide por páginas de 1000 con range y junta las filas", async () =>
     [1000, 1999],
   ]);
 });
+
+import { conColumnaOpcional } from "./consultaCache.js";
+
+test("conColumnaOpcional: pide la columna nueva y, si la base todavía no la tiene, sigue sin ella en toda la sesión", async () => {
+  const pedidos = [];
+  const sinOrigen = async (cols) => {
+    pedidos.push(cols);
+    if (cols.includes("origen")) throw Object.assign(new Error("column caudal_actual.origen does not exist"), { code: "42703" });
+    return [{ estacion: "Mashcón" }];
+  };
+  assert.deepEqual(await conColumnaOpcional("prueba_sin_origen", sinOrigen, "estacion,valor", "origen"), [{ estacion: "Mashcón" }]);
+  assert.deepEqual(pedidos, ["estacion,valor,origen", "estacion,valor"]);
+  // la siguiente ya no la pide
+  await conColumnaOpcional("prueba_sin_origen", sinOrigen, "estacion,valor", "origen");
+  assert.deepEqual(pedidos.slice(2), ["estacion,valor"]);
+  // con la columna, una sola consulta; otro error no se tapa
+  const conOrigen = async (cols) => [{ cols }];
+  assert.deepEqual(await conColumnaOpcional("prueba_con_origen", conOrigen, "estacion,valor", "origen"), [{ cols: "estacion,valor,origen" }]);
+  const caida = async () => {
+    throw Object.assign(new Error("sin red"), { code: "PGRST000" });
+  };
+  await assert.rejects(conColumnaOpcional("prueba_caida", caida, "estacion", "origen"), /sin red/);
+});

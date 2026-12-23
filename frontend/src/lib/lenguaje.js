@@ -243,10 +243,39 @@ function distancia(metros) {
   return metros < 1 ? `${Math.round(metros * 100)} cm` : `${num(metros)} m`;
 }
 
+// De dónde llegó una lectura de ANA. Con el relevo comunitario (backend/ingesta/relevo_comunidad.py) la
+// mandaron teléfonos con la app SIFEC: SIFEC no la leyó de ANA y no se dice "(ANA)" ni "según ANA" a secas.
+// Una fila de caudal_actual o de lectura_caudal lo dice con origen ORIGEN_TELEFONOS (lib/queries.js getCaudales;
+// null, o sin esa columna en una base sin la migración, es de ANA directo); una alerta de río, con
+// DETALLE_TELEFONOS al final de su detalle (backend/ingesta/guardar.py DETALLE_COMUNIDAD); un río de la web
+// ya marcado, con telefonos (lib/nivel.js riosEnCrecida, la señal de lib/zonaRio.js estadoZona).
+export const ORIGEN_TELEFONOS = "comunidad";
+export const DETALLE_TELEFONOS = " (dato de ANA confirmado por teléfonos con la app SIFEC)";
+export const deTelefonos = (x) =>
+  x?.telefonos === true || x?.origen === ORIGEN_TELEFONOS || (typeof x?.detalle === "string" && x.detalle.includes(DETALLE_TELEFONOS));
+// Lo que se agrega a "ANA" cuando la lectura la mandaron los teléfonos: "(ANA, desde teléfonos con la app SIFEC)".
+export const DESDE_TELEFONOS = "desde teléfonos con la app SIFEC";
+export const FUENTE_TELEFONOS = `ANA, ${DESDE_TELEFONOS}`;
+// La fuente de una lectura, para ponerla entre paréntesis: "ANA" o FUENTE_TELEFONOS.
+export const fuenteLectura = (x) => (deTelefonos(x) ? FUENTE_TELEFONOS : "ANA");
+// La de una serie de lecturas (el histórico de una estación, pages/Historico.jsx): "ANA", FUENTE_TELEFONOS si
+// todas las mandaron teléfonos o "ANA (algunas lecturas, desde teléfonos con la app SIFEC)".
+export function fuenteSerie(filas = []) {
+  const lista = filas ?? [];
+  const tel = lista.filter(deTelefonos).length;
+  if (!tel) return "ANA";
+  return tel === lista.length ? FUENTE_TELEFONOS : `ANA (algunas lecturas, ${DESDE_TELEFONOS})`;
+}
+// En las frases de las alertas (lib/nivel.js describir; backend/ingesta/titular.py SEGUN_TELEFONOS y
+// SEGUN_TELEFONOS_CORTO, las mismas palabras): en lugar de "según ANA".
+export const SEGUN_TELEFONOS = "según lo que teléfonos con la app SIFEC leyeron de ANA";
+export const SEGUN_TELEFONOS_CORTO = "según lo que teléfonos leyeron de ANA";
+
 // La medición etiquetada como lo que es, para que no se confunda con lo que pasa en la cuenca
 // (lib/zonaRio.js notaCuenca): "Estación Mashcón (ANA): río tranquilo", "...: río cerca de su nivel
 // de alerta", "...: río en alerta", "...: río muy bajo", "...: sin nivel de alerta publicado",
-// "...: sin medición reciente". Es la lectura de ANA en esa estación, nada más.
+// "...: sin medición reciente". Es la lectura de ANA en esa estación, nada más; si la mandaron teléfonos
+// con la app SIFEC, "Estación Mashcón (ANA, desde teléfonos con la app SIFEC): río en alerta".
 export function etiquetaEstacion(c, t = textoRio(c)) {
   const que = t.que.toLowerCase();
   let estado;
@@ -255,11 +284,18 @@ export function etiquetaEstacion(c, t = textoRio(c)) {
   else if (t.bajo && (t.estado === "alerta" || t.estado === "emergencia")) estado = `${que} muy bajo`;
   else if (t.estado === "atento") estado = `${que} cerca de su nivel de alerta${t.bajo ? " por nivel bajo" : ""}`;
   else estado = `${que} ${t.etiqueta.toLowerCase()}`; // tranquilo | en alerta | en emergencia
-  return `Estación ${c.estacion} (ANA): ${estado}`;
+  return `Estación ${c.estacion} (${fuenteLectura(c)}): ${estado}`;
 }
 
+// Cuándo se midió una lectura de ANA, sin la fuente: "18 dic 10:00" (hora de Perú). null sin fecha.
+export function cuandoLectura(c) {
+  return c?.fecha ? `${diaLegible(c.fecha)} ${c.hora ?? ""}`.replace("  ", " ").trim() : null;
+}
+
+// La misma con su fuente: "18 dic 10:00 (ANA)" o "18 dic 10:00 (ANA, desde teléfonos con la app SIFEC)".
 export function lecturaRio(c) {
-  return c.fecha ? `${diaLegible(c.fecha)} ${c.hora ?? ""} (ANA)`.replace("  ", " ") : null;
+  const cuando = cuandoLectura(c);
+  return cuando ? `${cuando} (${fuenteLectura(c)})` : null;
 }
 
 // "desde las 18:00" (hoy), "desde ayer a las 18:00" o "desde el 18 dic 18:00": desde la última lectura de
@@ -322,9 +358,11 @@ const oraciones = (t) =>
     .filter(Boolean);
 // misma oración aunque cambien los espacios, las mayúsculas, el "En " del principio ("En Cajamarca:
 // 3 avisos..." de la web y "Cajamarca: 3 avisos..." del servidor) o la fuente nombrada al final ("... y
-// 1 río en alerta." de la web y "... y 1 río en alerta según ANA." del servidor). Solo para comparar:
-// la oración que queda se muestra tal cual.
-const FUENTE_AL_FINAL = /,?\s+(?:según (?:ana|senamhi)(?: y (?:ana|senamhi))?|\((?:ana|senamhi)\))$/;
+// 1 río en alerta." de la web y "... y 1 río en alerta según ANA." del servidor; también la de los
+// teléfonos: SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO o "(ANA, desde teléfonos con la app SIFEC)"). Solo para
+// comparar: la oración que queda se muestra tal cual.
+const FUENTE_AL_FINAL =
+  /,?\s+(?:según (?:ana|senamhi)(?: y (?:ana|senamhi))?|\((?:ana|senamhi)\)|según lo que teléfonos(?: con la app sifec)? leyeron de ana|\(ana, desde teléfonos con la app sifec\))$/;
 const claveOracion = (o) =>
   o
     .toLowerCase()

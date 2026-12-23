@@ -5,12 +5,15 @@
 // Las dos van por la caché de lib/consultaCache.js (un error no se guarda: el siguiente intento
 // vuelve a pedir).
 import { supabase } from "./supabaseClient";
-import { cached, filas } from "./consultaCache";
+import { cached, conColumnaOpcional, filas } from "./consultaCache";
 import { estacionesQueFaltan, juntarUltimas, ultimaDeCadaEstacion } from "./lecturasRio.js";
 
 const TTL_MS = 30 * 60_000; // la lectura más nueva cambia como mucho cada hora
 const DIAS_RIO = 60; // con ANA caída más de dos meses, el medidor ya no tiene a quién nombrar
 const COLUMNAS = "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon";
+// origen: 'comunidad' si la lectura la mandaron teléfonos con la app SIFEC (lib/lenguaje.js deTelefonos);
+// sin la columna (migración del relevo comunitario pendiente) se pide sin ella: de ANA directo
+const conOrigen = (pedir) => conColumnaOpcional("lectura_caudal", pedir, COLUMNAS, "origen");
 
 // La lectura más nueva de una estación de ANA en el historial (de hoy o de hace semanas): la fila de
 // lectura_caudal (estacion, rio, fecha "AAAA-MM-DD", hora "HH:MM" de Perú, valor, unidad, umbrales,
@@ -20,9 +23,11 @@ export function ultimaLecturaCaudal(estacion, rio = null) {
   return cached(
     `ultima_lectura:${estacion}:${rio ?? ""}`,
     async () => {
-      let q = supabase.from("lectura_caudal").select(COLUMNAS).eq("estacion", estacion);
-      if (rio) q = q.eq("rio", rio);
-      const [f] = await filas(q.order("fecha", { ascending: false }).order("hora", { ascending: false }).limit(1));
+      const [f] = await conOrigen((cols) => {
+        let q = supabase.from("lectura_caudal").select(cols).eq("estacion", estacion);
+        if (rio) q = q.eq("rio", rio);
+        return filas(q.order("fecha", { ascending: false }).order("hora", { ascending: false }).limit(1));
+      });
       return f ?? null;
     },
     TTL_MS
@@ -42,15 +47,17 @@ export function ultimasLecturasRio(rio, estaciones = []) {
     `ultimas_lecturas_rio:${rio}${lista.length ? `:${lista.join("|")}` : ""}`,
     async () => {
       const desde = new Date(Date.now() - DIAS_RIO * 86_400_000).toLocaleDateString("en-CA", { timeZone: "America/Lima" });
-      const lecturas = await filas(
-        supabase
-          .from("lectura_caudal")
-          .select(COLUMNAS)
-          .eq("rio", rio)
-          .gte("fecha", desde)
-          .order("fecha", { ascending: false })
-          .order("hora", { ascending: false })
-          .limit(500)
+      const lecturas = await conOrigen((cols) =>
+        filas(
+          supabase
+            .from("lectura_caudal")
+            .select(cols)
+            .eq("rio", rio)
+            .gte("fecha", desde)
+            .order("fecha", { ascending: false })
+            .order("hora", { ascending: false })
+            .limit(500)
+        )
       );
       const unicas = ultimaDeCadaEstacion(lecturas);
       const faltan = estacionesQueFaltan(unicas, lista);

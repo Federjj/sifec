@@ -388,6 +388,22 @@ test("el relevo de ANA detenido: los ríos sin revisar, con la nota que culpa a 
   assert.ok(!notasAlertas(pais).some((t) => t.startsWith("ANA no respondió")));
 });
 
+test("el relevo comunitario detenido: los ríos sin revisar, con la nota de los teléfonos (ni SIFEC ni ANA)", () => {
+  // los teléfonos con la app SIFEC no confirman los caudales de ANA desde las 05:00 y la ingesta de Railway no llega a ANA;
+  // la tarea del relevo comunitario dice que hoy faltan teléfonos
+  const comunidad = { servicio: "ana", ts: hace(7 * 60), resumen: { fallas: [], caudal: 120, fuente: "comunidad" } };
+  const tarea = { servicio: "ana_comunidad", ts: hace(5), resumen: { fallas: [], sin_telefonos: true } };
+  const filas = [...latidos({ ingesta: { ts: hace(20), resumen: { fallas: ["ana:2026-12-10"], caudal: null } } }), comunidad, tarea];
+  const p = panorama({ filas, anaUltima: hace(7 * 60), motivoSinDato: "rios_sin_medicion", anaDesde: hace(7 * 60), riosConDato: 0 });
+  const nota = "Ningún teléfono con la app SIFEC confirma los caudales de ANA desde las 05:00.";
+  assert.deepEqual(enZona(p).rios, { estado: "sin_revisar", notas: [nota] });
+  const pais = enPais({ ...p, anaAtrasada: undefined });
+  assert.deepEqual(pais.rios, { estado: "sin_revisar", notas: [nota] });
+  assert.ok(!notasAlertas(pais).some((t) => /^(ANA no respondió|SIFEC no)/.test(t)));
+  // la capa de ríos del mapa dice lo mismo
+  assert.deepEqual(fallasCapa(filas, "rio", { anaUltima: hace(7 * 60), ahora: AHORA }), [{ codigo: "relevo", texto: nota }]);
+});
+
 test("corte largo de la zona sola (ANA llega al resto del país): lo mismo que el del país, con la fecha de la zona", () => {
   // el país al día (su lectura más nueva, de hace 40 min); Cajamarca sin datos desde el 8 dic a las 14:00 (46 h)
   const desde = "2026-12-08T19:00:00.000Z";

@@ -522,3 +522,34 @@ test("ultimasSinFila: la última lectura de la estación de cada río vigilado s
   assert.deepEqual(await ultimasSinFila(null, caudales, pedir), {});
   assert.deepEqual(await ultimasSinFila(rios, caudales, async () => null), {});
 });
+
+// ---------------------------------------------------------------------------------------
+// La lectura del río que mandaron teléfonos con la app SIFEC (caudal_actual.origen 'comunidad')
+// ---------------------------------------------------------------------------------------
+import { FUENTE_TELEFONOS } from "./lenguaje.js";
+
+test("estadoZona y fraseCorta: la lectura que mandaron teléfonos con la app SIFEC lo dice", () => {
+  const tel = { ...CAUDAL, origen: "comunidad" };
+  const casos = [
+    [19, "emergencia", `El río pasó su nivel de emergencia (${FUENTE_TELEFONOS})`, `Río Mashcón: pasó su nivel de emergencia (${FUENTE_TELEFONOS}).`],
+    [15.4, "alerta", `El río pasó su nivel de alerta (${FUENTE_TELEFONOS})`, `Río Mashcón: pasó su nivel de alerta (${FUENTE_TELEFONOS}).`],
+    [11.5, "atentos", `El río está cerca de su nivel de alerta (${FUENTE_TELEFONOS})`, `Río Mashcón: cerca de su nivel de alerta (${FUENTE_TELEFONOS}).`],
+  ];
+  for (const [valor, nivel, titulo, corta] of casos) {
+    const e = estadoZona({ caudal: { ...tel, valor }, ahora: AHORA });
+    assert.equal(e.nivel, nivel);
+    assert.deepEqual([e.senales[0].titulo, e.senales[0].telefonos], [titulo, true]);
+    assert.equal(fraseCorta(RIO, e).texto, corta);
+  }
+  // ANA directo (sin origen o null): como siempre, sin la marca
+  for (const c of [CAUDAL, { ...CAUDAL, origen: null }]) {
+    const e = estadoZona({ caudal: { ...c, valor: 15.4 }, ahora: AHORA });
+    assert.deepEqual([e.senales[0].titulo, "telefonos" in e.senales[0]], ["El río pasó su nivel de alerta (ANA)", false]);
+    assert.equal(fraseCorta(RIO, e).texto, "Río Mashcón: pasó su nivel de alerta (ANA).");
+    assert.equal(estadoZona({ caudal: { ...c, valor: 11.5 }, ahora: AHORA }).senales[0].titulo, "El río está cerca de su nivel de alerta");
+  }
+  // una medición vieja de los teléfonos: de cuándo es y de dónde llegó
+  const vieja = estadoZona({ caudal: { ...tel, valor: 15.4, fecha: "2026-10-02", hora: "05:00" }, ahora: AHORA, ventanaH: 6 });
+  assert.match(vieja.senales[0].texto, /^Su última medición de ANA \(.+, desde teléfonos con la app SIFEC\) marcaba 15,4 m³\/s/);
+  assert.match(fraseCorta(RIO, vieja).texto, /^Río Mashcón: pasó su nivel de alerta en su última medición de ANA \(.+\), desde teléfonos con la app SIFEC\.$/);
+});

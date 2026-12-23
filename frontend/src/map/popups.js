@@ -4,7 +4,7 @@ import { AVISO_ARO, NIVEL_HEX, SOBRE_HEX, ZONA_HEX } from "./palette";
 import { textoAviso } from "@/lib/avisoTexto";
 import { CERCA_M, fraseCorta, pasoAntes, tituloZona } from "@/lib/zonaRio";
 import { azulPorSenamhi, lineaSenamhiAzul, lineaSenamhiGris, motivoGris, tonoZona } from "@/lib/cauces";
-import { lecturaRio } from "@/lib/lenguaje";
+import { DESDE_TELEFONOS, cuandoLectura, deTelefonos } from "@/lib/lenguaje";
 import { aspecto, diaConFecha, enlacePronostico, franja, temps } from "@/lib/pronostico";
 import { DIAS_CORTOS, diaMesCorto, fechaPeru } from "@/lib/tiempo";
 import { cifra, km } from "@/lib/formato";
@@ -278,8 +278,9 @@ function porQue(estado, caudal, senamhi = null) {
   if (azulPorSenamhi(estado, senamhi))
     return `<p>${esc(lineaSenamhiAzul({ zona: estado, caudal, senamhi }).texto)} No rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`;
   const t = estado.t;
-  const cuando = (lecturaRio(caudal) ?? "").replace(/\s*\(ANA\)$/, "");
-  const medida = `${num(caudal.valor)} ${caudal.unidad}${cuando ? `, ${cuando}` : ""}`;
+  const cuando = cuandoLectura(caudal) ?? "";
+  // la que mandaron teléfonos con la app SIFEC lo dice: "(2,5 m³/s, hoy 10:00, desde teléfonos con la app SIFEC)"
+  const medida = `${num(caudal.valor)} ${caudal.unidad}${cuando ? `, ${cuando}` : ""}${deTelefonos(caudal) ? `, ${DESDE_TELEFONOS}` : ""}`;
   return t && !t.bajo && t.estado === "normal"
     ? `<p>El río estaba tranquilo en la última medición de ANA (${esc(medida)}) y no rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`
     : `<p>En la última medición de ANA el río llevaba ${esc(medida)}, sin señales de crecida, y no rige ningún aviso naranja o rojo por lluvias en su cuenca.</p>`;

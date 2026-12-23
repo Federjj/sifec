@@ -676,3 +676,32 @@ test("previsión: el día que viene de un aviso que sube el nivel, con la frase 
   );
   assert.deepEqual([s.diaTexto, s.nivel, s.clave], ["sábado 17", "emergencia", "SENAMHI aviso 522|2026-10-17|emergencia"]);
 });
+
+// ---------------------------------------------------------------------------------------
+// Ríos de ANA que mandaron teléfonos con la app SIFEC (alertas del relevo comunitario, con la marca de
+// backend/ingesta/guardar.py DETALLE_COMUNIDAD al final del detalle): como titular.py, nunca "según ANA" a secas
+// ---------------------------------------------------------------------------------------
+import { DETALLE_TELEFONOS, SEGUN_TELEFONOS } from "./lenguaje.js";
+
+test("ríos de ANA que mandaron teléfonos con la app SIFEC: se dice quién leyó la lectura", () => {
+  const tel = { ...ATALAYA, detalle: `${ATALAYA.detalle}${DETALLE_TELEFONOS}` };
+  const km = Math.round(haversineKm(ATALAYA.lat, ATALAYA.lon, -8.3791, -74.5539));
+  const p = frasesEstado([tel], "Ucayali", COB, false, OPC);
+  // la fuente va al final: "leyeron de ANA en Atalaya" diría que los teléfonos estaban en Atalaya
+  assert.equal(p.local, `En Ucayali: río Ucayali en alerta en Atalaya, a ${km} km de Pucallpa, ${SEGUN_TELEFONOS}.`);
+  assert.equal(p.riosAqui[0].telefonos, true);
+  const otro = { ...tel, referencia: "Puerto Breu (Yurúa)" };
+  assert.equal(describir([tel, otro], "Ucayali"), `2 ríos en alerta en otras partes de Ucayali, ${SEGUN_TELEFONOS}`);
+  // uno de los dos llegó desde teléfonos: en la duda, no se dice que SIFEC los leyó de ANA
+  assert.equal(describir([ATALAYA, otro], "Ucayali"), `2 ríos en alerta en otras partes de Ucayali, ${SEGUN_TELEFONOS}`);
+  const q = frasesEstado([{ ...tel, en_capital: true }], "Ucayali", COB, false, OPC);
+  assert.equal(q.local, `En Ucayali: 1 río en alerta ${SEGUN_TELEFONOS}.`);
+  // los muy bajos
+  const bajos = frasesEstado([{ ...BAJOS[0], detalle: `${BAJOS[0].detalle}${DETALLE_TELEFONOS}` }, BAJOS[1]], "Loreto", COBERTURA);
+  assert.equal(bajos.local, `En Loreto: 2 ríos muy bajos ${SEGUN_TELEFONOS}.`);
+  assert.equal(bajos.bajosTelefonos, true);
+  // ANA directo: como siempre, y sin la marca
+  assert.equal("telefonos" in frasesEstado([ATALAYA], "Ucayali", COB, false, OPC).riosAqui[0], false);
+  assert.equal(frasesEstado(BAJOS, "Loreto", COBERTURA).bajosTelefonos, false);
+  assert.equal(frasesEstado(null, "Loreto").bajosTelefonos, false);
+});

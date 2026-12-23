@@ -25,6 +25,7 @@ import {
   lectorFalla,
   lectorSinConfirmar,
   momentoLectura,
+  notaCaudalesComunidad,
   saludDeLatidos,
 } from "@/lib/salud";
 import { TOPE_BOTON_MS, aLoSumo } from "@/lib/redTope";
@@ -88,8 +89,11 @@ const LLUVIA_DESACTUALIZADA_H = 1.5; // lluvia_nacional corre cada 30 min: tres 
 //   lluviaZona     { estaciones, revisada, cargando }: las estaciones de lluvia de SENAMHI de la zona que la
 //                  regla puede revisar; sin estaciones de ANA, sostienen la calma (lib/zonaAhora.js)
 //   fallasFuentes  [{ servicio, codigo, fuente, texto, ts, desde }]: qué no se pudo leer (lib/salud.js; los
-//                  ríos de ANA con el relevo de ANA detenido: codigo 'relevo'); `avisos` son sus textos menos
-//                  los del pronóstico (los dice la franja)
+//                  ríos de ANA con el relevo de ANA detenido: codigo 'relevo', con `comunidad` si era el relevo
+//                  comunitario); `avisos` son sus textos menos los del pronóstico (los dice la franja)
+//   notaComunidad  de dónde llegan los caudales de ANA mientras los trae el relevo comunitario (los teléfonos con
+//                  la app SIFEC en el Perú): la nota de las fuentes (lib/salud.js notaCaudalesComunidad); null
+//                  sin él, y entonces las notas de las fuentes dicen lo de siempre
 //   errores        { [consulta]: true | false } de la última vez que se pidió cada una
 //   ultimoOk       ISO de la última vez que llegaron las alertas
 //   fallando       alguna consulta falló en su último intento
@@ -308,6 +312,8 @@ export function usePanorama(depto) {
       // qué no se pudo leer, en palabras (el pronóstico lo dice su franja)
       avisos: fallasFuentes.filter((f) => f.servicio !== "pronostico").map((f) => f.texto),
       fallasFuentes,
+      // los caudales de ANA llegan desde los teléfonos (relevo comunitario al día, o detenido cuando los traía)
+      notaComunidad: notaCaudalesComunidad(salud, { llegoAna: capturaPais ?? ultimaPais, atrasada }),
       // latido de la ingesta: cuándo corrió por última vez (no de cuándo es el dato: ver frescura)
       actualizado,
       sinConexion: Boolean(errores.latido && errores.alertas),

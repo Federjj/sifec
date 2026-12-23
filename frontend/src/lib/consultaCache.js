@@ -79,6 +79,21 @@ export async function todas(armar) {
 // Una vista o columna que aún no existe en la base (migración pendiente): la app sigue sin ella.
 export const faltaVista = (e) => e?.code === "PGRST205" || e?.code === "42P01";
 export const faltaColumna = (e) => e?.code === "42703";
+// Pide `columnas` más una columna `extra` que trae una migración que puede no estar aplicada todavía
+// (pedir(cols) hace la consulta): si la base no la tiene, pide sin ella y, en el resto de la sesión, ya
+// no la intenta (una vez por `clave`). Otro error no se tapa.
+const sinColumna = new Set();
+export async function conColumnaOpcional(clave, pedir, columnas, extra) {
+  if (sinColumna.has(clave)) return pedir(columnas);
+  try {
+    return await pedir(`${columnas},${extra}`);
+  } catch (e) {
+    if (!faltaColumna(e)) throw e;
+    sinColumna.add(clave);
+    return pedir(columnas);
+  }
+}
+
 // null si la vista aún no existe (la capa lo dice y el panel no muestra esa parte)
 export async function siExiste(fn) {
   try {
