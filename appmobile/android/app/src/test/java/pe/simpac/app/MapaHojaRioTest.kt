@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import pe.simpac.app.data.AvisoHidro
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Caja
 import pe.simpac.app.dominio.Cauces
@@ -133,6 +134,108 @@ class MapaHojaRioTest {
         assertNull(soloAviso.mostrada)
         assertNull(soloAviso.peorEnAlerta)
         assertFalse(soloAviso.alDia)
+    }
+
+    @Test
+    fun la_hoja_abierta_dice_si_la_medicion_vale_con_la_hora_de_cada_vez() {
+        // la hoja recuerda la estacion elegida (el toque no cambia), pero si vale para hoy se mide cada vez: abierta desde
+        // las 15:00, a las 22:00 del dia siguiente la medicion de las 14:00 ya tiene mas de 30 h (antes seguia "al dia")
+        val e = HojaRioDatos.estaciones(HUALLAGA, HUANUCO, null, AHORA)
+        assertTrue(e.alDia)
+        val despues = HojaRioDatos.conHora(e, AHORA + 31 * 60 * 60_000L)
+        assertFalse(despues.alDia)
+        assertEquals(e.mostrada, despues.mostrada)
+        assertEquals(e.peorEnAlerta, despues.peorEnAlerta)
+        assertEquals(EstadoCauce.SD, Cauces.estadoCauce(Cauces.textoRio(despues.mostrada!!.lectura), null, despues.alDia).estado)
+        // a la misma hora, lo mismo
+        assertTrue(HojaRioDatos.conHora(e, AHORA) === e)
+        // sin estacion que mostrar, nunca al dia
+        assertFalse(HojaRioDatos.conHora(HojaRioDatos.estaciones(rio(), HUANUCO, null, AHORA), AHORA).alDia)
+    }
+
+    @Test
+    fun la_hoja_recuerda_la_estacion_del_toque_y_con_la_hora_de_cada_vez_decide_lo_que_dice() {
+        // HojasMapa.HojaRio recuerda `estaciones` por toque (remember) y pide `vista` cada vez que se pinta: abierta a las
+        // 15:00 con la medicion de las 14:00 de Tingo Maria, a las 22:00 del dia siguiente el titulo, la pastilla y el
+        // parrafo ya no la presentan al dia (antes la hoja abierta seguia diciendo "tranquilo")
+        val elegidas = HojaRioDatos.estaciones(HUALLAGA, HUANUCO, null, AHORA)
+        val antes = HojaRioDatos.vista(HUALLAGA, elegidas, AHORA)
+        assertTrue(antes.datos.alDia)
+        assertEquals("Río Huallaga - tranquilo 159,9 m³/s (ANA, hoy 14:00)", antes.titulo)
+        assertEquals("Tranquilo", antes.pastilla)
+        assertEquals(EstadoCauce.NORMAL, antes.estadoPastilla)
+        assertFalse(antes.sinMedicion)
+        assertNull(antes.vieja)
+        assertEquals("San Martín", antes.meta)
+        assertNull(antes.sinLectura)
+        val luego = AHORA + 31 * 60 * 60_000L
+        val despues = HojaRioDatos.vista(HUALLAGA, elegidas, luego)
+        assertFalse(despues.datos.alDia)
+        assertEquals(elegidas.mostrada, despues.datos.mostrada)   // la misma estacion: el toque no cambio
+        assertTrue(despues.sinMedicion)
+        assertEquals("Río Huallaga - sin medición reciente de ANA", despues.titulo)
+        assertEquals("Sin medición reciente", despues.pastilla)
+        assertEquals(EstadoCauce.SD, despues.estadoPastilla)
+        assertEquals("ANA no tiene una medición reciente de la estación Tingo Maria: la última es del 18 dic, 14:00.", despues.vieja)
+        // en un corte largo de ANA, la estacion con el dia de su ultima lectura (Cauces.sinDatosEstacion)
+        assertEquals("Estación Tingo Maria (ANA): sin datos desde ayer a las 14:00.", HojaRioDatos.vista(HUALLAGA, elegidas, luego, corteLargo = true).vieja)
+        // de vuelta a la hora del toque, lo de antes
+        assertEquals(antes, HojaRioDatos.vista(HUALLAGA, elegidas, AHORA))
+    }
+
+    /** El Chunchuca el 22-12: caudal_actual vacia (ANA cortada) y el trazo dibujado por su aviso amarillo 1949, de la estacion Cacao. */
+    private val AVISO_CACAO = AvisoHidro(
+        numero = 1949, titulo = "INCREMENTO DEL NIVEL DEL RÍO CHUNCHUCA - ESTACIÓN CACAO", nivel = 2, sentido = "crecida",
+        inicio = "2026-12-18T11:00:00Z", ce = "220405",
+    )
+
+    private fun chunchuca(aviso: AvisoHidro, estaciones: List<String> = listOf("Cacao")) = RioDibujo(
+        rioAna = "chunchuca", nombre = "Río Huayllabamba", departamento = "Cajamarca",
+        estado = Cauces.estadoRio(emptyList(), listOf(aviso), ahoraMs = AHORA), lecturas = emptyList(),
+        lejos = emptyList(), medio = emptyList(), grueso = emptyList(), caja = Caja(-79.2, -6.2, -78.7, -5.7),
+        fuente = "ANA - GeoSNIRH", fuenteUrl = null, licencia = null, km = 40.0, estaciones = estaciones,
+    )
+
+    private fun vistaSinToque(r: RioDibujo) = HojaRioDatos.vista(r, HojaRioDatos.estaciones(r, null, null, AHORA), AHORA)
+
+    @Test
+    fun un_rio_con_estacion_de_ana_sin_lectura_no_dice_sin_estacion_de_ana() {
+        // map/layers/rios.js popupCauce con lib/cauces.js textosSinLectura: su estacion no tiene una medicion reciente
+        val r = chunchuca(AVISO_CACAO)
+        val v = vistaSinToque(r)
+        assertNull(v.datos.mostrada)
+        assertEquals("Río Huayllabamba - aviso hidrológico amarillo de SENAMHI en la estación Cacao", v.titulo)
+        assertEquals("Aviso hidrológico amarillo (SENAMHI, estación Cacao)", v.pastilla)
+        assertEquals(EstadoCauce.ATENTO, v.estadoPastilla)
+        assertEquals("Sin medición reciente de ANA (estación Cacao) · Cajamarca", v.meta)
+        assertEquals("Su estación de ANA (Cacao) no tiene una medición reciente: el color es el del aviso hidrológico de SENAMHI.", v.sinLectura)
+        listOf(v.titulo, v.pastilla, v.meta, v.sinLectura).forEach { assertFalse(it, it!!.contains("Sin estación de ANA")) }
+        // sin ninguna lectura, la nota del aviso no dice "aunque la última medición de ANA diga otra cosa"
+        assertEquals("Hay un aviso hidrológico amarillo de SENAMHI para este río (N.º 1949).", Cauces.notaAviso(r.estado.cauce, sinAna = true, ahoraMs = AHORA))
+        // uno naranja que no dice si es crecida o descenso lo dice en el titulo y en la pastilla, y pinta como mucho en atento
+        val vi = vistaSinToque(chunchuca(AVISO_CACAO.copy(nivel = 3, sentido = "indeterminado")))
+        assertEquals("Río Huayllabamba - aviso hidrológico naranja de SENAMHI en la estación Cacao; no indica si es crecida o descenso", vi.titulo)
+        assertEquals("Aviso hidrológico naranja (SENAMHI, estación Cacao; no indica si es crecida o descenso)", vi.pastilla)
+        assertEquals(EstadoCauce.ATENTO, vi.estadoPastilla)
+        // el trazo no lleva el color del aviso (Cauces.trazoDelAviso lo dice): el parrafo sin lectura no dice lo contrario
+        val naranja = chunchuca(AVISO_CACAO.copy(nivel = 3, sentido = "indeterminado"))
+        assertEquals("SIFEC resalta todo el trazo como atento y no con el color del aviso; el aviso tampoco dice qué tramo abarca.", Cauces.trazoDelAviso(naranja.estado.cauce))
+        assertEquals("Su estación de ANA (Cacao) no tiene una medición reciente.", vi.sinLectura)
+        assertEquals(
+            "ANA no tiene una estación de caudal en este río.",
+            vistaSinToque(chunchuca(AVISO_CACAO.copy(nivel = 4, sentido = "indeterminado"), emptyList())).sinLectura,
+        )
+        // uno amarillo sin sentido pinta en atento, que es su color: lo dice
+        assertEquals(
+            "Su estación de ANA (Cacao) no tiene una medición reciente: el color es el del aviso hidrológico de SENAMHI.",
+            vistaSinToque(chunchuca(AVISO_CACAO.copy(sentido = "indeterminado"))).sinLectura,
+        )
+        // varias estaciones
+        assertEquals("Sin medición reciente de ANA (estaciones Cacao y Chunchuca) · Cajamarca", vistaSinToque(chunchuca(AVISO_CACAO, listOf("Cacao", "Chunchuca"))).meta)
+        // solo un trazo sin estaciones de ANA dice que no tiene
+        val ninguna = vistaSinToque(chunchuca(AVISO_CACAO, emptyList()))
+        assertEquals("Sin estación de ANA · Cajamarca", ninguna.meta)
+        assertEquals("ANA no tiene una estación de caudal en este río: el color es el del aviso hidrológico de SENAMHI.", ninguna.sinLectura)
     }
 
     @Test

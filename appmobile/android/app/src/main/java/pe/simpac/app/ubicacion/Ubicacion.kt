@@ -37,6 +37,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import kotlin.math.floor
+import kotlin.math.max
+import pe.simpac.app.dominio.Geo
 
 /**
  * Posicion de la persona (lat, lon). `precisionM` es el radio de error en metros que informa el
@@ -47,7 +50,10 @@ data class Posicion(val lat: Double, val lon: Double, val precisionM: Float? = n
     /** Cuanto hace que se tomo (ms), o null si no se sabe. */
     fun antiguedadMs(ahora: Long = System.currentTimeMillis()): Long? = tomadaEnMs?.let { (ahora - it).coerceAtLeast(0L) }
 
-    /** "unos 12 m" / "unos 2 km": el texto de la precision para la pantalla; null si no se sabe. */
+    /**
+     * El texto de la precision para la pantalla (Ubicacion.textoMetros): "unos 10 m", "unos 350 m", "unos 2,0 km"; null si
+     * no se sabe o no es un numero que valga (negativo o no finito).
+     */
     fun textoPrecision(): String? = precisionM?.let { Ubicacion.textoMetros(it) }
 }
 
@@ -127,13 +133,48 @@ object Ubicacion {
      */
     fun enPeru(p: Posicion): Boolean = p.lat in -20.5..2.5 && p.lon in -84.5..-66.0
 
-    /** "unos 12 m", "unos 350 m", "unos 2 km". */
-    fun textoMetros(metros: Float): String = when {
-        metros < 1_000f -> "unos ${metros.toInt().coerceAtLeast(1)} m"
-        else -> {
-            val km = metros / 1_000f
-            if (km < 10f) "unos ${String.format(java.util.Locale.US, "%.1f", km).removeSuffix(".0")} km" else "unos ${km.toInt()} km"
+    /**
+     * Que tan buena es la precision, como la web (geolocalizacion.js calidadPrecision): "buena" hasta 30 m (con eso se deja
+     * de afinar, PRECISION_REPORTE_M), "regular" hasta 150 m, "baja" si es peor; null sin dato.
+     */
+    fun calidadPrecision(m: Float?): String? = when {
+        m == null || !m.isFinite() -> null
+        m <= PRECISION_REPORTE_M -> "buena"
+        m <= 150f -> "regular"
+        else -> "baja"
+    }
+
+    /**
+     * La precision redondeada para leer, como la web (geolocalizacion.js textoMetrosPrecision): bajo 10 m, al metro y
+     * nunca "0 m" ("unos 4 m"); bajo 100 m, de 5 en 5 ("unos 25 m"); desde ahi, como todas las distancias
+     * (Geo.textoMetros: "unos 350 m", "unos 1,0 km", "unos 13 km"). Null si no hay un numero que valga.
+     */
+    fun textoMetros(metros: Float): String? {
+        if (!metros.isFinite() || metros < 0f) return null
+        val m = metros.toDouble()
+        val texto = when {
+            m < 10 -> "${max(1L, floor(m + 0.5).toLong())} m"
+            m < 100 -> "${floor(m / 5 + 0.5).toLong() * 5} m"
+            else -> Geo.textoMetros(m)
         }
+        return "unos $texto"
+    }
+
+    /**
+     * El consejo bajo la precision cuando el punto puede quedar lejos de donde esta la persona (geolocalizacion.js
+     * avisoPrecision, diciendo "el teléfono" en vez de "el navegador"): sin precision informada, que no se informo; baja,
+     * que pruebe a mejorarla. Null si es buena o regular.
+     */
+    fun avisoPrecision(m: Float?): String? = when (calidadPrecision(m)) {
+        "buena", "regular" -> null
+        null -> "El teléfono no informó la precisión: el punto puede quedar lejos de donde estás. Prueba Mejorar precisión."
+        else -> "Con esta precisión el reporte podría marcarse lejos de donde estás. Prueba Mejorar precisión o sal a cielo abierto."
+    }
+
+    /** "Precisión: unos 25 m (buena)"; sin precision informada, "Precisión desconocida" (geolocalizacion.js textoPrecision). */
+    fun textoPrecision(m: Float?): String {
+        val metros = m?.let { textoMetros(it) } ?: return "Precisión desconocida"
+        return "Precisión: $metros (${calidadPrecision(m)})"
     }
 
     /**

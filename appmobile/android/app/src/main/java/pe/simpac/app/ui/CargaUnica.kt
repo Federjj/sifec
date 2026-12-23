@@ -22,6 +22,9 @@ import kotlinx.coroutines.launch
 class CargaUnica(private val alcance: CoroutineScope) {
     private var trabajo: Job? = null
 
+    /** Hay una carga en curso (la recarga del sondeo de Inicio no corta una que ya va). */
+    val activa: Boolean get() = trabajo?.isActive == true
+
     fun lanzar(bloque: suspend CoroutineScope.() -> Unit): Job {
         trabajo?.cancel()
         return alcance.launch(block = bloque).also { trabajo = it }

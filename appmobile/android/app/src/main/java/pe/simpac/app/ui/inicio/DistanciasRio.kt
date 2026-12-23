@@ -16,8 +16,6 @@ import kotlin.math.min
 object DistanciasRio {
     /** Un rio a mas de 30 km ya no es "tu" rio (zonaAhora.js LEJOS_M). */
     const val LEJOS_M = 30_000.0
-    /** Fuera de la zona, pero a menos de 1 km: se dice a cuanto. */
-    const val CERCA_ZONA_M = 1_000.0
     /** La zona "cubre" el lugar si no queda mas de 2 km mas lejos que el propio rio (si no, es de otro tramo). */
     const val MARGEN_TRAMO_M = 2_000.0
     private const val PLANO_HASTA_M = 50_000.0
@@ -84,13 +82,30 @@ object DistanciasRio {
         return if (n.startsWith("quebrada") || n.startsWith("laguna")) "de la $n" else if (n.startsWith("río") || n.startsWith("rio") || n.startsWith("lago")) "del $n" else "del río $n"
     }
 
+    /** Lo que sigue a la distancia en el chip de la zona (zonaAhora.js chipsDistancia; lenguaje.js FRASES_RIO_PAIS.aZona). */
+    const val A_ZONA = "de la zona que podría inundarse"
+    const val A_ZONA_ESTIMADA = "de la zona que podría inundarse (estimación SIFEC con el relieve)"
+    /** El chip de adentro (FRASES_RIO_PAIS.dentroZona en un rio del pais con zonas estimadas). */
+    const val DENTRO_ZONA = "Dentro de la zona que podría inundarse"
+    const val DENTRO_ZONA_ESTIMADA = "Dentro de la zona que podría inundarse (estimación SIFEC con el relieve)"
+
+    /** Una distancia en metros como la escribe la web ("850 m", "1,1 km", "29 km"): la regla de toda la app, Geo.textoMetros. */
+    fun textoMetros(m: Double): String = Geo.textoMetros(m)
+
     /**
      * Los chips de distancia del rio vigilado: a cuanto queda el rio y, si su mapa de zonas cubre el lugar, si
-     * estas dentro o fuera de la zona que podria inundarse. `zonas` null = no se pudieron leer (no se dice nada de
-     * la zona); vacia = el rio aun no tiene mapa de zonas. `nivelZona`: el nivel de la zona del rio, que pinta el
-     * chip "Dentro" solo si es un peligro (aviso o mas): "fuera de la zona" nunca va en verde, no es un nivel.
+     * estas dentro de la zona que podria inundarse o a cuanto queda. `zonas` null = no se pudieron leer (no se dice
+     * nada de la zona); vacia = el rio aun no tiene mapa de zonas. Fuera de la zona el chip solo dice a cuanto queda
+     * ("A 940 m de la zona que podría inundarse"), sin color: nunca afirma que ahi no llega el agua (zonaAhora.js
+     * chipsDistancia). `nivelZona`: el nivel de la zona del rio, que pinta el chip de adentro solo si es un peligro
+     * (aviso o mas); sin peligro va sin nivel y con `dentro` (la pantalla le da un relleno neutro): nunca en verde.
+     * `estimada`: la zona es una estimacion de SIFEC con el relieve de un rio del pais (zonaAhora.js rio.trazado),
+     * que el chip de la zona dice entre parentesis.
      */
-    fun chips(nombre: String, lat: Double, lon: Double, cauce: Geometria?, zonas: List<Geometria.Poligonos>?, nivelZona: Nivel): List<ChipDistancia> {
+    fun chips(
+        nombre: String, lat: Double, lon: Double, cauce: Geometria?, zonas: List<Geometria.Poligonos>?, nivelZona: Nivel,
+        estimada: Boolean = false,
+    ): List<ChipDistancia> {
         val metrosRio = metrosAlCauce(lat, lon, cauce) ?: return emptyList()
         val corto = nombre.trim().replace(Regex("^R[ií]o\\s+"), "")
         val chips = mutableListOf<ChipDistancia>()
@@ -111,12 +126,16 @@ object DistanciasRio {
         val cubre = dentro || (metrosZona != null && metrosZona <= metrosRio + MARGEN_TRAMO_M)
         chips += when {
             !cubre -> ChipDistancia("El mapa de la zona que podría inundarse es de otro tramo de este río")
-            dentro -> ChipDistancia("Dentro de la zona que podría inundarse", nivelZona.takeIf { it.orden <= Nivel.AVISO.orden })
-            metrosZona != null && metrosZona < CERCA_ZONA_M -> ChipDistancia("Fuera de la zona que podría inundarse (a ${texto(metrosZona)})")
-            else -> ChipDistancia("Fuera de la zona que podría inundarse")
+            dentro -> ChipDistancia(
+                if (estimada) DENTRO_ZONA_ESTIMADA else DENTRO_ZONA,
+                nivelZona.takeIf { it.orden <= Nivel.AVISO.orden },
+                dentro = true,
+            )
+            // cubre: fuera de la zona sus metros siempre se conocen
+            else -> ChipDistancia("A ${texto(metrosZona ?: 0.0)} ${if (estimada) A_ZONA_ESTIMADA else A_ZONA}")
         }
         return chips
     }
 
-    private fun texto(metros: Double): String = Geo.distanciaTexto(metros / 1000)
+    private fun texto(metros: Double): String = textoMetros(metros)
 }

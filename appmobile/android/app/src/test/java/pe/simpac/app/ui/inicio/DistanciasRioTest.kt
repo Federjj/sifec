@@ -5,7 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pe.simpac.app.dominio.Coord
-import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.Geometria
 import pe.simpac.app.dominio.Nivel
 
@@ -18,7 +17,24 @@ class DistanciasRioTest {
         listOf(listOf(listOf(Coord(lat, lon), Coord(lat, lon + lado), Coord(lat + lado, lon + lado), Coord(lat + lado, lon), Coord(lat, lon)))),
     )
 
-    private fun texto(metros: Double) = Geo.distanciaTexto(metros / 1000)
+    private fun texto(metros: Double) = DistanciasRio.textoMetros(metros)
+
+    @Test
+    fun la_distancia_se_escribe_como_en_la_web() {
+        // lib/formato.js km: de 10 en 10 m bajo 995 m (nunca "0 m"), un decimal con coma hasta 9950 m, km enteros despues
+        assertEquals("940 m", DistanciasRio.textoMetros(940.0))
+        assertEquals("850 m", DistanciasRio.textoMetros(846.0))
+        assertEquals("990 m", DistanciasRio.textoMetros(994.0))
+        assertEquals("10 m", DistanciasRio.textoMetros(0.0))
+        assertEquals("1,0 km", DistanciasRio.textoMetros(996.0))
+        assertEquals("1,1 km", DistanciasRio.textoMetros(1104.0))
+        assertEquals("1,3 km", DistanciasRio.textoMetros(1250.0))
+        assertEquals("8,3 km", DistanciasRio.textoMetros(8300.0))
+        assertEquals("9,9 km", DistanciasRio.textoMetros(9949.0))
+        assertEquals("10 km", DistanciasRio.textoMetros(9950.0))
+        assertEquals("29 km", DistanciasRio.textoMetros(28_700.0))
+        assertEquals("166 km", DistanciasRio.textoMetros(166_000.0))
+    }
 
     @Test
     fun metros_al_cauce_con_proyeccion_local() {
@@ -49,18 +65,40 @@ class DistanciasRioTest {
         val enAlerta = DistanciasRio.chips("Río Mashcón", -7.15, -78.49, CAUCE, listOf(zona), Nivel.ALERTA)
         assertEquals("Dentro de la zona que podría inundarse", enAlerta[1].texto)
         assertEquals(Nivel.ALERTA, enAlerta[1].nivel)
+        assertTrue(enAlerta[1].dentro)
+        // "atentos" (web) es aviso: tambien un peligro
+        assertEquals(Nivel.AVISO, DistanciasRio.chips("Río Mashcón", -7.15, -78.49, CAUCE, listOf(zona), Nivel.AVISO)[1].nivel)
         val tranquilo = DistanciasRio.chips("Río Mashcón", -7.15, -78.49, CAUCE, listOf(zona), Nivel.NORMAL)
-        assertNull(tranquilo[1].nivel)   // "normal" no es un peligro: el chip no va en verde
+        assertNull(tranquilo[1].nivel)   // "normal" no es un peligro: el chip no va en verde (relleno neutro)
+        assertTrue(tranquilo[1].dentro)
         assertNull(tranquilo[0].nivel)
+        assertTrue(!tranquilo[0].dentro)
+        // sin saber como esta el rio, tampoco
+        assertNull(DistanciasRio.chips("Río Mashcón", -7.15, -78.49, CAUCE, listOf(zona), Nivel.SIN_DATO)[1].nivel)
+        // la zona estimada de un rio del pais lo dice entre parentesis (lenguaje.js FRASES_RIO_PAIS.dentroZona)
+        assertEquals(
+            "Dentro de la zona que podría inundarse (estimación SIFEC con el relieve)",
+            DistanciasRio.chips("Río Rímac", -7.15, -78.49, CAUCE, listOf(zona), Nivel.NORMAL, estimada = true)[1].texto,
+        )
     }
 
     @Test
     fun fuera_de_la_zona_cerca_lejos_o_de_otro_tramo() {
-        // la zona empieza unos 550 m al este del punto (y el rio queda a 1,1 km al oeste): fuera, a menos de 1 km
+        // la zona empieza unos 550 m al este del punto (y el rio queda a 1,1 km al oeste): solo a cuanto queda, sin color
+        // aunque el rio este en alerta (nunca "fuera de la zona": no afirma que ahi no llega el agua)
         val cercana = cuadrado(-7.16, -78.485, 0.02)
         val chip = DistanciasRio.chips("Río Mashcón", -7.15, -78.49, CAUCE, listOf(cercana), Nivel.ALERTA)[1]
-        assertTrue(chip.texto, chip.texto.startsWith("Fuera de la zona que podría inundarse (a "))
+        assertTrue(chip.texto, Regex("^A 5\\d0 m de la zona que podría inundarse$").matches(chip.texto))
         assertNull(chip.nivel)
+        assertTrue(!chip.dentro)
+        // a mas de 1 km, igual: "A 1,3 km de la zona que podría inundarse"
+        val masLejos = DistanciasRio.chips("Río Mashcón", -7.15, -78.49, CAUCE, listOf(cuadrado(-7.16, -78.478, 0.02)), Nivel.ALERTA)[1]
+        assertEquals("A 1,3 km de la zona que podría inundarse", masLejos.texto)
+        assertNull(masLejos.nivel)
+        // la zona estimada de un rio del pais (FRASES_RIO_PAIS.aZona)
+        val estimada = DistanciasRio.chips("Río Rímac", -7.15, -78.49, CAUCE, listOf(cercana), Nivel.NORMAL, estimada = true)[1]
+        assertTrue(estimada.texto, Regex("^A \\d+ m de la zona que podría inundarse \\(estimación SIFEC con el relieve\\)$").matches(estimada.texto))
+        assertTrue(listOf(chip, masLejos, estimada).none { it.texto.contains("Fuera") })
         // una zona a 20 km es de otro tramo del rio
         val otroTramo = cuadrado(-7.35, -78.50, 0.01)
         assertEquals(

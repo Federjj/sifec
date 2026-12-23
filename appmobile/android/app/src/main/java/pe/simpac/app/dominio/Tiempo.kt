@@ -16,6 +16,8 @@ object Tiempo {
 
     private val MESES = listOf("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "set", "oct", "nov", "dic")
     private val DIAS = listOf("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+    private val DIAS_CORTOS = listOf("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+    private val HORA_DE_UN_DIGITO = Regex("^\\d:\\d\\d")   // "6:00": compilada una vez, fechaHoraMs corre por cada lectura
 
     /** Milisegundos de un timestamp ISO de la BD ("2026-10-20T14:05:11.123+00:00", con o sin zona); null si no se entiende. */
     fun parsearMs(texto: String?): Long? {
@@ -44,7 +46,7 @@ object Tiempo {
     fun fechaHoraMs(fecha: String?, hora: String?): Long? {
         val f = fecha?.trim()?.take(10)?.takeIf { it.length == 10 } ?: return null
         val h = hora?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val hh = if (Regex("^\\d:\\d\\d").containsMatchIn(h)) "0$h" else h
+        val hh = if (HORA_DE_UN_DIGITO.containsMatchIn(h)) "0$h" else h
         return try {
             LocalDateTime.parse("${f}T$hh").atZone(ZONA_PERU).toInstant().toEpochMilli()
         } catch (_: DateTimeParseException) {
@@ -145,6 +147,24 @@ object Tiempo {
     }
 
     /**
+     * "23 dic 07:00" en hora del Peru, siempre con la fecha y sin coma ("2 ene 2027 23:59" si es de otro anio): la fecha
+     * dentro de las frases de la zona de un rio y de sus avisos (la web: lib/zonaRio.js diaHora). No reemplaza a horaCorta
+     * ("20 oct, 14:05"), que siguen usando las lineas de fuente.
+     */
+    fun diaMesHora(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String =
+        "${elDia(ms, ahoraMs).removePrefix("el ")} ${hhmm(ms)}"
+
+    /** "14:05" si es de hoy en el Peru; si no, "19 dic 14:05" ("19 dic 2025 14:05" si es de otro anio): lib/tiempo.js horaPeru. */
+    fun horaPeru(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String =
+        if (Instant.ofEpochMilli(ms).atZone(ZONA_PERU).toLocalDate() == hoyPeru(ahoraMs)) hhmm(ms) else diaMesHora(ms, ahoraMs)
+
+    /** "07:00": la hora del Peru con el reloj de 24 h. */
+    private fun hhmm(ms: Long): String {
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        return String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+    }
+
+    /**
      * Desde la ultima lectura de una estacion, siempre con su hora: "desde las 18:00", "desde ayer a las 18:00" o
      * "desde el 18 dic 18:00" (la web: lib/lenguaje.js desdeLectura).
      */
@@ -153,6 +173,18 @@ object Tiempo {
         if (!d.startsWith("desde el ")) return d
         val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
         return "$d " + String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+    }
+
+    /**
+     * Desde cuando rige algo que todavia no empieza (un aviso hidrologico que SENAMHI publica antes de su inicio), en hora
+     * del Peru (la web: lib/zonaRio.js desdeDiaHora): "desde las 07:00" ("desde la 01:30") si es hoy; si no, "desde el
+     * dom 20 07:00" (el dia de la semana evita confundir el dia del mes).
+     */
+    fun desdeDiaHora(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String {
+        val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)
+        val hhmm = String.format(Locale.US, "%02d:%02d", f.hour, f.minute)
+        if (f.toLocalDate() == hoyPeru(ahoraMs)) return "desde ${if (hhmm.startsWith("01:")) "la" else "las"} $hhmm"
+        return "desde el ${DIAS_CORTOS[f.dayOfWeek.value - 1]} ${f.dayOfMonth} $hhmm"
     }
 
     /** "20 oct, 14:05 (hace 2 h)". */

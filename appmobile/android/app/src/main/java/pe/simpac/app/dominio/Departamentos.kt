@@ -1,6 +1,7 @@
 package pe.simpac.app.dominio
 
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Los 24 departamentos y el Callao con el nombre canonico (igual que backend/ingesta/departamentos.py
@@ -9,6 +10,13 @@ import java.text.Normalizer
 data class Departamento(val nombre: String, val capital: String, val lat: Double, val lon: Double)
 
 object Departamentos {
+    // Las expresiones se compilan una sola vez: sinTildes y porNombre corren miles de veces en cada carga del mapa.
+    private val MARCAS = Regex("\\p{M}+")
+    private val NI_LETRA_NI_NUMERO = Regex("[^\\p{L}\\p{N}\\s]+")
+    private val ESPACIOS = Regex("\\s+")
+    private val NO_AZ = Regex("[^a-z]")
+    private val NO_AZ_GUION = Regex("[^a-z_]")
+
     val TODOS: List<Departamento> = listOf(
         Departamento("Cajamarca", "Cajamarca", -7.1617, -78.5127),
         Departamento("Amazonas", "Chachapoyas", -6.2299, -77.8688),
@@ -50,14 +58,29 @@ object Departamentos {
         "provconstdelcallao" to "Callao", "provinciaconstitucionaldelcallao" to "Callao", "regioncallao" to "Callao",
     )
 
-    private fun soloLetras(texto: String): String = sinTildes(texto).lowercase().replace(Regex("[^a-z]"), "")
+    private fun soloLetras(texto: String): String = sinTildes(texto).lowercase().replace(NO_AZ, "")
+
+    /** Los departamentos por sus letras (soloLetras), armado una vez. */
+    private val POR_LETRAS: Map<String, Departamento> by lazy { TODOS.associateBy { soloLetras(it.nombre) } }
+
+    /**
+     * Lo que ya respondio porNombre. Se pide miles de veces por carga con unos pocos nombres (el departamento de cada
+     * estacion por cada rio del mapa): antes cada pedido normalizaba los 25 departamentos y el mapa tardaba minutos en
+     * un telefono lento. Son nombres de departamentos y listas de ellos; si pasan de 1000, se vacia.
+     */
+    private class Hallado(val departamento: Departamento?)
+    private val hallados = ConcurrentHashMap<String, Hallado>()
 
     /** El departamento por su nombre, sin importar tildes, mayusculas, espacios ni puntuacion, ni los alias conocidos. */
     fun porNombre(nombre: String?): Departamento? {
         if (nombre.isNullOrBlank()) return null
+        hallados[nombre]?.let { return it.departamento }
         val letras = soloLetras(nombre)
         val buscado = ALIAS[letras]?.let { soloLetras(it) } ?: letras
-        return TODOS.firstOrNull { soloLetras(it.nombre) == buscado }
+        val departamento = POR_LETRAS[buscado]
+        if (hallados.size > 1000) hallados.clear()
+        hallados[nombre] = Hallado(departamento)
+        return departamento
     }
 
     /** El nombre canonico ("Huánuco") de un nombre escrito de cualquier forma; null si no es un departamento. */
@@ -81,6 +104,16 @@ object Departamentos {
     }
 
     /**
+     * Clave para agrupar por departamento: el nombre canonico si es un departamento conocido y, si no, su clave con "~"
+     * delante. Dos nombres son el mismo departamento (mismo) si y solo si sus claves son iguales: con la misma clave
+     * tienen las mismas letras y, por eso, el mismo nombre canonico. null si esta vacio.
+     */
+    fun claveDepto(nombre: String?): String? {
+        if (nombre.isNullOrBlank()) return null
+        return canonico(nombre) ?: ("~" + clave(nombre))
+    }
+
+    /**
      * Si `departamento` esta en una lista de departamentos separada por comas, como la de rio_cauce_mapa
      * ("Huánuco, Loreto, San Martín"). Compara nombre por nombre, nunca por pedazos: "Ica" no esta en
      * "Huancavelica".
@@ -97,7 +130,7 @@ object Departamentos {
      * con los espacios como guion bajo. "La Libertad" -> "zona_la_libertad", "Áncash" -> "zona_ancash".
      */
     fun slugTema(nombre: String): String {
-        val base = sinTildes(nombre).lowercase().trim().replace(Regex("\\s+"), "_").replace(Regex("[^a-z_]"), "")
+        val base = sinTildes(nombre).lowercase().trim().replace(ESPACIOS, "_").replace(NO_AZ_GUION, "")
         return "zona_$base"
     }
 
@@ -112,8 +145,8 @@ object Departamentos {
      */
     fun sinTildes(texto: String): String =
         Normalizer.normalize(texto, Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}+"), "")
-            .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(MARCAS, "")
+            .replace(NI_LETRA_NI_NUMERO, " ")
+            .replace(ESPACIOS, " ")
             .trim()
 }

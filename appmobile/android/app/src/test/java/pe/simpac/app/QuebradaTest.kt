@@ -25,7 +25,7 @@ class QuebradaTest {
     // devolvio quebrada_en en produccion ese dia
     private val AHORA = ms("2026-12-22T09:45:00Z")
     private val LEIDO_355 = "2026-12-22T09:34:26.229007+00:00"
-    private val DATOS_355 = "Aviso N.° 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima)."
+    private val DATOS_355 = "Aviso N.º 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima)."
 
     private fun fila(
         estado: String? = "con_zonas",
@@ -185,7 +185,7 @@ class QuebradaTest {
             ahora = ms("2026-12-22T21:10:00Z"),
         )
         assertEquals("El aviso de huaicos de SENAMHI de hoy no marca zonas.", hoy.frase)
-        assertEquals("Aviso N.° 356, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).", hoy.datos)
+        assertEquals("Aviso N.º 356, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).", hoy.datos)
         assertEquals("Leído a las 15:05.", hoy.lectura)
     }
 
@@ -289,14 +289,14 @@ class QuebradaTest {
             fila(estado = "sin_zonas", fecha = "2026-12-31", numero = 365, inicio = "2026-12-31T18:00:00Z", fin = "2027-01-01T18:00:00Z", leido = "2026-12-31T19:00:00Z"),
             ahora = ms("2026-12-31T20:00:00Z"),
         )
-        assertEquals("Aviso N.° 365, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).", t.datos)
+        assertEquals("Aviso N.º 365, vigente desde hoy a las 13:00 hasta mañana a las 13:00 (hora de Lima).", t.datos)
     }
 
     @Test
     fun datos_del_aviso_con_lo_que_falte() {
         assertEquals("Aviso de SENAMHI, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima).", texto(fila(numero = null)).datos)
-        assertEquals("Aviso N.° 355, vigente hasta hoy a las 13:00 (hora de Lima).", texto(fila(inicio = null)).datos)
-        assertEquals("Aviso N.° 355.", texto(fila(inicio = null, fin = null)).datos)
+        assertEquals("Aviso N.º 355, vigente hasta hoy a las 13:00 (hora de Lima).", texto(fila(inicio = null)).datos)
+        assertEquals("Aviso N.º 355.", texto(fila(inicio = null, fin = null)).datos)
         assertNull(texto(fila(numero = null, inicio = null, fin = null)).datos)
         assertNull(texto(fila(leido = null)).lectura)
         assertFalse(texto(fila(leido = null)).lecturaVieja)

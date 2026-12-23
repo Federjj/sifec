@@ -185,8 +185,8 @@ fun ReporteNuevoScreen(volver: () -> Unit, abrirReporte: (String) -> Unit, irCue
 }
 
 /**
- * Estado del GPS: cada caso se cruza con fundido; "lista" lleva una marca neutra y la precision
- * ("Precision: unos 12 m"), en el color de texto (el verde queda para el nivel "normal" del semaforo). Mientras se afina se ve una rueda con texto; si la posicion
+ * Estado del GPS: cada caso se cruza con fundido; "lista" lleva una marca neutra y, debajo, la precision en su propia
+ * linea ("Precisión: unos 25 m (buena)", Ubicacion.textoPrecision), en el color de texto (el verde queda para el nivel "normal" del semaforo). Mientras se afina se ve una rueda con texto; si la posicion
  * puede mejorar (peor que 30 m) hay un boton "Mejorar precision". Cada causa de no tener posicion trae
  * su accion: dar el permiso, activar la ubicacion del telefono (ajustes del sistema) o volver a buscar.
  */
@@ -217,11 +217,21 @@ private fun BloqueUbicacion(estado: EstadoNuevo, vm: ReporteNuevoViewModel, envi
                     Row(verticalAlignment = Alignment.Top) {
                         Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        val precision = estado.precisionM?.let { Ubicacion.textoMetros(it) } ?: "sin dato"
-                        Text(
-                            "Ubicación lista (${String.format(Locale.US, "%.4f, %.4f", estado.lat, estado.lon)}). Precisión: $precision. El reporte se marcará ahí.",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
-                        )
+                        // como la web (ReporteNuevo.jsx): donde se marca el reporte y, en su propia linea, la precision
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Ubicación lista (${String.format(Locale.US, "%.4f, %.4f", estado.lat, estado.lon)}). El reporte se marcará ahí.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                Ubicacion.textoPrecision(estado.precisionM),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            // baja o desconocida: el consejo de la web (ReporteNuevo.jsx avisoPrecision)
+                            Ubicacion.avisoPrecision(estado.precisionM)?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
                     }
                     if (estado.afinando) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -23,10 +23,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.EstadoCauce
-import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.Nivel
+import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ui.componentes.LineaFuente
 import pe.simpac.app.ui.componentes.temaOscuro
 
@@ -51,14 +53,53 @@ internal fun textoUmbrales(m: MedidorInicio): String? {
     }
 }
 
-/** "Estación Mashcón (ANA) · medido hoy 18:00 · a 2.3 km". */
+/** "Estación Mashcón (ANA) · medido hoy 18:00 · a 2,3 km" (la distancia como la escribe la web: DistanciasRio.textoMetros). */
 internal fun textoEstacion(m: MedidorInicio): String = listOfNotNull(
     "Estación ${m.estacion} (ANA)",
     m.cuando?.let { "medido $it" },
-    m.km?.let { "a ${Geo.distanciaTexto(it)}" },
+    m.km?.let { "a ${DistanciasRio.textoMetros(it * 1000)}" },
 ).joinToString(" · ")
 
-private fun unidad(u: String?): String = if (u == "m3/s") "m³/s" else u ?: ""
+private fun unidad(u: String?): String = Cauces.unidadRio(u)
+
+/** Una unidad de caudal lleva "/s" (medidor.js esNivel); compilada una vez. */
+private val POR_SEGUNDO = Regex("/\\s*s\\b", RegexOption.IGNORE_CASE)
+
+/** medidor.js esNivel: la estacion mide un nivel (m, m s. n. m.) y no un caudal. Sin unidad, caudal. */
+private fun esNivel(u: String?): Boolean = !u.isNullOrEmpty() && !POR_SEGUNDO.containsMatchIn(u)
+
+/**
+ * El numero grande del medidor con decimales fijos, como MedidorCaudal.jsx (num(valor, decimales)): 2 en un nivel o bajo
+ * 10, 1 bajo 100 y ninguno desde ahi: "2,50", "45,7", "150", "3812,46", "12.346". Los umbrales y las frases siguen con
+ * Cauces.num (cifra, sin ceros de mas), como la web.
+ */
+internal fun numeroGrande(valor: Double, unidad: String?): String =
+    Cauces.numFijo(valor, if (esNivel(unidad) || valor < 10) 2 else if (valor < 100) 1 else 0)
+
+/** El numero grande con su unidad como la escriben los textos (Cauces.unidadRio): "2,50 m³/s"; null sin valor. */
+internal fun valorGrande(l: CaudalActual): String? = l.valor?.let { "${numeroGrande(it, l.unidad)} ${unidad(l.unidad)}".trim() }
+
+/** El numero grande sin una medicion al dia: una raya, sin unidad (MedidorCaudal.jsx: `numero ?? "—"`). */
+internal const val SIN_NUMERO = "—"
+
+/**
+ * Lo que dice el numero grande del medidor. Al dia, el valor con su unidad (valorGrande: "2,50 m³/s"); sin valor, "Sin
+ * valor". Sin medicion al dia, SIN_NUMERO sin unidad, como la web (MedidorCaudal.jsx deja el numero en null si la lectura
+ * no es vigente): la ultima lectura la dice solo la frase de abajo, con su cifra (Cauces.num), y la tarjeta no escribe el
+ * mismo numero de dos maneras ("0,30 m³/s" arriba y "0,3 m³/s" abajo).
+ */
+internal fun numeroMedidor(m: MedidorInicio): String = if (m.alDia) valorGrande(m.lectura) ?: "Sin valor" else SIN_NUMERO
+
+/**
+ * Las lineas de fuente bajo el medidor: la de su estacion ("Estación Mashcón (ANA) · medido hoy 18:00 · a 2,3 km") o, si
+ * es de otro rio que el del chip de distancia, la que dice cual es y por que (zonaAhora.js lineaOtroRio) y, con la medicion
+ * al dia, cuando se midio: "Medido: hoy 18:00 (ANA)" (la web: MedidorCaudal.jsx). Sin medicion al dia no hace falta: el
+ * texto de sin medicion ya trae la fecha.
+ */
+internal fun lineasFuente(m: MedidorInicio, hoy: LocalDate = Tiempo.hoyPeru()): List<String> {
+    val otro = m.otroRio ?: return listOf(textoEstacion(m))
+    return listOfNotNull(otro, if (m.alDia) Cauces.lecturaRio(m.lectura, hoy)?.let { "Medido: $it" } else null)
+}
 
 /**
  * Medidor de la estacion de ANA del rio de la zona (la misma escala que el medidor de la web, en barra): el valor con
@@ -71,7 +112,7 @@ private fun unidad(u: String?): String = if (u == "m3/s") "m³/s" else u ?: ""
 internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
     val oscuro = temaOscuro()
     val nivel = nivelDeEstacion(m.texto.estado, m.texto.bajo)
-    val valor = m.lectura.valor?.let { "${Cauces.num(it)} ${unidad(m.lectura.unidad)}".trim() } ?: "Sin valor"
+    val valor = numeroMedidor(m)
     val conTramos = m.alDia && m.escala.tramos.isNotEmpty()
     val tnum = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum")
     Column(modifier.fillMaxWidth().testTag("medidor_rio"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -88,6 +129,8 @@ internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
             style = tnum,
             fontWeight = FontWeight.SemiBold,
             color = if (m.alDia) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            // la raya no se lee en voz alta: "Sin medición reciente" y la frase ya dicen lo que falta
+            modifier = if (m.alDia) Modifier else Modifier.clearAndSetSemantics { },
         )
         BarraMedidor(
             escala = m.escala,
@@ -99,12 +142,20 @@ internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
         }
         Text(
             if (m.alDia) m.texto.frase
+            // la ultima lectura en la frase, con la cifra de las frases (lenguaje.js textosSinMedicion), no la del numero grande
             else m.sinMedicion ?: ArmadoInicio.sinMedicionReciente(
-                m.estacion, Cauces.lecturaMs(m.lectura), m.lectura.valor?.let { valor }, System.currentTimeMillis(),
+                m.estacion, Cauces.lecturaMs(m.lectura), m.lectura.valor?.let { "${Cauces.num(it)} ${unidad(m.lectura.unidad)}".trim() },
+                System.currentTimeMillis(),
             ),
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         )
-        LineaFuente(textoEstacion(m))
+        // el aviso hidrologico de su rio que todavia no rige (zonaRio.js notaCuenca): sin color, no cambia el del medidor
+        m.cuenca?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("cuenca_medidor"))
+        }
+        // de otro rio que el del chip de distancia: la linea que dice cual es y por que (zonaAhora.js lineaOtroRio), con la
+        // hora de la medicion
+        lineasFuente(m).forEach { LineaFuente(it) }
     }
 }
 

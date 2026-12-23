@@ -1,5 +1,9 @@
 package pe.simpac.app.ui.inicio
 
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -8,13 +12,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import pe.simpac.app.CopiasAna
 import pe.simpac.app.data.CacheDisco
+import pe.simpac.app.data.ClienteAna
 import pe.simpac.app.data.ClienteApi
 import pe.simpac.app.data.ClienteSupabase
 import pe.simpac.app.data.Repositorio
+import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Geo
-import pe.simpac.app.dominio.Rios
+import pe.simpac.app.dominio.Tiempo
 
 /**
  * La copia del arranque (CopiaInicio) lee las mismas claves y convierte igual que el Repositorio. Se escribe la
@@ -43,6 +50,12 @@ class CopiaInicioTest {
     private val ULTIMA_PAIS = """[{"estacion":"Alamor","rio":"Alamor","departamento":"Piura","fecha":"2026-12-19","hora":"00:00"}]"""
     private val ULTIMA_CAJAMARCA = """[{"estacion":"Mashcón","rio":"Mashcon","departamento":"Cajamarca","fecha":"2026-12-18","hora":"23:00"}]"""
     private val ZONAS = """[{"clave":"z1","rio":"mashcon","tipo":"inundable","geojson":{"type":"Polygon","coordinates":[[[-78.52,-7.17],[-78.50,-7.17],[-78.50,-7.15],[-78.52,-7.15],[-78.52,-7.17]]]}}]"""
+    /** rio_cauce_mapa como lo pide Repositorio.caucesPais (la copia que comparten Inicio y el mapa), con su trazo. */
+    private val CAUCES = """[{"rio_ana":"crisnejas","rio":"Crisnejas","nombre":"Río Crisnejas","departamento":"Cajamarca, La Libertad","estaciones":["San Marcos"],"km":47.82,"vigilado":false,"cauce_lejos":{"type":"MultiLineString","coordinates":[[[-78.30,-7.20],[-78.00,-7.40],[-77.80,-7.60]]]}}]"""
+    /** Las estaciones de SENAMHI de cada trazo (Repositorio.estacionesSenamhiCauces): un null de la base llega como lista vacia. */
+    private val CAUCES_SENAMHI = """[{"rio_ana":"crisnejas","estaciones_senamhi":null}]"""
+    /** La tabla estacion de SENAMHI (Repositorio.estacionesSenamhi): filas reales de CACAO y JESUS TUNEL. */
+    private val ESTACIONES = """[{"cod":"220205","nombre":"JESUS TUNEL","lat":-7.22064,"lon":-78.40376},{"cod":"220405","nombre":"CACAO","lat":-5.8837,"lon":-78.9625}]"""
 
     @Test
     fun lee_las_mismas_claves_y_conversiones_que_el_repositorio() = runBlocking {
@@ -53,7 +66,10 @@ class CopiaInicioTest {
         cache.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
         cache.guardar(CopiaInicio.Claves.pronostico(CENTRO), PRONOSTICO, guardado)
         cache.guardar(CopiaInicio.Claves.RIOS_RESUMEN, RIOS, guardado)
-        cache.guardar(CopiaInicio.Claves.senales(listOf("crisnejas")), SENALES, guardado)
+        cache.guardar(CopiaInicio.Claves.SENALES_CAUCES, SENALES, guardado)
+        cache.guardar(CopiaInicio.Claves.CAUCES_PAIS, CAUCES, guardado)
+        cache.guardar(CopiaInicio.Claves.CAUCES_SENAMHI, CAUCES_SENAMHI, guardado)
+        cache.guardar(CopiaInicio.Claves.ESTACIONES_SENAMHI, ESTACIONES, guardado)
         cache.guardar(CopiaInicio.Claves.snapshot(API), SNAPSHOT, guardado)
         cache.guardar(CopiaInicio.Claves.CAUDALES, CAUDALES, guardado)
         cache.guardar(CopiaInicio.Claves.RIOS_VIGILADOS, VIGILADOS, guardado)
@@ -74,11 +90,22 @@ class CopiaInicioTest {
         assertEquals("Alerta en Cajamarca.", copia.titular.dato?.titular_corto)
         assertEquals(repo.alertas().dato, copia.alertas.dato)
         assertEquals(repo.pronostico(Geo.cajaAlrededor(CENTRO.lat, CENTRO.lon, CopiaInicio.RADIO_PRONOSTICO_KM)).dato, copia.pronostico.dato)
-        // los rios del departamento (el ViewModel los filtra igual) y las senales de esos rios
-        val rios = Rios.delDepartamento(repo.rioResumenes().dato, "Cajamarca")
-        assertEquals(rios, copia.rios.dato)
-        assertEquals(listOf("crisnejas"), copia.rios.dato?.map { it.rio_ana })
-        assertEquals(repo.senalesRios(rios.map { it.rio_ana }).dato, copia.senalesRios.dato)
+        // los rios con trazo del pais (Semaforo.zona elige los del departamento y busca tu rio entre todos, como el ViewModel)
+        // y las senales de todos
+        assertEquals(repo.rioResumenes().dato, copia.rios.dato)
+        assertEquals(listOf("crisnejas", "rimac"), copia.rios.dato?.map { it.rio_ana })
+        assertEquals(repo.senalesCauces().dato, copia.senalesRios.dato)
+        // sus trazos, ya convertidos (sin estaciones_senamhi: lista vacia)
+        assertEquals(repo.trazosPais().dato, copia.trazos.dato)
+        val crisnejas = copia.trazos.dato?.get("crisnejas")
+        assertEquals(listOf(3), crisnejas?.lineas?.partes?.map { it.size })
+        assertEquals(emptyList<String>(), crisnejas?.senamhi)
+        // la tabla de estaciones de SENAMHI que ubica los avisos hidrologicos, con sus busquedas ya armadas
+        val tabla = repo.estacionesSenamhi().dato
+        assertEquals(tabla.total, copia.estaciones.dato?.total)
+        assertEquals(2, copia.estaciones.dato?.total)
+        assertEquals(tabla.porCodigo("220405"), copia.estaciones.dato?.porCodigo("220405"))
+        assertEquals("CACAO", copia.estaciones.dato?.porCodigo("220405")?.nombre)
         assertEquals(repo.snapshot(API).dato, copia.snapshot.dato)
         assertEquals(repo.caudales().dato, copia.caudales.dato)
         assertEquals(repo.riosVigilados().dato, copia.vigilados.dato)
@@ -97,7 +124,7 @@ class CopiaInicioTest {
         assertEquals("2026-12-18", copia.ultimaDepto.dato?.fecha)
 
         // todo va como copia, con la hora en que se guardo
-        listOf(copia.titular, copia.alertas, copia.pronostico, copia.rios, copia.senalesRios, copia.snapshot, copia.caudales,
+        listOf(copia.titular, copia.alertas, copia.pronostico, copia.rios, copia.senalesRios, copia.trazos, copia.estaciones, copia.snapshot, copia.caudales,
             copia.vigilados, copia.senalesVigilados, copia.lluvia, copia.zonasVigilado, copia.latidos, copia.hidroSenamhi, copia.ultimaPais,
             copia.ultimaDepto).forEach {
             assertTrue(it.deCache)
@@ -105,6 +132,69 @@ class CopiaInicioTest {
         }
         assertTrue(copia.porGps)
         assertEquals("Cajamarca", copia.departamento)
+    }
+
+    @Test
+    fun con_los_caudales_de_ana_que_leyo_el_telefono_la_copia_junta_lo_mismo_que_el_repositorio() = runBlocking {
+        val cache = CacheDisco(carpeta.newFolder("simpac_cache"))
+        val ahora = System.currentTimeMillis()
+        val guardado = ahora - 60 * 60_000L
+        val hoy = Tiempo.hoyPeru(ahora)
+        cache.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
+        // caudal_actual vacia (asi esta desde el 19 dic) y los latidos
+        cache.guardar(CopiaInicio.Claves.CAUDALES, "[]", guardado)
+        cache.guardar(CopiaInicio.Claves.latidos(), LATIDOS, guardado)
+        // lo que el telefono leyo de ANA: las copias reales del reporte, guardadas como las de hoy y ayer
+        cache.guardar(CopiaInicio.Claves.anaDirecto(hoy), CopiasAna.texto(CopiasAna.HOY), guardado)
+        cache.guardar(CopiaInicio.Claves.anaDirecto(hoy.minusDays(1)), CopiasAna.texto(CopiasAna.AYER), guardado)
+        assertEquals(AnaDirecta.clave(hoy), CopiaInicio.Claves.anaDirecto(hoy))
+        // sin direccion de ANA: el Repositorio no va a la red y usa sus copias
+        val repo = Repositorio(ClienteSupabase("", ""), ClienteApi(), cache, ana = ClienteAna(""))
+        val union = repo.caudalesConAna(repo.caudales(), repo.latidos(), ahora)
+        assertTrue(union.enUso)
+        assertEquals(143, union.caudales.size)
+        val copia = CopiaInicio(cache).leer("Cajamarca", CENTRO, API, ahoraMs = ahora)!!
+        // la misma union, como copia, con la hora en que se guardo caudal_actual
+        assertEquals(union.caudales, copia.caudales.dato)
+        val ana = copia.anaDirecta!!
+        assertTrue(ana.enUso)
+        assertEquals(union.telefono, ana.telefono)
+        assertTrue(copia.caudales.deCache)
+        assertEquals(guardado, copia.caudales.obtenidoEn)
+        // sin las copias de ANA, caudal_actual tal cual
+        val sinAna = CacheDisco(carpeta.newFolder("sin_ana"))
+        sinAna.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
+        sinAna.guardar(CopiaInicio.Claves.CAUDALES, "[]", guardado)
+        val soloServidor = CopiaInicio(sinAna).leer("Cajamarca", CENTRO, API, ahoraMs = ahora)!!
+        assertEquals(emptyList<Any>(), soloServidor.caudales.dato)
+        assertTrue(soloServidor.anaDirecta?.enUso != true)
+    }
+
+    /** Un despachador que cuenta los bloques que le llegan y los corre en Dispatchers.Default. */
+    private class Contado : CoroutineDispatcher() {
+        val veces = AtomicInteger()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            veces.incrementAndGet()
+            Dispatchers.Default.dispatch(context, block)
+        }
+    }
+
+    @Test
+    fun los_trazos_del_pais_se_convierten_fuera_del_hilo_que_los_pide() = runBlocking {
+        // Inicio los pide desde viewModelScope (el hilo principal): leer y convertir ~0,9 MB de trazos va en `calculo`. La
+        // copia tiene 13 h, mas que su plazo de 12 h (Repositorio.TTL_FIJOS_MS): el Repositorio intenta la red, falla y da
+        // la copia
+        val cache = CacheDisco(carpeta.newFolder("simpac_cache"))
+        val guardado = System.currentTimeMillis() - 13 * 60 * 60_000L
+        cache.guardar(CopiaInicio.Claves.CAUCES_PAIS, CAUCES, guardado)
+        cache.guardar(CopiaInicio.Claves.CAUCES_SENAMHI, CAUCES_SENAMHI, guardado)
+        val calculo = Contado()
+        val repo = Repositorio(ClienteSupabase("", ""), ClienteApi(), cache, calculo)
+        val r = repo.trazosPais()
+        assertTrue(calculo.veces.get() > 0)
+        assertTrue(r.deCache)
+        assertEquals(guardado, r.obtenidoEn)
+        assertEquals(listOf(3), r.dato["crisnejas"]?.lineas?.partes?.map { it.size })
     }
 
     @Test
@@ -120,8 +210,14 @@ class CopiaInicioTest {
         assertEquals(Consulta.NoPedida, copia!!.titular)
         assertEquals(Consulta.NoPedida, copia.pronostico)
         assertEquals(Consulta.NoPedida, copia.caudales)   // una copia que ya no se entiende no se usa
-        // Tacna no tiene rios con trazo en la copia: sus senales son una lista vacia, no "cargando"
-        assertEquals(emptyList<Any>(), copia.rios.dato)
-        assertEquals(emptyList<Any>(), copia.senalesRios.dato)
+        // los rios con trazo son los del pais, tambien en Tacna (tu rio puede ser de otro departamento); sin copia de sus
+        // senales ni de sus trazos quedan sin pedir: no se dicen vacios
+        assertEquals(listOf("crisnejas", "rimac"), copia.rios.dato?.map { it.rio_ana })
+        assertEquals(Consulta.NoPedida, copia.senalesRios)
+        assertEquals(Consulta.NoPedida, copia.trazos)
+        assertEquals(Consulta.NoPedida, CopiaInicio(cache).leer("Cajamarca", CENTRO, API)!!.trazos)
+        // con la copia de los trazos (aunque ninguno sea de Tacna), los del pais
+        cache.guardar(CopiaInicio.Claves.CAUCES_PAIS, CAUCES, System.currentTimeMillis())
+        assertEquals(setOf("crisnejas"), CopiaInicio(cache).leer("Tacna", Coord(-18.0, -70.25), API)!!.trazos.dato?.keys)
     }
 }

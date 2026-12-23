@@ -68,9 +68,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -307,6 +317,12 @@ private fun ContenidoInicio(
                 estado.error != null && sinDatos -> TarjetaError(estado.error, onReintentar)
                 else -> TarjetaZona(estado, irAlertas, verRioEnMapa, huaicosDestacado)
             }
+            val acudir = @Composable {
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { yAcudir = it.positionInParent().y.roundToInt() }) { seccionAcudir() }
+            }
+            // en alerta o emergencia, a donde acudir va justo despues de la zona, antes del aviso de huaicos destacado (la
+            // web: TuZona, {fuerte && acudir}); si no, despues del pronostico y de la linea del aviso de huaicos
+            if (estado.fuerte) acudir()
             // el aviso de huaicos de SENAMHI, aparte del nivel: aqui si el punto esta en una zona o a 1 km o menos
             AvisoQuebradaDestacado(q, textoQuebrada)
             TarjetaMediciones(estado)
@@ -314,7 +330,7 @@ private fun ContenidoInicio(
             PronosticoTresDias(estado)
             // ...y si no, una linea discreta (lejos, sin zonas, todavia no sale o no se pudo leer)
             AvisoQuebradaLinea(q, textoQuebrada, estado.cargando, onReintentarQuebrada)
-            Box(Modifier.fillMaxWidth().onGloballyPositioned { yAcudir = it.positionInParent().y.roundToInt() }) { seccionAcudir() }
+            if (!estado.fuerte) acudir()
             TarjetaComunidad(irReportar)
             Fuentes(estado)
             PieReferencial()
@@ -557,16 +573,13 @@ private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMap
         Column(Modifier.fillMaxWidth()) {
             if (t != null && estado.titularUsable) {
                 Text(t.titular_corto ?: t.titular ?: "", style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("titular"))
-                if (!t.detalle.isNullOrBlank()) {
+                // sin las oraciones que la tarjeta ya dice (los chips, las notas): cada una se lee una sola vez
+                estado.detalleResumen?.let {
                     Spacer(Modifier.height(8.dp))
-                    DetalleDesplegable(t.detalle)
+                    DetalleDesplegable(it)
                 }
                 Spacer(Modifier.height(8.dp))
-                LineaFuente(
-                    "Resumen de SIFEC revisado ${Tiempo.diaHora(estado.titularRevisadoMs ?: estado.titularGeneradoMs)} " +
-                        "(${Tiempo.haceTexto(estado.titularRevisadoMs ?: estado.titularGeneradoMs)}), " +
-                        if (t.origen == "llm") "redactado por un modelo de lenguaje con cifras oficiales y validado." else "por reglas, con datos oficiales.",
-                )
+                LineaFuente(ArmadoInicio.firmaResumen(t.origen, estado.titularRevisadoMs ?: estado.titularGeneradoMs, System.currentTimeMillis()))
             } else {
                 Text(
                     estado.frase ?: "SIFEC todavía no tiene un resumen para ${estado.departamento}. No significa que todo esté en calma: revisa las alertas y los canales oficiales.",
@@ -578,14 +591,8 @@ private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMap
                     Text(it, style = MaterialTheme.typography.bodyMedium)
                 }
                 Spacer(Modifier.height(8.dp))
-                LineaFuente(
-                    when {
-                        estado.frase == null -> "Sin resumen de SIFEC para esta zona."
-                        t == null -> "Frase de SIFEC con las alertas y los ríos de ahora."
-                        Nivel.desde(t.nivel) != estado.nivel -> "Frase de SIFEC con las alertas y los ríos de ahora: el resumen guardado dice otro nivel."
-                        else -> "Frase de SIFEC con las alertas y los ríos de ahora: el resumen guardado ya no está al día."
-                    },
-                )
+                // por que no va el resumen de la BD (otro nivel, viejo, o sin los caudales de ANA que leyo el telefono)
+                LineaFuente(ArmadoInicio.fuenteFrase(estado))
             }
             // el corte largo de ANA, una sola vez y con una sola fecha (si el texto de arriba no lo dice ya)
             estado.notaAna?.let {
@@ -630,9 +637,9 @@ private fun DetalleDesplegable(detalle: String) {
 
 /**
  * Chips de la zona: cuantas alertas oficiales hay y el rio destacado (con cuando y donde se midio). Sin rio destacado,
- * lo que se sabe de los rios (Rios.lineaSinDestacado: "ANA no envía mediciones de estos ríos (última: ...)"; en un corte
- * largo de ANA, "Sin caudales de ANA de estos ríos"), nunca
- * "sin señales"; si no se pudieron leer, se dice.
+ * lo que se sabe de los rios, diciendo de cuales (Rios.lineaSinDestacado: "ANA no envía mediciones del río Ichu (última:
+ * ...)", "ANA no envía mediciones de los ríos Mashcón, Cajamarca y 15 más (última: ...)"; en un corte largo de ANA, "Sin
+ * caudales de ANA de los ríos ..."), nunca "sin señales"; si no se pudieron leer, se dice.
  */
 @Composable
 private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit, huaicos: Boolean = false) {
@@ -668,8 +675,13 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
                     ChipZona(texto, Modifier.testTag("chip_rio"), color = tintaNivel(nivel, oscuro), maxLines = 2)
                 }
             }
+            // un aviso hidrologico de otro tramo de tu rio: con el color del aviso, pero la zona no sube (zonaAhora.js
+            // chipOtraEstacion)
+            estado.otraEstacion?.let { o -> ChipZona(o.texto, Modifier.testTag("chip_otra_estacion"), color = tintaNivel(o.nivel, oscuro), maxLines = 2) }
             // lo que marca la red hidrometrica de SENAMHI: su color no es una alerta de SIFEC (no cambia el nivel), sin tinta
             estado.marcaSenamhi?.let { ChipZona(it, Modifier.testTag("chip_senamhi"), maxLines = 2) }
+            // el aviso hidrologico de tu rio que todavia no rige: punteado y sin color, no sube ningun nivel
+            estado.proximoHidro?.let { ChipProximo(it, Modifier.testTag("chip_hidro_proximo")) }
         }
         if (r != null) {
             estado.metaDestacado?.let { LineaFuente(it, Modifier.testTag("rio_medido")) }
@@ -692,12 +704,14 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
         estado.notaRios?.let { LineaFuente(it) }
         val urlCuenca = r?.cuenca?.url?.takeIf { it.startsWith("https://") }
         val urlHidro = r?.urlAvisoHidro?.takeIf { it.startsWith("https://") }
-        if (hayAlertas || hayRios || urlCuenca != null || urlHidro != null) {
+        val urlProximo = estado.urlProximoHidro?.takeIf { estado.proximoHidro != null && it.startsWith("https://") && it != urlHidro }
+        if (hayAlertas || hayRios || urlCuenca != null || urlHidro != null || urlProximo != null) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (hayAlertas) EnlacePestana("Ver las alertas de ${estado.departamento}") { Haptica.toque(vista); irAlertas() }
                 if (hayRios) EnlacePestana("Ver el río en el mapa") { Haptica.toque(vista); verRioEnMapa() }
                 urlHidro?.let { url -> EnlacePestana("Ver el aviso hidrológico") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
-                urlCuenca?.takeIf { it != urlHidro }?.let { url -> EnlacePestana("Ver el aviso oficial") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
+                urlProximo?.let { url -> EnlacePestana("Ver el próximo aviso hidrológico") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
+                urlCuenca?.takeIf { it != urlHidro && it != urlProximo }?.let { url -> EnlacePestana("Ver el aviso oficial") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
             }
         }
     }
@@ -705,9 +719,10 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
 
 /** Pastilla de texto con borde acotada a `maxLines` con puntos suspensivos; el lector de pantalla recibe el texto entero. */
 @Composable
-private fun ChipZona(texto: String, modifier: Modifier = Modifier, color: Color? = null, maxLines: Int = 1) {
+private fun ChipZona(texto: String, modifier: Modifier = Modifier, color: Color? = null, maxLines: Int = 1, relleno: Color? = null) {
     Box(
         modifier = modifier
+            .then(if (relleno != null) Modifier.background(relleno, Pastilla) else Modifier)
             .border(1.dp, color ?: MaterialTheme.colorScheme.outline, Pastilla)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
@@ -720,6 +735,53 @@ private fun ChipZona(texto: String, modifier: Modifier = Modifier, color: Color?
         )
     }
 }
+
+/**
+ * El chip del aviso hidrologico de tu rio que todavia no rige (zonaAhora.js, chip "hidro_proximo"): borde punteado, sin
+ * color de nivel (no sube nada) y una ola delante; hasta dos lineas con puntos suspensivos.
+ */
+@Composable
+private fun ChipProximo(texto: String, modifier: Modifier = Modifier) {
+    val borde = MaterialTheme.colorScheme.outline
+    Row(
+        modifier = modifier
+            .drawBehind {
+                val w = 1.dp.toPx()
+                drawRoundRect(
+                    color = borde,
+                    topLeft = Offset(w / 2, w / 2),
+                    size = Size(size.width - w, size.height - w),
+                    cornerRadius = CornerRadius((size.height - w) / 2),
+                    style = Stroke(width = w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))),
+                )
+            }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(IconoOla, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            texto,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Dos olas de trazo redondeado (la app trae solo los iconos basicos de Material, sin el de agua). */
+private val IconoOla: ImageVector =
+    ImageVector.Builder(name = "Ola", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+        .addPath(
+            pathData = addPathNodes("M2 9c2.5-2.2 4.5-2.2 6.7 0s4.5 2.2 6.6 0 4.5-2.2 6.7 0M2 15c2.5-2.2 4.5-2.2 6.7 0s4.5 2.2 6.6 0 4.5-2.2 6.7 0"),
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        )
+        .build()
 
 /** Enlace a otra pestana: texto sin relleno y flecha de 16 dp al final. */
 @Composable
@@ -752,7 +814,14 @@ private fun TarjetaMediciones(estado: EstadoInicio) {
             if (estado.distancias.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        estado.distancias.forEach { c -> ChipZona(c.texto, color = c.nivel?.let { tintaNivel(it, oscuro) }, maxLines = 2) }
+                        // dentro de la zona sin peligro: relleno neutro (la web: bg-foreground/[0.06]), nunca verde
+                        val neutro = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                        estado.distancias.forEach { c ->
+                            ChipZona(
+                                c.texto, color = c.nivel?.let { tintaNivel(it, oscuro) }, maxLines = 2,
+                                relleno = if (c.dentro && c.nivel == null) neutro else null,
+                            )
+                        }
                     }
                     estado.origenDistancias?.let { LineaFuente(it) }
                 }
@@ -859,10 +928,12 @@ private fun TarjetaComunidad(irReportar: () -> Unit) {
 
 @Composable
 private fun Fuentes(estado: EstadoInicio) {
-    if (estado.fuentes.isEmpty() && estado.avisos.isEmpty()) return
+    if (estado.fuentes.isEmpty() && estado.avisos.isEmpty() && estado.anaTelefono == null) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Fuentes y hora", style = MaterialTheme.typography.labelLarge)
         estado.fuentes.forEach { LineaFuente("${it.nombre}: ${it.hora}") }
+        // los caudales de ANA que leyo el telefono (el servidor no los recibe): de donde salen los rios de arriba
+        estado.anaTelefono?.let { LineaFuente(it, Modifier.testTag("fuente_ana_telefono")) }
         estado.avisos.forEach { LineaFuente(it) }
     }
 }

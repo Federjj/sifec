@@ -98,6 +98,9 @@ data class PuntoAcudir(
 /**
  * Una fila de rio_cauce_mapa sin geometria: para saber que rios tiene un departamento (`departamento` trae la
  * lista de los que cruza: "Huánuco, Loreto, San Martín"), el nombre del rio en ANA (`rio`) y sus estaciones.
+ * `km`: el largo del rio; uno corto (AvisosHidro.RIO_CORTO_KM o menos) que pasa por tu zona cuenta entero como tu tramo
+ * para un aviso hidrologico cuya estacion no se puede ubicar (zonaAhora.js avisosHidroCerca). Las copias guardadas
+ * antes no lo traen (null: no se sabe si es corto).
  */
 @Serializable
 data class RioCauceResumen(
@@ -106,6 +109,7 @@ data class RioCauceResumen(
     val departamento: String? = null,
     val rio: String? = null,
     val estaciones: List<String> = emptyList(),
+    val km: Double? = null,
 )
 
 /** Una lectura de caudal_actual dentro de rio_cauce_senal.lecturas. */
@@ -124,7 +128,11 @@ data class LecturaRio(
     val ts_captura: String? = null,
 )
 
-/** Un aviso hidrologico vigente dentro de rio_cauce_senal.avisos_hidro. */
+/**
+ * Un aviso hidrologico vigente dentro de rio_cauce_senal.avisos_hidro. `ce`: el codigo de SENAMHI de su estacion (el cod
+ * de la tabla estacion, "220405"); llega como texto, pero JsonSifec (isLenient) tambien acepta un numero. Con el se ubica
+ * la estacion del aviso (AvisosHidro.ubicar); las copias guardadas antes no lo traen.
+ */
 @Serializable
 data class AvisoHidro(
     val numero: Int? = null,
@@ -137,6 +145,7 @@ data class AvisoHidro(
     val unidad: String? = null,
     val url: String? = null,
     val visto_en: String? = null,
+    val ce: String? = null,
 )
 
 /**

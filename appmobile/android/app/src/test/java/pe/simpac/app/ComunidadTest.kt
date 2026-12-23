@@ -68,6 +68,14 @@ class ComunidadTest {
         assertEquals("a 10 m", Comunidad.textoDistancia(0.001))
         assertEquals("a 1,2 km", Comunidad.textoDistancia(1.24))
         assertEquals("a 15 km", Comunidad.textoDistancia(15.4))
+        // lib/comunidad.js textoDistancia = "a " + km(km * 1000): el mismo redondeo que el resto de las distancias
+        assertEquals("a 1,0 km", Comunidad.textoDistancia(0.999))
+        assertEquals("a 10 km", Comunidad.textoDistancia(9.96))
+        assertEquals("a 500 m", Comunidad.textoDistancia(0.5))
+        assertEquals("a 990 m", Comunidad.textoDistancia(0.9949))
+        assertEquals("a 1,5 km", Comunidad.textoDistancia(1.45))
+        assertEquals("a 12.346 km", Comunidad.textoDistancia(12345.678))
+        assertNull(Comunidad.textoDistancia(Double.NaN))
         assertNull(Comunidad.textoDistancia(null))
         val ahora = 1_800_000_000_000L
         fun iso(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString()

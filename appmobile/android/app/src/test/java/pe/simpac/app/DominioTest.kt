@@ -53,8 +53,25 @@ class DominioTest {
     @Test
     fun texto_de_distancia() {
         assertEquals("450 m", Geo.distanciaTexto(0.45))
-        assertEquals("2.3 km", Geo.distanciaTexto(2.31))
+        assertEquals("2,3 km", Geo.distanciaTexto(2.31))
         assertEquals("27 km", Geo.distanciaTexto(27.4))
+    }
+
+    @Test
+    fun la_distancia_redondea_como_km_de_la_web() {
+        // lib/formato.js km (cada esperado sale de node): la mitad hacia arriba sobre el numero corto, como Intl
+        assertEquals("1,5 km", Geo.textoMetros(1450.0))
+        assertEquals("2,5 km", Geo.textoMetros(2450.0))
+        assertEquals("1,4 km", Geo.textoMetros(1449.99))
+        assertEquals("990 m", Geo.textoMetros(994.0))
+        assertEquals("1,0 km", Geo.textoMetros(995.0))
+        assertEquals("9,9 km", Geo.textoMetros(9949.0))
+        assertEquals("10 km", Geo.textoMetros(9950.0))
+        assertEquals("10 m", Geo.textoMetros(4.0))
+        assertEquals("20 m", Geo.textoMetros(15.0))
+        // en km enteros, con punto de miles desde 10 000 como el resto de las cifras
+        assertEquals("12.346 km", Geo.textoMetros(12_345_678.0))
+        assertEquals("1,5 km", Geo.distanciaTexto(1.45))
     }
 
     @Test

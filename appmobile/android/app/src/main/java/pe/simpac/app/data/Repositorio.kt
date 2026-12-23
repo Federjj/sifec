@@ -1,16 +1,36 @@
 package pe.simpac.app.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.put
+import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.Caja
+import pe.simpac.app.dominio.CaudalesAna
 import pe.simpac.app.dominio.Departamentos
+import pe.simpac.app.dominio.LecturaAna
+import pe.simpac.app.dominio.ReporteAna
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.Quebrada
 import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Senamhi
+import pe.simpac.app.dominio.TablaEstaciones
+import pe.simpac.app.dominio.Tiempo
+import pe.simpac.app.dominio.TrazoRio
+import java.io.IOException
+import java.time.LocalDate
 
 /**
  * Todas las consultas de la app en un solo lugar. Cada una pide a la red y guarda la respuesta en
@@ -19,15 +39,43 @@ import pe.simpac.app.dominio.Senamhi
  * Las consultas del mapa llevan ademas un plazo (ttlMs): si la copia en disco es mas nueva que el
  * plazo se devuelve sin ir a la red (deCache = false: es un dato vigente), asi cambiar de pestana o
  * mover el mapa no vuelve a bajar 750 KB de trazos.
+ *
+ * `calculo`: donde se convierten las respuestas pesadas (los trazos del pais: cientos de KB de GeoJSON), fuera del hilo
+ * de quien llama (Inicio consulta desde viewModelScope, el hilo principal). Las pruebas le pasan uno que cuenta.
+ * `ana`: el reporte de caudales de ANA que el telefono lee directo cuando el servidor no lo tiene (caudalesConAna); las
+ * pruebas le pasan uno con un servidor local o sin direccion.
  */
 class Repositorio(
     private val supabase: ClienteSupabase,
     private val api: ClienteApi,
     private val cache: CacheDisco,
+    private val calculo: CoroutineDispatcher = Dispatchers.Default,
+    private val ana: ClienteAna = ClienteAna(),
 ) {
     companion object {
         const val TTL_RIOS_MS = 10 * 60_000L
         const val TTL_AVISOS_MS = 5 * 60_000L
+
+        /**
+         * Tras una falla al pedir el reporte de ANA (sin red, ANA caida, fuera del Peru), no se vuelve a pedir durante esto:
+         * valen sus copias en disco. Inicio no espera otra vez los plazos de red en cada recarga.
+         */
+        const val PAUSA_ANA_MS = 10 * 60_000L
+
+        /** Cuantos dias antes de ayer se borran las copias del reporte de ANA al guardar la de hoy (podarAna). */
+        const val DIAS_COPIAS_ANA = 30L
+
+        /**
+         * Lo que casi no cambia no se vuelve a bajar en 12 h (con su copia en disco; la web guarda asi la tabla estacion):
+         * la geometria de los rios del pais (rio_cauce_mapa.cauce_lejos, ~750 KB, una sola descarga para Inicio y el mapa:
+         * riosPais) y las estaciones de SENAMHI de cada trazo, el trazo fino de un rio (cauceFino) y la tabla estacion de
+         * SENAMHI (entera, estacionesSenamhi, y por caja, estaciones). Las senales (rio_cauce_senal, los avisos, las lecturas
+         * de ANA, los latidos) siguen con sus plazos de 5 y 10 min (TTL_AVISOS_MS y TTL_RIOS_MS).
+         */
+        const val TTL_FIJOS_MS = 12 * 60 * 60_000L
+
+        /** PostgREST devuelve a lo mas esto por consulta: las tablas mas largas se piden por paginas (offset). */
+        const val PAGINA = 1000
     }
 
     private suspend fun <T> consultar(clave: String, pedir: suspend () -> String, convertir: (String) -> T): Resultado<T> =
@@ -114,7 +162,7 @@ class Repositorio(
     suspend fun rioResumenes(): Resultado<List<RioCauceResumen>> = consultarConPlazo(
         "rios_resumen", TTL_RIOS_MS,
         { supabase.get("rio_cauce_mapa", mapOf(
-            "select" to "rio_ana,rio,nombre,departamento,estaciones", "order" to "nombre", "limit" to "300")) },
+            "select" to "rio_ana,rio,nombre,departamento,estaciones,km", "order" to "nombre", "limit" to "300")) },
         { lista<RioCauceResumen>(it) },
     )
 
@@ -128,15 +176,142 @@ class Repositorio(
         return todos.copy(dato = Rios.delDepartamento(todos.dato, departamento))
     }
 
-    /** Senales de hoy de esos rios (rio_cauce_senal). */
-    suspend fun senalesRios(riosAna: List<String>): Resultado<List<RioCauceSenal>> {
-        if (riosAna.isEmpty()) return Resultado(emptyList(), System.currentTimeMillis(), false)
-        val enLista = riosAna.joinToString(",") { "\"" + it.replace("\"", "") + "\"" }
-        return consultar(
-            "senales:${riosAna.sorted().joinToString("|")}",
-            { supabase.get("rio_cauce_senal", mapOf("select" to "rio_ana,lecturas,avisos_hidro", "rio_ana" to "in.($enLista)")) },
-            { lista<RioCauceSenal>(it).map(Senamhi::conUrlActual) },
-        )
+    /**
+     * Lo ultimo que devolvio riosPais, ya convertido: dentro del plazo se devuelve sin volver a leer ni a convertir la copia
+     * en disco (cada trazo se convierte una sola vez por lectura, para Inicio y para el mapa). `riosCandado`: si Inicio y el
+     * mapa los piden a la vez, el segundo espera al primero y usa lo suyo (una sola descarga), aunque sea una copia de
+     * respaldo o le falten las estaciones de SENAMHI: `riosVueltas` cuenta las lecturas terminadas, y si cambio mientras
+     * esperaba, otro acaba de ir a la red.
+     */
+    @Volatile private var riosMemo: RiosPais? = null
+    @Volatile private var riosVueltas = 0
+    private val riosCandado = Mutex()
+
+    /**
+     * Lo que no depende de las estaciones de SENAMHI (las filas sin la geometria cruda y los trazos convertidos, sin sus
+     * codigos), aparte: si esa consulta falla, riosPais solo la vuelve a pedir, sin volver a leer del disco los ~750 KB de
+     * cauces_pais ni a convertir los trazos; al llegar los codigos, solo se suman a cada trazo.
+     */
+    private class GeometriaPais(val cauces: Resultado<List<RioCauceMapa>>, val trazos: Map<String, TrazoRio>)
+
+    @Volatile private var geometriaMemo: GeometriaPais? = null
+
+    /** La geometria memorizada si vale: de la red o de una copia dentro del plazo (no una copia de respaldo). */
+    private fun geometriaVigente(g: GeometriaPais?): GeometriaPais? =
+        g?.takeIf { !it.cauces.deCache && System.currentTimeMillis() - it.cauces.obtenidoEn < TTL_FIJOS_MS }
+
+    /** La geometria de una lectura de cauces_pais, convertida en `calculo`; la misma copia ya convertida no se convierte otra vez. */
+    private suspend fun geometriaDe(cauces: Resultado<List<RioCauceMapa>>): GeometriaPais {
+        geometriaMemo?.takeIf { it.cauces.obtenidoEn == cauces.obtenidoEn }?.let { g ->
+            return GeometriaPais(cauces.copy(dato = g.cauces.dato), g.trazos)
+        }
+        val g = withContext(calculo) {
+            GeometriaPais(
+                cauces.copy(dato = cauces.dato.map { if (it.cauce_lejos == null) it else it.copy(cauce_lejos = null) }),
+                TrazoRio.deCauces(cauces.dato, null),
+            )
+        }
+        geometriaMemo = g
+        return g
+    }
+
+    /** Las estaciones de SENAMHI de cada trazo; fallida si no se pudieron leer (la cancelacion sigue). */
+    private suspend fun senamhiDeCauces(): Result<Resultado<List<RioCauceSenamhi>>> = try {
+        Result.success(withContext(calculo) { estacionesSenamhiCauces() })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** El memo si vale: de la red o de una copia dentro del plazo (no una copia de respaldo), con sus estaciones de SENAMHI. */
+    private fun riosVigentes(r: RiosPais?): RiosPais? {
+        if (r == null || r.cauces.deCache) return null
+        val senamhi = r.senamhi.getOrNull()?.takeIf { !it.deCache } ?: return null
+        return r.takeIf { System.currentTimeMillis() - minOf(it.cauces.obtenidoEn, senamhi.obtenidoEn) < TTL_FIJOS_MS }
+    }
+
+    /**
+     * Los rios del pais con su trazo, de una sola lectura de rio_cauce_mapa para Inicio (trazosPais) y el mapa: las filas
+     * (caucesPais, sin la geometria cruda), las estaciones de SENAMHI de cada trazo (estacionesSenamhiCauces; fallida: no se
+     * pudieron leer y no se dice que no tiene) y los trazos ya convertidos (TrazoRio.deCauces, por rio_ana) en `calculo`.
+     * Las dos consultas van a la vez y guardan su copia 12 h (TTL_FIJOS_MS); dentro del plazo, lo ya convertido se devuelve
+     * tal cual. Sin las estaciones de SENAMHI (o con su copia de respaldo), la vez siguiente se piden solo ellas: la
+     * geometria vigente no se vuelve a leer ni a convertir (GeometriaPais).
+     */
+    suspend fun riosPais(): RiosPais {
+        riosVigentes(riosMemo)?.let { return it }
+        val vista = riosVueltas
+        return riosCandado.withLock {
+            riosVigentes(riosMemo)?.let { return@withLock it }
+            // mientras se esperaba el candado otro termino una lectura (de la red o de su respaldo): se usa esa, sin volver
+            // a la red enseguida
+            if (riosVueltas != vista) riosMemo?.let { return@withLock it }
+            val r = coroutineScope {
+                val tSenamhi = async { senamhiDeCauces() }
+                val geometria = geometriaVigente(geometriaMemo) ?: geometriaDe(caucesPais())
+                val senamhi = tSenamhi.await()
+                val codigos = senamhi.getOrNull()?.dato?.associate { it.rio_ana to it.estaciones_senamhi }
+                // los codigos de cada trazo (sin leer: null, no se sabe cuales tiene; leidos y sin el rio: ninguno)
+                val trazos = if (codigos == null) geometria.trazos
+                else withContext(calculo) { geometria.trazos.mapValues { (id, t) -> t.copy(senamhi = codigos[id] ?: emptyList()) } }
+                RiosPais(geometria.cauces, senamhi, trazos)
+            }
+            riosMemo = r
+            riosVueltas++
+            r
+        }
+    }
+
+    /**
+     * Los trazos de los rios del pais: con ellos Inicio mide cuanto queda tu zona de cada rio, tambien de los de otros
+     * departamentos (el Mantaro pasa a 9 km de Huanta), y que estaciones de ANA estan junto a cada uno (Semaforo.zona,
+     * Cauces.lecturasDelCauce), como el mapa. Los mismos que lee el mapa (riosPais: una sola descarga, 12 h, convertida una
+     * sola vez), con la hora y el origen de la lectura de las filas.
+     */
+    suspend fun trazosPais(): Resultado<Map<String, TrazoRio>> {
+        val r = riosPais()
+        return Resultado(r.trazos, r.cauces.obtenidoEn, r.cauces.deCache, r.cauces.motivoCopia)
+    }
+
+    /** Lo ultimo que devolvio estacionesSenamhi, ya convertido (la tabla con sus busquedas se arma una sola vez por lectura). */
+    @Volatile private var estacionesMemo: Resultado<TablaEstaciones>? = null
+
+    /**
+     * La tabla estacion de SENAMHI entera (cod, nombre, lat, lon; unas 1011 filas, por paginas de PAGINA ordenadas por
+     * codigo; 12 h, TTL_FIJOS_MS, y su copia en disco): con ella se ubica la estacion de cada aviso hidrologico por su
+     * codigo o su nombre (AvisosHidro.ubicar; zonaAhora.js ubicarAvisoHidro). Inicio la pide solo si algun rio que cuenta
+     * tiene avisos (Semaforo.pideEstaciones). Convertida en `calculo`, con sus busquedas armadas una vez (TablaEstaciones).
+     */
+    suspend fun estacionesSenamhi(): Resultado<TablaEstaciones> {
+        estacionesMemo?.let { r -> if (!r.deCache && System.currentTimeMillis() - r.obtenidoEn < TTL_FIJOS_MS) return r }
+        val r = withContext(calculo) {
+            consultarConPlazo(
+                "estaciones_senamhi", TTL_FIJOS_MS,
+                { porPaginas("estacion", mapOf("select" to "cod,nombre,lat,lon", "order" to "cod")) },
+                { TablaEstaciones(lista<EstacionSenamhi>(it)) },
+            )
+        }
+        estacionesMemo = r
+        return r
+    }
+
+    /**
+     * Todas las filas de una consulta, de PAGINA en PAGINA (limit y offset; `params` debe ordenar por una columna unica para
+     * que las paginas no se pisen), juntas en un solo arreglo JSON: lo que se guarda en disco es la tabla entera. Corta en
+     * la primera pagina incompleta (y, por las dudas, a las 50 paginas).
+     */
+    private suspend fun porPaginas(tabla: String, params: Map<String, String>): String {
+        val filas = ArrayList<JsonElement>()
+        var pagina = 0
+        while (pagina < 50) {
+            val cuerpo = supabase.get(tabla, params + mapOf("limit" to "$PAGINA", "offset" to "${pagina * PAGINA}"))
+            val parte = JsonSifec.parseToJsonElement(cuerpo).jsonArray
+            filas.addAll(parte)
+            if (parte.size < PAGINA) break
+            pagina++
+        }
+        return JsonArray(filas).toString()
     }
 
     /** Estaciones de SENAMHI cerca de un punto: con ellas se sabe el departamento donde esta la persona. */
@@ -193,6 +368,81 @@ class Repositorio(
             "order" to "estacion", "limit" to "1000")) },
         { lista<CaudalActual>(it) },
     )
+
+    /** Hasta cuando no se vuelve a pedir el reporte de ANA tras una falla (PAUSA_ANA_MS); 0: se puede pedir. */
+    @Volatile private var anaPausaHasta = 0L
+
+    /** Si Inicio, el mapa y Alertas leen ANA a la vez, el segundo espera al primero y usa sus copias (un solo pedido). */
+    private val anaCandado = Mutex()
+
+    /**
+     * Los caudales de ANA leidos directo desde el telefono (dominio/AnaDirecta.kt): el reporte nacional de ayer y el de hoy
+     * (fecha del Peru, `ahoraMs`), en paralelo, cada uno con su copia en disco y su plazo (hoy 15 min, ayer 6 h), leidos y
+     * convertidos en `calculo`. Un reporte que no se pudo pedir ni tiene copia queda en error (LecturaAna.respondio lo
+     * toma en cuenta). No escribe nada en el servidor ni en la base: es solo para la pantalla del telefono.
+     */
+    suspend fun anaDirecto(ahoraMs: Long = System.currentTimeMillis()): LecturaAna = anaCandado.withLock {
+        coroutineScope {
+            val hoy = Tiempo.hoyPeru(ahoraMs)
+            val ayer = async { reporteAna(hoy.minusDays(1), AnaDirecta.PLAZO_AYER_MS) }
+            val deHoy = async { reporteAna(hoy, AnaDirecta.PLAZO_HOY_MS, podar = true) }
+            AnaDirecta.lectura(ayer.await(), deHoy.await())
+        }
+    }
+
+    /**
+     * Cada dia con lectura deja su copia ("ana_directo:<fecha>", ~75 kB) y solo se usan la de hoy y la de ayer: al guardar
+     * la de hoy se borran las de los DIAS_COPIAS_ANA dias anteriores a ayer (un mes: cubre las semanas sin abrir la app).
+     */
+    private suspend fun podarAna(hoy: LocalDate) {
+        for (d in 2L..DIAS_COPIAS_ANA + 1) cache.borrar(AnaDirecta.clave(hoy.minusDays(d)))
+    }
+
+    /**
+     * El reporte de ANA de `fecha`: su copia si es mas nueva que `plazoMs`; si no, de la red (y se guarda) o, si la red
+     * falla, la copia de antes (deCache). Tras una falla no se vuelve a pedir durante PAUSA_ANA_MS: Inicio no espera otra vez
+     * los plazos de red con ANA inalcanzable. `podar` (el de hoy): si se leyo de la red y se guardo, se borran las copias de
+     * los dias de antes de ayer (podarAna).
+     */
+    private suspend fun reporteAna(fecha: LocalDate, plazoMs: Long, podar: Boolean = false): ReporteAna = withContext(calculo) {
+        val enPausa = System.currentTimeMillis() < anaPausaHasta
+        try {
+            var deRed = false
+            val r = consultarConPlazo(
+                AnaDirecta.clave(fecha), plazoMs,
+                {
+                    if (enPausa) throw ErrorConsulta.sinConexion(IOException("ANA no respondio hace poco"), "ana_directo")
+                    ana.reporte(fecha).also { deRed = true }
+                },
+                { AnaDirecta.filas(it) },
+            )
+            if (r.deCache && !enPausa) anaPausaHasta = System.currentTimeMillis() + PAUSA_ANA_MS
+            // de la red y entendido (si no, se habria usado la copia): ya se guardo
+            if (podar && deRed && !r.deCache) podarAna(fecha)
+            AnaDirecta.reporte(fecha, r.dato, r.obtenidoEn, r.deCache)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (!enPausa) anaPausaHasta = System.currentTimeMillis() + PAUSA_ANA_MS
+            AnaDirecta.sinReporte(fecha)
+        }
+    }
+
+    /**
+     * caudal_actual (`servidor`) con lo que el telefono lee de ANA si el servidor no la tiene al dia (AnaDirecta.necesita,
+     * con los latidos ya leidos): la union de AnaDirecta.unir, la misma para Inicio, el mapa y Alertas. Con el servidor al
+     * dia no se pide nada a ANA. Nunca falla por ANA: si el telefono tampoco la pudo leer, caudal_actual tal cual.
+     */
+    suspend fun caudalesConAna(
+        servidor: Resultado<List<CaudalActual>>,
+        latidos: Resultado<List<Latido>>?,
+        ahoraMs: Long = System.currentTimeMillis(),
+    ): CaudalesAna {
+        val falta = withContext(calculo) { AnaDirecta.necesita(servidor.dato, latidos?.dato, latidos?.obtenidoEn, ahoraMs) }
+        if (!falta) return AnaDirecta.unir(servidor.dato, null)
+        val lectura = anaDirecto(ahoraMs)
+        return withContext(calculo) { AnaDirecta.unir(servidor.dato, lectura) }
+    }
 
     /**
      * La ultima lectura de ANA del historial (lectura_caudal) con valor y nivel de alerta, del pais o de `departamento`
@@ -274,28 +524,70 @@ class Repositorio(
         { lista<RioSenal>(it).map(Senamhi::conUrlActual) },
     )
 
-    /** Los ~100 rios del pais con el trazo de ~50 m (rio_cauce_mapa.cauce_lejos, ~750 KB; 10 min). */
-    suspend fun caucesPais(): Resultado<List<RioCauceMapa>> = consultarConPlazo(
-        "cauces_pais", TTL_RIOS_MS,
-        { supabase.get("rio_cauce_mapa", mapOf(
-            "select" to "rio_ana,rio,nombre,departamento,estaciones,km,fuente,fuente_url,licencia,vigilado,cauce_lejos",
-            "order" to "rio_ana", "limit" to "300")) },
-        { lista<RioCauceMapa>(it) },
+    /**
+     * Los ~100 rios del pais con el trazo de ~50 m (rio_cauce_mapa.cauce_lejos, ~750 KB; 12 h: casi no cambian). Inicio y
+     * el mapa la leen por riosPais (una sola descarga, convertida una sola vez). Convertidos en `calculo`.
+     */
+    suspend fun caucesPais(): Resultado<List<RioCauceMapa>> = withContext(calculo) {
+        consultarConPlazo(
+            "cauces_pais", TTL_FIJOS_MS,
+            { supabase.get("rio_cauce_mapa", mapOf(
+                "select" to "rio_ana,rio,nombre,departamento,estaciones,km,fuente,fuente_url,licencia,vigilado,cauce_lejos",
+                "order" to "rio_ana", "limit" to "300")) },
+            { lista<RioCauceMapa>(it) },
+        )
+    }
+
+    /**
+     * Las estaciones de SENAMHI que nombra el trazo de cada rio del pais (rio_cauce_mapa.estaciones_senamhi; 12 h, como los
+     * trazos). Va aparte del trazo (si esa columna falla, los trazos igual se dibujan): el mapa la usa para decir por que una
+     * zona va en gris (lib/cauces.js motivoGris) y para saber que estaciones de la red miden el rio (map/luzRio.js
+     * estacionesSenamhiDelTrazo); Inicio, con los trazos. Las dos las leen por riosPais.
+     */
+    suspend fun estacionesSenamhiCauces(): Resultado<List<RioCauceSenamhi>> = consultarConPlazo(
+        "cauces_senamhi", TTL_FIJOS_MS,
+        { supabase.get("rio_cauce_mapa", mapOf("select" to "rio_ana,estaciones_senamhi", "order" to "rio_ana", "limit" to "300")) },
+        { lista<RioCauceSenamhi>(it) },
     )
 
-    /** Trazo fino (~6 m) de un rio, solo cuando esta a la vista de cerca (10 min). */
+    /**
+     * La ultima lectura de una estacion de ANA en el historial (lectura_caudal), tenga o no nivel de alerta (10 min): en un
+     * corte largo, la zona del rio vigilado sin fila en caudal_actual dice desde cuando no hay datos de su estacion (la web:
+     * lib/consultasRio.js ultimaLecturaCaudal). null si no hay ninguna.
+     */
+    suspend fun ultimaLecturaEstacion(estacion: String, rio: String? = null): Resultado<LecturaCaudalBreve?> {
+        val filtros = buildMap {
+            put("select", "estacion,rio,departamento,fecha,hora")
+            put("estacion", "eq.$estacion")
+            if (!rio.isNullOrBlank()) put("rio", "eq.$rio")
+            put("order", "fecha.desc,hora.desc")
+            put("limit", "1")
+        }
+        return consultarConPlazo(
+            "ultima_estacion:$estacion:${rio ?: ""}", TTL_RIOS_MS,
+            { supabase.get("lectura_caudal", filtros) },
+            { lista<LecturaCaudalBreve>(it).firstOrNull() },
+        )
+    }
+
+    /** Trazo fino (~6 m) de un rio, solo cuando esta a la vista de cerca (12 h: casi no cambia). */
     suspend fun cauceFino(rioAna: String): Resultado<RioCauceDetalle?> = consultarConPlazo(
-        "cauce_fino:$rioAna", TTL_RIOS_MS,
+        "cauce_fino:$rioAna", TTL_FIJOS_MS,
         { supabase.get("rio_cauce_mapa", mapOf("select" to "rio_ana,cauce", "rio_ana" to "eq.$rioAna", "limit" to "1")) },
         { lista<RioCauceDetalle>(it).firstOrNull() },
     )
 
-    /** Avisos hidrologicos vigentes por rio con trazo (rio_cauce_senal; 5 min). */
-    suspend fun senalesCauces(): Resultado<List<RioCauceSenal>> = consultarConPlazo(
-        "senales_cauces", TTL_AVISOS_MS,
-        { supabase.get("rio_cauce_senal", mapOf("select" to "rio_ana,lecturas,avisos_hidro", "limit" to "300")) },
-        { lista<RioCauceSenal>(it).map(Senamhi::conUrlActual) },
-    )
+    /**
+     * Las senales de hoy de cada rio con trazo del pais (rio_cauce_senal: lecturas y avisos hidrologicos; 5 min): el mapa
+     * y Inicio (tu rio puede ser de otro departamento) leen la misma. Convertidas en `calculo` (cientos de lecturas).
+     */
+    suspend fun senalesCauces(): Resultado<List<RioCauceSenal>> = withContext(calculo) {
+        consultarConPlazo(
+            "senales_cauces", TTL_AVISOS_MS,
+            { supabase.get("rio_cauce_senal", mapOf("select" to "rio_ana,lecturas,avisos_hidro", "limit" to "300")) },
+            { lista<RioCauceSenal>(it).map(Senamhi::conUrlActual) },
+        )
+    }
 
     /** Zonas estimadas con el relieve de los rios pedidos (rio_cauce_zona_mapa), nunca el pais entero (10 min). */
     suspend fun zonasCauces(riosAna: List<String>): Resultado<List<RioCauceZonaMapa>> {
@@ -311,9 +603,9 @@ class Repositorio(
         )
     }
 
-    /** Estaciones de SENAMHI dentro de la caja (tabla estacion; 10 min). */
+    /** Estaciones de SENAMHI dentro de la caja (tabla estacion; 12 h, como la tabla entera). */
     suspend fun estaciones(caja: Caja): Resultado<List<EstacionSenamhi>> = consultarConPlazo(
-        "estaciones_mapa:${caja.oeste},${caja.sur},${caja.este},${caja.norte}", TTL_RIOS_MS,
+        "estaciones_mapa:${caja.oeste},${caja.sur},${caja.este},${caja.norte}", TTL_FIJOS_MS,
         { supabase.get("estacion", mapOf(
             "select" to "cod,nombre,tipo,estado,departamento,lat,lon",
             "lat" to "gte.${caja.sur}", "and" to "(lat.lte.${caja.norte},lon.gte.${caja.oeste},lon.lte.${caja.este})",
@@ -508,3 +800,22 @@ class Repositorio(
         }
     } catch (_: java.io.IOException) { false }
 }
+
+/**
+ * rio_cauce_mapa (solo rio_ana y estaciones_senamhi): los codigos de las estaciones de SENAMHI que nombra el trazo de un
+ * rio del pais. Una lista vacia es un rio sin estacion de SENAMHI; un null de la base llega como lista vacia.
+ */
+@Serializable
+data class RioCauceSenamhi(val rio_ana: String, val estaciones_senamhi: List<String> = emptyList())
+
+/**
+ * Los rios del pais de una lectura de rio_cauce_mapa (Repositorio.riosPais), para Inicio y el mapa: `cauces`, las filas sin
+ * la geometria cruda (cauce_lejos va convertida en `trazos`); `senamhi`, las estaciones de SENAMHI de cada trazo (fallida:
+ * no se pudieron leer); `trazos`, los trazos por rio_ana (TrazoRio.senamhi null si esas estaciones no se leyeron).
+ */
+class RiosPais(
+    val cauces: Resultado<List<RioCauceMapa>>,
+    val senamhi: Result<Resultado<List<RioCauceSenamhi>>>,
+    val trazos: Map<String, TrazoRio>,
+)
+

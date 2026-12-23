@@ -50,4 +50,23 @@ class DepartamentosTest {
         assertEquals("zona_san_martin", Departamentos.slugTema("San Martín"))
         assertEquals("zona_madre_de_dios", Departamentos.slugTema("Madre de Dios"))
     }
+
+    @Test
+    fun la_clave_de_departamento_agrupa_igual_que_mismo() {
+        // HidroSenamhi.porRio agrupa las estaciones por esta clave en vez de comparar con mismo por cada estacion y cada
+        // rio (el mapa tardaba minutos en un telefono lento): tiene que dar lo mismo para cualquier par de nombres
+        val nombres = listOf(
+            "Huánuco", "HUANUCO", "huanuco.", "Lima", "Lima Metropolitana", "LIMA PROVINCIAS", "Callao",
+            "Prov. Const. del Callao", "Provincia Constitucional del Callao", "Ica", "Huancavelica", "San Martín",
+            "SAN MARTIN", "Áncash", "Ancash", "Madre de Dios", "Atlántida", "atlantida", "", "  ", null,
+        )
+        for (a in nombres) for (b in nombres) {
+            val porClave = Departamentos.claveDepto(a)?.let { it == Departamentos.claveDepto(b) } == true
+            assertEquals("$a / $b", Departamentos.mismo(a, b), porClave)
+        }
+        // lo ya pedido se recuerda sin cambiar la respuesta
+        repeat(3) { assertEquals("Huánuco", Departamentos.canonico("HUANUCO")) }
+        repeat(2) { assertNull(Departamentos.canonico("Atlántida")) }
+        assertEquals("Callao", Departamentos.canonico("Prov. Const. del Callao"))
+    }
 }

@@ -24,11 +24,22 @@ object Geo {
         return 2 * RADIO_TIERRA_KM * atan2(sqrt(a), sqrt(1 - a))
     }
 
-    /** "450 m" hasta 1 km, "2.3 km" hasta 10 km, "27 km" despues. */
-    fun distanciaTexto(km: Double): String = when {
-        km < 1.0 -> "${(km * 1000).roundToInt()} m"
-        km < 10.0 -> String.format(java.util.Locale.US, "%.1f km", km)
-        else -> "${km.roundToInt()} km"
+    /** Una distancia en km como la escribe la web: "450 m", "2,3 km", "27 km" (textoMetros). */
+    fun distanciaTexto(km: Double): String = textoMetros(km * 1000)
+
+    /**
+     * Una distancia en metros como la escribe la web (lib/formato.js km, la misma regla en toda la web y en toda la app):
+     * menos de 995 m, de 10 en 10 y nunca "0 m" ("850 m", "10 m"); hasta 9950 m, en km con un decimal y coma ("1,1 km",
+     * "8,3 km"); desde ahi, en km enteros con punto de miles desde 10 000 ("29 km", "12.346 km"). Los km son el num de la
+     * web (Cauces.numFijo): la mitad hacia arriba sobre el numero corto, como Intl.NumberFormat (1450 m es "1,5 km"; con
+     * BigDecimal(1.45), 1,4499..., salia "1,4 km"). Sin un numero que valga, "—" (la web no escribe nada; aqui nunca se
+     * cierra la app por eso).
+     */
+    fun textoMetros(m: Double): String {
+        if (m.isNaN() || m == Double.POSITIVE_INFINITY) return "—"
+        val metros = max(0.0, m)
+        if (metros < 995) return "${max(10L, floor(metros / 10 + 0.5).toLong() * 10)} m"
+        return "${Cauces.numFijo(metros / 1000, if (metros < 9950) 1 else 0)} km"
     }
 
     /**

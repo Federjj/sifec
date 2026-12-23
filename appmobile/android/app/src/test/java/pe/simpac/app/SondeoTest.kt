@@ -13,12 +13,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import pe.simpac.app.ui.mapa.MarcasPedido
 import pe.simpac.app.ui.mapa.PedidoMarcado
 import pe.simpac.app.ui.mapa.Sondeo
 
 /**
  * Los sondeos del mapa (nowcasting cada 2 min, satelite cada 30 min) solo corren con el mapa a la vista
- * (android14), y los pedidos por rio que fallan o se cancelan se vuelven a pedir (android12).
+ * (android14), y los pedidos por rio que fallan o se cancelan se vuelven a pedir (android12) sin borrar las marcas de
+ * un pedido nuevo de los mismos rios.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SondeoTest {
@@ -74,6 +76,44 @@ class SondeoTest {
     }
 
     @Test
+    fun el_refresco_del_mapa_cuenta_desde_la_ultima_carga_completa() = runTest {
+        // las capas base del mapa se vuelven a armar cada 5 min con la hora nueva (la web: zonasRio.js refreshMs), contando
+        // desde la ultima carga completa (al abrir el mapa, al cambiar de zona o con "Reintentar")
+        val cinco = 5 * 60_000L
+        val visible = MutableStateFlow(true)
+        var cargadoEn: Long? = 0L   // la carga del arranque
+        val refrescos = mutableListOf<Long>()
+        backgroundScope.launch {
+            Sondeo.repetir(visible, cinco, { currentTime }, ultimaFuera = { cargadoEn }) { refrescos += currentTime; cargadoEn = currentTime }
+        }
+        runCurrent()
+        assertEquals(emptyList<Long>(), refrescos)                   // recien cargado: no refresca enseguida
+        advanceTimeBy(cinco - 1); runCurrent()
+        assertEquals(emptyList<Long>(), refrescos)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(listOf(cinco), refrescos)                       // a los 5 min, con la hora de ese momento
+
+        // una carga completa a los 7 min mueve la cuenta: el siguiente refresco es a los 12, no a los 10
+        advanceTimeBy(2 * 60_000L); runCurrent()
+        cargadoEn = currentTime
+        advanceTimeBy(3 * 60_000L); runCurrent()
+        assertEquals(listOf(cinco), refrescos)
+        advanceTimeBy(2 * 60_000L); runCurrent()
+        assertEquals(listOf(cinco, 12 * 60_000L), refrescos)
+
+        // con el mapa oculto no refresca; al volver despues de mas de 5 min, enseguida
+        visible.value = false; runCurrent()
+        advanceTimeBy(20 * 60_000L); runCurrent()
+        assertEquals(2, refrescos.size)
+        visible.value = true; runCurrent()
+        assertEquals(listOf(cinco, 12 * 60_000L, 32 * 60_000L), refrescos)
+        // sin carga anotada (todavia no cargo nada): como siempre, cuenta desde su propia ultima consulta
+        cargadoEn = null
+        advanceTimeBy(cinco); runCurrent()
+        assertEquals(37 * 60_000L, refrescos.last())
+    }
+
+    @Test
     fun un_pedido_que_falla_o_se_cancela_desmarca_sus_ids() = runTest {
         val marcas = mutableSetOf("ya")
         // bien: quedan marcados y no se vuelven a pedir
@@ -101,5 +141,34 @@ class SondeoTest {
         assertFalse(marcas.contains("d") || marcas.contains("e"))
         assertEquals(0, avisos)
         assertEquals(setOf("ya", "a", "b"), marcas)
+    }
+
+    @Test
+    fun un_pedido_viejo_que_termina_tarde_no_borra_las_marcas_del_nuevo() = runTest {
+        val marcas = MarcasPedido()
+        // el pedido de las zonas del Rimac y el Chillon: un movimiento del mapa lo cancela, pero su lectura sigue
+        val viejo = launch { PedidoMarcado.correr(marcas, listOf("rimac", "chillon")) { awaitCancellation() } }
+        runCurrent()
+        // el pedido nuevo vuelve a pedir el Rimac
+        var pedidoNuevo = 0L
+        val nuevo = launch { PedidoMarcado.correr(marcas, listOf("rimac")) { p -> pedidoNuevo = p; awaitCancellation() } }
+        runCurrent()
+        // el viejo termina despues: quita solo lo suyo (el Chillon); antes borraba la marca del Rimac y se volvia a pedir
+        viejo.cancel(); runCurrent()
+        assertTrue("rimac" in marcas)
+        assertFalse("chillon" in marcas)
+        assertEquals(setOf("rimac"), marcas.ids)
+        // un pintado que llega tarde (otra carga en medio) tambien quita solo las suyas
+        marcas.quitar(listOf("rimac"), pedidoNuevo - 1)
+        assertTrue("rimac" in marcas)
+        marcas.quitar(listOf("rimac"), pedidoNuevo)
+        assertFalse("rimac" in marcas)
+        nuevo.cancel(); runCurrent()
+        // los rios que quedaron lejos se sueltan sean del pedido que sean
+        assertTrue(marcas.marcar(listOf("lurin", "mala")) > pedidoNuevo)
+        marcas.soltar(listOf("lurin"))
+        assertEquals(setOf("mala"), marcas.ids)
+        marcas.limpiar()
+        assertEquals(emptySet<String>(), marcas.ids)
     }
 }

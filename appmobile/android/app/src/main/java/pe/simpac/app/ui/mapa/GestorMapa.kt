@@ -52,6 +52,7 @@ import pe.simpac.app.dominio.Nowcast
 import pe.simpac.app.dominio.Paleta
 import pe.simpac.app.dominio.PronosticoMapa
 import pe.simpac.app.dominio.Reportes
+import pe.simpac.app.dominio.TonoZona
 import pe.simpac.app.ubicacion.Posicion
 import java.io.File
 import kotlin.math.abs
@@ -65,7 +66,11 @@ sealed class Seleccion {
     data class Rio(val rio: RioDibujo, val lat: Double? = null, val lon: Double? = null) : Seleccion()
     data class Mashcon(val mashcon: MashconDibujo) : Seleccion()
     data class EstacionRio(val estacion: EstacionRioDibujo) : Seleccion()
-    data class Zona(val zona: ZonaDibujo) : Seleccion()
+    /**
+     * Una zona que un rio podria afectar; `lat`/`lon`: donde se toco. Con cada carga la hoja abierta busca su version
+     * nueva (seleccionVigente): el pedazo de esa zona que tiene el punto, aunque la zona se parta o se junte distinto.
+     */
+    data class Zona(val zona: ZonaDibujo, val lat: Double? = null, val lon: Double? = null) : Seleccion()
     data class Estacion(val estacion: EstacionSenamhi) : Seleccion()
     data class Acudir(val punto: PuntoAcudir) : Seleccion()
     /** Una localidad del pronostico: la fila del dia elegido y sus 3 dias. */
@@ -155,6 +160,11 @@ class GestorMapa(
     private val capaUbicacion = FolderOverlay()
 
     private companion object {
+        /** Opacidad del relleno de una zona por su tipo y subtipo (zonasRio.js RELLENO); las demas no se dibujan. */
+        val RELLENO_ZONA: Map<String, Map<String, Float>> = mapOf(
+            "estimada" to mapOf("bajo_2m" to 0.18f, "bajo_3m" to 0.14f),
+            "estudio" to mapOf("mayor" to 0.18f, "menor" to 0.14f),
+        )
         /** Relleno del area de un aviso: 28 % (dos avisos encimados no llegan a verse opacos). */
         const val ALFA_AVISO = 0x47000000
         /** Desde este zoom el area amarilla baja al 12 % (web: index.css, bandas z13+). */
@@ -294,7 +304,8 @@ class GestorMapa(
         capaRios.isEnabled = Capa.RIOS in capas
         capaEstacionesRio.isEnabled = Capa.RIOS in capas
         capaRotulos.isEnabled = Capa.RIOS in capas && zoom >= Cauces.ROTULOS_DESDE
-        capaZonas.isEnabled = Capa.ZONAS in capas && zoom >= Cauces.ZONAS_DESDE
+        // las zonas se piden y se dibujan desde zoom 12, pero se ven desde el 13 (lib/cauces.js ZONAS_SE_VEN_DESDE)
+        capaZonas.isEnabled = Capa.ZONAS in capas && zoom >= Cauces.ZONAS_SE_VEN_DESDE
         capaFranjas.isEnabled = Capa.ZONAS in capas && zoom >= Cauces.DETALLE_DESDE
         capaEstaciones.isEnabled = Capa.ESTACIONES in capas && zoom >= Cauces.ESTACIONES_DESDE
         capaAcudir.isEnabled = Capa.ACUDIR in capas && zoom >= Cauces.ACUDIR_DESDE
@@ -663,65 +674,71 @@ class GestorMapa(
     }
 
     // ---- zonas ----
+    /** Una zona ya dibujada: su tono, su tipo y su forma (si no cambian no se rehace) y la zona que abre su hoja. */
+    private class ZonaPintada(var zona: ZonaDibujo, val tono: TonoZona, val tipo: String, val subtipo: String, val forma: Geometria.Poligonos) {
+        val overlays = ArrayList<Overlay>()
+    }
+    private val zonasPintadas = HashMap<String, ZonaPintada>()
+
+    /**
+     * Las zonas de los rios (map/layers/zonasRio.js estiloZona): relleno del color de su tono (Cauces.tonoZona: el de su
+     * nivel, azul solo con una medicion que lo respalde y si no gris), 18 % la zona baja y la de mayor inundacion y 14 % la
+     * algo mas alta y la de menor; borde del tono oscuro de 1 dp, punteado en las estimadas y continuo en las del estudio.
+     * La algo mas alta debajo y la baja encima. Solo se rehacen las que cambiaron de tono o de forma: las demas siguen
+     * dibujadas (sin parpadeo tras una recarga) y su toque abre la hoja con el estado de ahora.
+     */
     fun mostrarZonas(zonas: List<ZonaDibujo>) {
-        vaciar(capaZonas)
-        val nuevos = ArrayList<Overlay>()
-        // bajo_3m y estudio primero (debajo), bajo_2m encima
-        val orden = zonas.sortedBy { if (it.subtipo == "bajo_2m") 1 else 0 }
-        for (z in orden) {
-            val oscuro = Paleta.zonaOscuro(z.nivel).toInt()
-            val claro = Paleta.zona(z.nivel).toInt()
-            val tenue = z.nivel == pe.simpac.app.dominio.NivelZona.SIN_SENALES
-            for (pol in z.poligonos.poligonos) {
-                if (z.subtipo == "bajo_2m" || z.tipo == "estudio") {
-                    // borde blanco debajo: se lee tambien sobre el area de un aviso del mismo color
-                    val b = Polygon(mapa)
-                    b.points = puntos(pol.first())
-                    if (pol.size > 1) b.holes = pol.drop(1).map { puntos(it) }
-                    b.fillPaint.color = Color.TRANSPARENT
-                    b.outlinePaint.color = Color.WHITE
-                    b.outlinePaint.alpha = 240
-                    b.outlinePaint.strokeWidth = 5.5f * densidad
-                    b.infoWindow = null
-                    nuevos += b
+        val vistas = HashSet<String>()
+        val porCapa = Array(3) { ArrayList<Overlay>() }
+        for (z in zonas) {
+            val alfa = RELLENO_ZONA[z.tipo]?.get(z.subtipo) ?: continue
+            if (!vistas.add(z.clave)) continue
+            val antes = zonasPintadas[z.clave]
+            val pintada = if (antes != null && antes.tono == z.tono && antes.tipo == z.tipo && antes.subtipo == z.subtipo &&
+                (antes.forma === z.poligonos || antes.forma == z.poligonos)
+            ) {
+                antes.also { it.zona = z }
+            } else {
+                ZonaPintada(z, z.tono, z.tipo, z.subtipo, z.poligonos).also { nueva ->
+                    nueva.overlays += poligonosZona(nueva, alfa)
+                    zonasPintadas[z.clave] = nueva
                 }
-                val p = Polygon(mapa)
-                p.points = puntos(pol.first())
-                if (pol.size > 1) p.holes = pol.drop(1).map { puntos(it) }
-                when {
-                    z.tipo == "estimada" && z.subtipo == "bajo_3m" -> {
-                        p.fillPaint.color = (oscuro and 0x00FFFFFF) or (if (tenue) 0x1F000000 else 0x33000000)
-                        p.outlinePaint.color = Color.TRANSPARENT
-                        p.outlinePaint.strokeWidth = 0f
-                    }
-                    z.tipo == "estimada" && z.subtipo == "bajo_2m" -> {
-                        p.fillPaint.color = Color.WHITE
-                        p.fillPaint.shader = IconosMapa.shaderRayado(res, z.nivel)
-                        p.outlinePaint.color = oscuro
-                        p.outlinePaint.strokeWidth = 2.5f * densidad
-                    }
-                    z.tipo == "estudio" && z.subtipo == "menor" -> {
-                        p.fillPaint.color = (claro and 0x00FFFFFF) or (if (tenue) 0x38000000 else 0x4D000000)
-                        p.outlinePaint.color = oscuro
-                        p.outlinePaint.strokeWidth = 2.5f * densidad
-                        p.outlinePaint.pathEffect = DashPathEffect(floatArrayOf(3f * densidad, 3f * densidad), 0f)
-                    }
-                    else -> {   // estudio mayor
-                        p.fillPaint.color = (claro and 0x00FFFFFF) or (if (tenue) 0x66000000 else 0x80000000.toInt())
-                        p.outlinePaint.color = oscuro
-                        p.outlinePaint.strokeWidth = 2.5f * densidad
-                    }
-                }
-                p.infoWindow = null
-                p.setOnClickListener { _, _, _ -> alTocar(Seleccion.Zona(z)); true }
-                nuevos += p
             }
+            porCapa[when (z.subtipo) { "bajo_3m" -> 0; "bajo_2m" -> 2; else -> 1 }].addAll(pintada.overlays)
         }
-        poner(capaZonas, nuevos)
+        zonasPintadas.keys.retainAll(vistas)
+        val l = lista(capaZonas) ?: return
+        l.clear()
+        for (c in porCapa) l.addAll(c)
         mapa.invalidate()
     }
 
+    private fun poligonosZona(pintada: ZonaPintada, alfa: Float): List<Overlay> {
+        val z = pintada.zona
+        val relleno = ((alfa * 255).roundToInt() shl 24) or (Paleta.zonaTono(z.tono).toInt() and 0x00FFFFFF)
+        val borde = Paleta.zonaTonoOscuro(z.tono).toInt()
+        val punteada = z.tipo == "estimada"
+        return z.poligonos.poligonos.mapNotNull { pol ->
+            val exterior = pol.firstOrNull()?.takeIf { it.size >= 3 } ?: return@mapNotNull null
+            Polygon(mapa).apply {
+                points = puntos(exterior)
+                if (pol.size > 1) holes = pol.drop(1).map { puntos(it) }
+                fillPaint.color = relleno
+                outlinePaint.color = borde
+                outlinePaint.strokeWidth = densidad
+                if (punteada) outlinePaint.pathEffect = DashPathEffect(floatArrayOf(4f * densidad, 3f * densidad), 0f)
+                infoWindow = null
+                // la zona mas nueva de esa clave (tras una recarga sin cambio de tono no se rehace el poligono)
+                setOnClickListener { _, _, pos -> alTocar(Seleccion.Zona(pintada.zona, pos?.latitude, pos?.longitude)); true }
+            }
+        }
+    }
+
     // ---- franja de atencion de los rios del pais en alerta o emergencia ----
+    /**
+     * La franja de atencion de un rio del pais en alerta o emergencia (zonasRio.js): contorno punteado (4-3) de 1 dp del
+     * tono oscuro de su nivel y relleno muy suave (10 %) del color del nivel.
+     */
     fun mostrarFranjas(franjas: List<FranjaDibujo>) {
         vaciar(capaFranjas)
         val nuevos = ArrayList<Overlay>()
@@ -730,14 +747,14 @@ class GestorMapa(
             val oscuro = Paleta.zonaOscuro(nivel).toInt()
             val claro = Paleta.zona(nivel).toInt()
             for (pol in f.poligonos.poligonos) {
+                val exterior = pol.firstOrNull()?.takeIf { it.size >= 3 } ?: continue
                 val p = Polygon(mapa)
-                p.points = puntos(pol.first())
+                p.points = puntos(exterior)
                 if (pol.size > 1) p.holes = pol.drop(1).map { puntos(it) }
                 p.fillPaint.color = (claro and 0x00FFFFFF) or 0x1A000000       // relleno muy suave (10 %)
                 p.outlinePaint.color = oscuro
-                p.outlinePaint.alpha = 230
-                p.outlinePaint.strokeWidth = 1.5f * densidad
-                p.outlinePaint.pathEffect = DashPathEffect(floatArrayOf(6f * densidad, 4f * densidad), 0f)   // contorno punteado
+                p.outlinePaint.strokeWidth = densidad
+                p.outlinePaint.pathEffect = DashPathEffect(floatArrayOf(4f * densidad, 3f * densidad), 0f)   // contorno punteado
                 p.infoWindow = null
                 p.setOnClickListener { _, _, _ -> alTocar(Seleccion.Franja(f)); true }
                 nuevos += p

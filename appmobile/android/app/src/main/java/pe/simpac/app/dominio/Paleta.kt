@@ -31,6 +31,20 @@ object Paleta {
         NivelZona.EMERGENCIA to 0xFF991B1B, NivelZona.ALERTA to 0xFFC2410C,
         NivelZona.ATENTOS to 0xFFA16207, NivelZona.SIN_SENALES to 0xFF1E3A8A,
     )
+    /**
+     * Relleno y trazo de una zona por su tono (palette.js ZONA_HEX y ZONA_OSCURO, lib/cauces.js tonoZona): los de su nivel y,
+     * sin una medicion que diga que el rio esta tranquilo, el gris de "no sabemos si el rio esta crecido".
+     */
+    val ZONA_TONO: Map<TonoZona, Long> = mapOf(
+        TonoZona.EMERGENCIA to 0xFFDB0404, TonoZona.ALERTA to 0xFFF58E27, TonoZona.ATENTOS to 0xFFEAB308,
+        TonoZona.SIN_SENALES to 0xFF1D4ED8, TonoZona.SIN_DATO to 0xFF8A97A8,
+    )
+    val ZONA_TONO_OSCURO: Map<TonoZona, Long> = mapOf(
+        TonoZona.EMERGENCIA to 0xFF991B1B, TonoZona.ALERTA to 0xFFC2410C, TonoZona.ATENTOS to 0xFFA16207,
+        TonoZona.SIN_SENALES to 0xFF1E3A8A, TonoZona.SIN_DATO to 0xFF5F6068,
+    )
+    /** Borde de las muestras de la leyenda que solo dicen la forma (zonasRio.js GRIS_MUESTRA): sin relleno, para no confundirse con el gris. */
+    const val MUESTRA_FORMA: Long = 0xFF6B6B6B
     /** Estaciones de SENAMHI: M meteorologica, H hidrologica (palette.js ESTACION_HEX). */
     val ESTACION: Map<String, Long> = mapOf("M" to 0xFF3BA5EB, "H" to 0xFF3B3BEB)
     const val SIN_DATO: Long = 0xFF9CA3AF
@@ -50,6 +64,8 @@ object Paleta {
     fun rio(estado: EstadoCauce): Long = RIO.getValue(estado)
     fun zona(nivel: NivelZona): Long = ZONA.getValue(nivel)
     fun zonaOscuro(nivel: NivelZona): Long = ZONA_OSCURO.getValue(nivel)
+    fun zonaTono(tono: TonoZona): Long = ZONA_TONO.getValue(tono)
+    fun zonaTonoOscuro(tono: TonoZona): Long = ZONA_TONO_OSCURO.getValue(tono)
     fun aviso(nivel: Int?): Long = AVISO_AREA[nivel] ?: SIN_DATO
 
     /** "#EAB308" (para pruebas y para comparar con la web). */

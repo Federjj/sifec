@@ -53,6 +53,11 @@ class CacheDisco(private val carpeta: File) {
         }
     }
 
+    /** Borra la copia de `clave`, si la hay (las del reporte de ANA de dias que ya no se leen: Repositorio.reporteAna). */
+    suspend fun borrar(clave: String) = withContext(Dispatchers.IO) {
+        try { archivo(clave).delete() } catch (_: Exception) { }
+    }
+
     suspend fun limpiar() = withContext(Dispatchers.IO) {
         try { carpeta.listFiles()?.forEach { it.delete() } } catch (_: Exception) { }
     }

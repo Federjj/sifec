@@ -18,6 +18,8 @@ import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.data.RioZonaMapa
 import pe.simpac.app.data.Snapshot
 import pe.simpac.app.data.TitularZona
+import pe.simpac.app.dominio.CaudalesAna
+import pe.simpac.app.dominio.ChipOtraEstacion
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Quebrada
 import pe.simpac.app.dominio.TextoQuebrada
@@ -25,7 +27,9 @@ import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.RioResumen
+import pe.simpac.app.dominio.TablaEstaciones
 import pe.simpac.app.dominio.TextoRio
+import pe.simpac.app.dominio.TrazoRio
 
 /** Una fuente con su hora, para el pie de la pantalla. */
 data class Fuente(val nombre: String, val hora: String)
@@ -88,9 +92,30 @@ data class DatosInicio(
     val caudales: Consulta<List<CaudalActual>> = Consulta.NoPedida,
     val vigilados: Consulta<List<RioVigiladoMapa>> = Consulta.NoPedida,
     val senalesVigilados: Consulta<List<RioSenal>> = Consulta.NoPedida,
-    /** Los rios con trazo del departamento (rio_cauce_mapa sin geometria, ya filtrados). */
+    /**
+     * Los rios con trazo del pais (rio_cauce_mapa sin geometria): Semaforo.zona toma los del departamento para la lista,
+     * la cobertura y los aportes, y busca tu rio entre todos (puede ser de otro departamento), como el mapa.
+     */
     val rios: Consulta<List<RioCauceResumen>> = Consulta.NoPedida,
+    /** Las senales de hoy de esos rios (rio_cauce_senal del pais: Repositorio.senalesCauces, la misma del mapa). */
     val senalesRios: Consulta<List<RioCauceSenal>> = Consulta.NoPedida,
+    /**
+     * Los trazos de esos rios (rio_cauce_mapa.cauce_lejos ya convertido, Repositorio.trazosPais): con ellos Semaforo.zona
+     * mide cuanto queda tu zona de cada rio. Sin ellos (fallo o aun no llegan) la red de SENAMHI no da la calma.
+     */
+    val trazos: Consulta<Map<String, TrazoRio>> = Consulta.NoPedida,
+    /**
+     * Los trazos aun no llegan (Inicio se publica sin esperarlos y se vuelve a armar cuando llegan: InicioViewModel): la
+     * zona no afirma calma ni dice que no se pudieron leer.
+     */
+    val trazosPendientes: Boolean = false,
+    /**
+     * La tabla estacion de SENAMHI (Repositorio.estacionesSenamhi): con ella se ubica la estacion de cada aviso
+     * hidrologico. Se pide solo si algun rio que cuenta tiene avisos (Semaforo.pideEstaciones); NoPedida si no hizo falta.
+     */
+    val estaciones: Consulta<TablaEstaciones> = Consulta.NoPedida,
+    /** Esa tabla aun no llega: un aviso que no se puede ubicar de otra forma espera y la zona no afirma calma. */
+    val estacionesPendientes: Boolean = false,
     val zonasVigilado: Consulta<List<RioZonaMapa>> = Consulta.NoPedida,
     val pronostico: Consulta<List<PronosticoVigente>> = Consulta.NoPedida,
     val snapshot: Consulta<Snapshot> = Consulta.NoPedida,
@@ -119,6 +144,18 @@ data class DatosInicio(
      * veia del mismo origen) y el aviso se aplica cuando llega (InicioViewModel).
      */
     val quebradaPendiente: Boolean = false,
+    /**
+     * Lo que el telefono leyo de ANA cuando el servidor no la tenia al dia (Repositorio.caudalesConAna): `caudales` ya es
+     * su union con caudal_actual; de aqui salen el latido del telefono, sus alertas de rio, la linea de Fuentes y el
+     * resumen del servidor que no se muestra (ArmadoInicio). null: no se leyo (el servidor la tenia, o caudal_actual no
+     * respondio).
+     */
+    val anaDirecta: CaudalesAna? = null,
+    /**
+     * La lectura de ANA desde el telefono sigue en camino (InicioViewModel.conAnaLlegada): Inicio se publica con lo del
+     * servidor y se vuelve a armar cuando llega.
+     */
+    val anaPendiente: Boolean = false,
 )
 
 /**
@@ -259,13 +296,27 @@ data class MedidorInicio(
     val atrasada: Boolean = false,
     /** Sin medicion al dia, lo que dice el medidor (en un corte largo de ANA, la estacion con la fecha de su ultima lectura). */
     val sinMedicion: String? = null,
+    /**
+     * El medidor es de otro rio que el del chip de distancia: la linea que dice cual es y por que, en lugar de la de la
+     * estacion ("El río cercano con el nivel más alto: el Crisnejas, estación San Marcos de ANA, a 24 km."; OtroRio.linea).
+     */
+    val otroRio: String? = null,
+    /**
+     * La linea "Cuenca:" con el aviso hidrologico de su rio que todavia no rige ("Cuenca: desde las 18:00, aviso
+     * hidrológico naranja de SENAMHI para el río."; ArmadoInicio.lineaCuencaProximo). No cambia el color del medidor.
+     */
+    val cuenca: String? = null,
 )
 
 /** La estacion de lluvia de SENAMHI mas cercana (lluvia_senamhi_actual) en palabras. */
 data class LluviaCerca(val texto: String, val referencia: String?, val cuando: String?)
 
-/** Un chip de distancia al rio vigilado o a su zona; `nivel` solo cuando el chip dice un peligro (dentro de la zona). */
-data class ChipDistancia(val texto: String, val nivel: Nivel? = null)
+/**
+ * Un chip de distancia al rio vigilado o a su zona; `nivel` solo cuando el chip dice un peligro (dentro de la zona, con
+ * aviso o mas). `dentro`: el chip dice que estas dentro de la zona; sin peligro va con un relleno neutro, nunca en verde
+ * (zonaAhora.js chipsDistancia `dentro`, TuZona).
+ */
+data class ChipDistancia(val texto: String, val nivel: Nivel? = null, val dentro: Boolean = false)
 
 /** Todo lo que pinta la pantalla Inicio. Es un dato puro: la prueba de Compose lo arma a mano. */
 data class EstadoInicio(
@@ -282,6 +333,16 @@ data class EstadoInicio(
     val titularRevisadoMs: Long? = null,
     /** El titular de la BD sirve como texto (fresco y del mismo nivel: Semaforo.titularUsable). */
     val titularUsable: Boolean = true,
+    /**
+     * El titular de la BD no se muestra porque se armo sin los caudales de ANA que leyo el telefono (lo que se ve de ANA
+     * sale de esa lectura: AnaDirecta): la tarjeta dice la frase de reglas y por que (ArmadoInicio.fuenteFrase).
+     */
+    val resumenSinAna: Boolean = false,
+    /**
+     * El detalle del titular sin lo que la tarjeta ya dice (ResumenSifec.sinRepetir: el titular de arriba, los chips, las
+     * lineas de los rios y la nota del corte de ANA); null si no le queda nada nuevo o el titular no sirve.
+     */
+    val detalleResumen: String? = null,
     /** Frase de reglas cuando el titular no sirve (o no hay): que lo explica, con el rio si un rio sube el nivel. */
     val frase: String? = null,
     val fraseDetalle: String? = null,
@@ -294,10 +355,21 @@ data class EstadoInicio(
     val rioDestacado: RioResumen? = null,
     /** Donde queda la estacion del aviso hidrologico del rio destacado (y si cambia o no el nivel de tu zona). */
     val detalleDestacado: String? = null,
-    /** "Medido hoy 18:00 · estación a 2.3 km": cuando y donde se midio lo que dice el chip del rio. */
+    /** "Medido hoy 18:00 · estación a 2,3 km": cuando y donde se midio lo que dice el chip del rio. */
     val metaDestacado: String? = null,
     /** La medicion del chip es de hoy pero de hace mas de 3 h. */
     val atrasoDestacado: Boolean = false,
+    /**
+     * Un aviso hidrologico de otro tramo de tu rio (Semaforo.chipOtraEstacion): "En Cacao (a 151 km) rige un aviso
+     * hidrológico amarillo de SENAMHI para el río Huayllabamba". El chip va con el color del aviso; la zona no sube.
+     */
+    val otraEstacion: ChipOtraEstacion? = null,
+    /**
+     * El aviso hidrologico de tu rio que todavia no rige, para un chip punteado y sin color ("Aviso hidrológico naranja
+     * de SENAMHI para el río Mashcón desde las 18:00"); no sube ningun nivel. `urlProximoHidro`: su enlace (solo https).
+     */
+    val proximoHidro: String? = null,
+    val urlProximoHidro: String? = null,
     /** Sin rio destacado: lo que se sabe de los rios (Rios.lineaSinDestacado), nunca "sin senales". */
     val lineaRios: String? = null,
     /** No se pudieron leer los rios (la linea no dice "ANA no envia" por un fallo de la consulta). */
@@ -319,6 +391,12 @@ data class EstadoInicio(
     val pronosticoFalta: String? = null,        // "SENAMHI no publicó pronóstico para el domingo 20."
     val errorPronostico: String? = null,
     val fuentes: List<Fuente> = emptyList(),
+    /**
+     * Con los caudales de ANA leidos desde el telefono, la linea de Fuentes que lo dice (AnaDirecta.lineaFuente: "El
+     * servidor de SIFEC no recibe los caudales de ANA desde el 19 dic: la app los lee directo de ANA desde tu teléfono
+     * (última lectura hoy 20:05)."); null si no.
+     */
+    val anaTelefono: String? = null,
     val obtenidoEn: Long? = null,
     val deCache: Boolean = false,               // el resumen o las alertas salieron de la copia en disco
     /** "Sin conexión: datos guardados el 18 dic a las 14:05." / "SIFEC no responde: ..." / la copia mientras se actualiza. */

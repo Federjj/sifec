@@ -190,11 +190,11 @@ object Quebrada {
         return if (dia == hoy) hhmm(ms) else "${diaMes(dia, hoy)} ${hhmm(ms)}"
     }
 
-    /** "Aviso N.° 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima)." con lo que haya. */
+    /** "Aviso N.º 355, vigente desde ayer a las 13:00 hasta hoy a las 13:00 (hora de Lima)." con lo que haya. */
     private fun datosAviso(f: FilaQuebrada, hoy: LocalDate): String? {
         val desde = momentoAviso(f.inicio, hoy)
         val hasta = momentoAviso(f.fin, hoy)
-        val nombre = if (f.numero != null) "Aviso N.° ${f.numero}" else "Aviso de SENAMHI"
+        val nombre = if (f.numero != null) "Aviso N.º ${f.numero}" else "Aviso de SENAMHI"
         return when {
             desde != null && hasta != null -> "$nombre, vigente desde $desde hasta $hasta (hora de Lima)."
             hasta != null -> "$nombre, vigente hasta $hasta (hora de Lima)."

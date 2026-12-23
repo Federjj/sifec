@@ -7,7 +7,6 @@ import pe.simpac.app.data.JsonSifec
 import pe.simpac.app.data.ReporteVigente
 import java.util.Locale
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /** Un tipo de reporte ciudadano (los mismos ids y colores que frontend/src/lib/reportTypes.js y el CHECK de la BD). */
 data class TipoReporte(val id: String, val etiqueta: String, val color: Long, val subtipos: List<Pair<String, String>> = emptyList())
@@ -68,12 +67,13 @@ object Comunidad {
         return Geo.distanciaKm(lat, lon, r.lat, r.lon)
     }
 
-    /** "a 350 m", "a 1,2 km", "a 15 km" (como la web). */
+    /**
+     * "a 350 m", "a 1,2 km", "a 15 km": lib/comunidad.js textoDistancia, "a " + km(km * 1000), con el redondeo de todas las
+     * distancias (Geo.textoMetros): 0,999 km es "a 1,0 km" (antes "a 1000 m") y 9,96 km, "a 10 km".
+     */
     fun textoDistancia(km: Double?): String? {
         if (km == null || !km.isFinite()) return null
-        if (km < 1) return "a ${maxOf(10, (km * 100).roundToInt() * 10)} m"
-        if (km < 10) return "a " + String.format(Locale.US, "%.1f", km).replace('.', ',') + " km"
-        return "a ${km.roundToInt()} km"
+        return "a ${Geo.textoMetros(km * 1000)}"
     }
 
     /** Confianza (0 a 1, 0.5 si falta) menos un castigo por lejania: 50 km restan 1; mas de 100 km no restan mas. */

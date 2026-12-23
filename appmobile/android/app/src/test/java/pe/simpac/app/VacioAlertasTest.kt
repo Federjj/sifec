@@ -10,6 +10,7 @@ import pe.simpac.app.data.JsonSifec
 import pe.simpac.app.data.Latido
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ui.alertas.FuentesRios
+import pe.simpac.app.ui.alertas.RevisionRios
 import pe.simpac.app.ui.alertas.VacioAlertas
 
 /**
@@ -114,5 +115,31 @@ class VacioAlertasTest {
         // el lector de avisos con una falla: no confirmados
         val caido = listOf(latido("avisos", "2026-12-18T07:50:00-05:00", """{"fallas":["tabla"]}""")) + LATIDOS_OK.drop(1)
         assertFalse(VacioAlertas.avisosConfirmados(caido, AHORA, AHORA))
+    }
+
+    @Test
+    fun sin_la_fecha_del_historial_del_pais_se_dice_que_fallo_la_consulta() {
+        // caudal_actual sin lecturas con nivel de alerta y la consulta del historial del pais fallo sin una fecha de antes:
+        // no se sabe desde cuando no llegan (salud.js anaDelPais `error`): nunca "No llegan datos nuevos de ANA"
+        val sinFecha = FuentesRios(emptyList(), LATIDOS_OK, AHORA, null, respaldoPaisLeido = false)
+        assertEquals(RevisionRios(false, listOf(VacioAlertas.TEXTO_CONSULTA_RIOS)), VacioAlertas.revisionRios(sinFecha, AHORA))
+        assertEquals(RevisionRios(false, listOf(VacioAlertas.TEXTO_CONSULTA_RIOS)), VacioAlertas.revisionRios(sinFecha, AHORA, "Cajamarca"))
+        // con la fecha leida (o sin ninguna lectura en el historial), lo de siempre
+        val leida = VacioAlertas.revisionRios(sinFecha.copy(respaldoPaisMs = AHORA - 40 * 3_600_000L, respaldoPaisLeido = true), AHORA)
+        assertFalse(leida.revisados)
+        assertFalse(leida.notas.contains(VacioAlertas.TEXTO_CONSULTA_RIOS))
+    }
+
+    @Test
+    fun sin_la_revision_de_los_rios_no_se_dice_que_no_hay_alertas_de_rios() {
+        // los rios del departamento nuevo todavia se revisan (se cambio la zona): ni "no hay alertas" ni "sin alertas
+        // oficiales" (la web: vacioAlertas, "Revisando los ríos…"); de los avisos, lo que se sabe
+        assertEquals(
+            "Revisando los ríos…" to "No hay avisos oficiales de SENAMHI vigentes en Piura.",
+            VacioAlertas.textos(true, "Piura", null, null, avisosConfirmados = true),
+        )
+        val (titulo, texto) = VacioAlertas.textos(true, "Piura", null, "SIFEC no pudo leer los avisos de SENAMHI desde las 08:00.", avisosConfirmados = false)
+        assertEquals("Revisando los ríos…", titulo)
+        assertEquals("SIFEC no pudo leer los avisos de SENAMHI desde las 08:00.", texto)
     }
 }

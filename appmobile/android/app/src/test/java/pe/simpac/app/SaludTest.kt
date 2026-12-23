@@ -19,6 +19,15 @@ import pe.simpac.app.dominio.Tiempo
 class SaludTest {
     private val AHORA = Tiempo.parsearMs("2026-12-18T15:00:00-05:00")!!
 
+    @Test
+    fun el_nowcasting_corre_cada_5_minutos() {
+        // backend/tareas.py intervalo_s=300 y salud.js CADENCIA_MIN.nowcast: 5 (SENAMHI lo publica cada 10)
+        assertEquals(5, Salud.CADENCIA_MIN["nowcast"])
+        // tres vueltas sin llegar (15 min) es un latido viejo
+        assertFalse(Salud.deLatidos(listOf(latido("nowcast", "2026-12-18T14:46:00-05:00")), AHORA).getValue("nowcast").viejo)
+        assertTrue(Salud.deLatidos(listOf(latido("nowcast", "2026-12-18T14:44:00-05:00")), AHORA).getValue("nowcast").viejo)
+    }
+
     private fun latido(servicio: String, ts: String?, resumen: String? = """{"fallas":[]}""") =
         Latido(servicio, ts, resumen?.let { JsonSifec.parseToJsonElement(it) })
 

@@ -9,9 +9,11 @@ import pe.simpac.app.data.AvisoHidro
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.EstadoCauce
+import pe.simpac.app.dominio.EstadoCauceRio
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.NivelZona
 import pe.simpac.app.dominio.Tiempo
+import pe.simpac.app.ui.mapa.TextosMapa
 
 /**
  * Cuando una medicion de ANA vale para hoy, que estacion se muestra a quien esta en un lugar y que aviso
@@ -96,7 +98,10 @@ class MedicionTest {
         assertEquals(NivelZona.ATENTOS, rojo.nivel)
         assertTrue(rojo.indeterminado)
         assertEquals(NivelZona.ATENTOS, Cauces.hidroVigente(listOf(ROJO_INDET.copy(sentido = null)), AHORA)!!.nivel)
-        assertNull(Cauces.hidroVigente(listOf(ROJO_INDET.copy(nivel = 2)), AHORA))              // amarillo indeterminado: solo una mencion
+        // amarillo sin sentido: "atentos", como la web (zonaRio.js nivelDeAvisoHidro) y el servidor (titular.py)
+        val amarillo = Cauces.hidroVigente(listOf(ROJO_INDET.copy(nivel = 2)), AHORA)!!
+        assertEquals(NivelZona.ATENTOS, amarillo.nivel)
+        assertTrue(amarillo.indeterminado)
         assertNull(Cauces.hidroVigente(listOf(ROJO_INDET.copy(sentido = "descenso")), AHORA))   // vaciante
         assertNull(Cauces.hidroVigente(listOf(NARANJA_CRECIDA.copy(fin = "2026-12-18T10:00:00Z")), AHORA))   // vencido
         assertEquals(NARANJA_CRECIDA, Cauces.hidroVigente(listOf(ROJO_INDET, NARANJA_CRECIDA), AHORA)!!.aviso)   // "alerta" > "atentos"
@@ -107,24 +112,114 @@ class MedicionTest {
     fun un_rojo_indeterminado_deja_atentos_y_se_dice_que_no_se_sabe_si_es_crecida() {
         val z = Cauces.estadoZona(PICOTA, listOf(ROJO_INDET), ahoraMs = AHORA)
         assertEquals(NivelZona.ATENTOS, z.nivel)
+        // una sola senal "hidro", la del aviso que manda, con la marca (zonaRio.js estadoZona)
         val s = z.senales.single()
-        assertEquals("hidro_indeterminado", s.clave)
+        assertEquals("hidro", s.clave)
+        assertTrue(s.indeterminado)
         assertEquals("Aviso hidrológico rojo de SENAMHI para el río", s.titulo)
         assertTrue(s.texto, s.texto.startsWith("SENAMHI emitió un aviso hidrológico rojo para el río; no indica si es crecida o descenso. Aviso N.º 1854."))
         assertEquals(ROJO_INDET.url, s.url)
-        assertNull(z.avisoHidro)                 // el color del cauce sigue siendo el de ANA
+        assertEquals(ROJO_INDET, z.avisoHidro)   // el que manda, aunque no diga si es crecida (la web: avisoHidro)
         assertTrue(z.hidro!!.indeterminado)
-        // con uno de crecida de color mas bajo se dicen los dos; con uno de crecida igual o mas alto, solo ese
+        // pero colorea el cauce, el rotulo y el disco como la web (zonaRio.js estadoCauce): como mucho "atento", con su
+        // color real y la marca de que no dice si es crecida o descenso
+        val cauce = Cauces.estadoRio(listOf(PICOTA), listOf(ROJO_INDET), ahoraMs = AHORA).cauce
+        assertEquals(EstadoCauce.ATENTO, cauce.estado)
+        assertTrue(cauce.porAviso)
+        assertEquals("rojo", cauce.color)
+        assertTrue(cauce.indeterminado)
+        assertEquals(ROJO_INDET, cauce.aviso)
+        // con uno de crecida de color mas bajo manda el rojo (los dos dejan "atentos") y el de crecida se dice aparte, como
+        // mencion: el que dice que el rio crece no se calla. Con uno de crecida igual o mas alto, solo ese
         val dos = Cauces.estadoZona(PICOTA, listOf(AMARILLO_CRECIDA, ROJO_INDET), ahoraMs = AHORA)
-        assertEquals(listOf("hidro", "hidro_indeterminado"), dos.senales.map { it.clave }.sorted())
-        assertEquals(AMARILLO_CRECIDA, dos.avisoHidro)
+        assertEquals(listOf("hidro"), dos.senales.map { it.clave })
+        assertTrue(dos.senales.single().indeterminado)
+        assertEquals(ROJO_INDET, dos.avisoHidro)
+        val crece = "SENAMHI emitió además un aviso hidrológico amarillo por crecida del río (N.º 1851)."
+        assertTrue(dos.menciones.toString(), crece in dos.menciones)
+        assertEquals(crece, dos.otroHidro?.texto)
+        assertEquals(AMARILLO_CRECIDA, dos.otroHidro?.aviso)
+        // el cauce lo pinta el vigente mas alto (zonaRio.js: a igual nivel de zona, el de color mas alto): atento, rojo
+        val dosCauce = Cauces.estadoRio(listOf(PICOTA), listOf(AMARILLO_CRECIDA, ROJO_INDET), ahoraMs = AHORA).cauce
+        assertEquals(listOf<Any?>(EstadoCauce.ATENTO, true, "rojo", true), listOf(dosCauce.estado, dosCauce.porAviso, dosCauce.color, dosCauce.indeterminado))
         val naranja = Cauces.estadoZona(PICOTA, listOf(NARANJA_CRECIDA, ROJO_INDET.copy(nivel = 3)), ahoraMs = AHORA)
         assertEquals(listOf("hidro"), naranja.senales.map { it.clave })
         assertEquals(NivelZona.ALERTA, naranja.nivel)
-        // un amarillo indeterminado no cambia el nivel, pero se menciona
+        assertTrue(naranja.menciones.toString(), naranja.menciones.none { it.contains("además") })
+        assertNull(naranja.otroHidro)
+        // un amarillo indeterminado tambien deja atentos (la web: zonaRio.js nivelDeAvisoHidro) y se dice por que
         val amarillo = Cauces.estadoZona(PICOTA, listOf(ROJO_INDET.copy(nivel = 2)), ahoraMs = AHORA)
-        assertEquals(NivelZona.SIN_SENALES, amarillo.nivel)
-        assertTrue(amarillo.menciones.any { it.contains("amarillo") && it.contains("no indica si es crecida o descenso") })
+        assertEquals(NivelZona.ATENTOS, amarillo.nivel)
+        val sa = amarillo.senales.single()
+        assertEquals("hidro", sa.clave)
+        assertTrue(sa.indeterminado)
+        assertTrue(sa.texto, sa.texto.startsWith("SENAMHI emitió un aviso hidrológico amarillo para el río; no indica si es crecida o descenso. Aviso N.º 1854."))
+        assertTrue(amarillo.menciones.none { it.contains("amarillo") })   // ya no va aparte, como mencion
+    }
+
+    @Test
+    fun una_sola_senal_por_el_aviso_que_manda_y_el_otro_mas_alto_sin_sentido_como_mencion() {
+        // zonaRio.js estadoZona: una sola senal "hidro" (FRASE_INDETERMINADO delante si no es de crecida) y la mencion
+        // "hidro_indeterminado" para otro vigente sin sentido de color mas alto que el que manda
+        val naranja = AvisoHidro(numero = 12, nivel = 3, sentido = "indeterminado", inicio = "2026-12-17T05:00:00Z", fin = "2026-12-24T04:59:00Z")
+        val z = Cauces.estadoZona(PICOTA, listOf(naranja), ahoraMs = AHORA)
+        val s = z.senales.single()
+        assertEquals("hidro", s.clave)
+        assertEquals(NivelZona.ATENTOS, s.nivel)
+        assertEquals("SENAMHI emitió un aviso hidrológico naranja para el río; no indica si es crecida o descenso. Aviso N.º 12, vigente hasta el 23 dic 23:59.", s.texto)
+        assertEquals(naranja, z.avisoHidro)
+        assertNull(z.otroHidro)
+        // un naranja de crecida y un rojo sin sentido: manda el naranja (alerta) y el rojo se dice, con su enlace
+        val rojo = AvisoHidro(numero = 13, nivel = 4, sentido = "indeterminado", inicio = "2026-12-17T05:00:00Z", url = "https://www.senamhi.gob.pe/?p=aviso-13")
+        val dos = Cauces.estadoZona(PICOTA, listOf(rojo, NARANJA_CRECIDA), ahoraMs = AHORA)
+        val h = dos.senales.single()
+        assertEquals(listOf<Any?>("hidro", NivelZona.ALERTA, "naranja", false), listOf(h.clave, h.nivel, h.color, h.indeterminado))
+        assertEquals("Aviso N.º 1850.", h.texto)
+        assertEquals(NARANJA_CRECIDA, dos.avisoHidro)
+        val mencion = "SENAMHI emitió además un aviso hidrológico rojo para el río (N.º 13); no indica si es crecida o descenso."
+        assertTrue(dos.menciones.toString(), mencion in dos.menciones)
+        assertEquals(mencion, dos.otroHidro?.texto)
+        // en la hoja del Mashcon el "además" va despues del aviso al que se suma (las senales), no antes de todo
+        val (antes, despues) = TextosMapa.mencionesMashcon(dos)
+        assertEquals(dos.menciones - mencion, antes)
+        assertEquals(listOf(mencion), despues)
+        // con una medicion vieja, lo que falta sigue arriba
+        val vieja = Cauces.estadoZona(PICOTA.copy(fecha = "2026-12-10"), listOf(rojo, NARANJA_CRECIDA), ahoraMs = AHORA)
+        val (arriba, abajo) = TextosMapa.mencionesMashcon(vieja)
+        assertEquals(listOf("ANA no tiene una medición reciente de la estación de este río: la última es del 10 dic."), arriba.take(1))
+        assertFalse(mencion in arriba)
+        assertEquals(listOf(mencion), abajo)
+        // sin otro aviso, todas arriba
+        assertEquals(z.menciones to emptyList<String>(), TextosMapa.mencionesMashcon(z))
+        assertEquals(rojo.url, dos.otroHidro?.url)
+        assertEquals(rojo.url, dos.urlMencion)
+        // un rojo de crecida: nada mas alto que decir
+        assertNull(Cauces.estadoZona(PICOTA, listOf(rojo, NARANJA_CRECIDA.copy(nivel = 4)), ahoraMs = AHORA).otroHidro)
+        // la frase corta de la nota de Zonas nombra el que manda, con la marca si no dice si es crecida o descenso
+        assertEquals("Río Huallaga: aviso hidrológico naranja de SENAMHI.", Cauces.notaVigilados(listOf("Río Huallaga" to dos), AHORA))
+        assertEquals(
+            "Río Huallaga: aviso hidrológico naranja de SENAMHI (no indica si es crecida o descenso).",
+            Cauces.notaVigilados(listOf("Río Huallaga" to z), AHORA),
+        )
+    }
+
+    @Test
+    fun un_aviso_indeterminado_pinta_el_cauce_como_mucho_atento_y_uno_de_crecida_con_su_color() {
+        val t = Cauces.textoRio(PICOTA)   // tranquilo y al dia
+        val indet = Cauces.estadoCauce(t, ROJO_INDET)
+        assertEquals(EstadoCauceRio(EstadoCauce.ATENTO, true, "rojo", indeterminado = true, aviso = ROJO_INDET), indet)
+        // sin sentido, lo mismo
+        assertEquals(EstadoCauce.ATENTO, Cauces.estadoCauce(t, ROJO_INDET.copy(sentido = null)).estado)
+        assertTrue(Cauces.estadoCauce(t, ROJO_INDET.copy(sentido = null)).indeterminado)
+        // de crecida, con su color y sin la marca
+        assertEquals(EstadoCauceRio(EstadoCauce.ALERTA, true, "naranja", indeterminado = false, aviso = NARANJA_CRECIDA), Cauces.estadoCauce(t, NARANJA_CRECIDA))
+        // de descenso o sin nivel, nada: queda ANA
+        assertEquals(EstadoCauceRio(EstadoCauce.NORMAL, false, null), Cauces.estadoCauce(t, ROJO_INDET.copy(sentido = "descenso")))
+        assertEquals(EstadoCauceRio(EstadoCauce.NORMAL, false, null), Cauces.estadoCauce(t, ROJO_INDET.copy(nivel = null)))
+        // con ANA en alerta, el indeterminado no la baja ni la tapa
+        assertEquals(EstadoCauceRio(EstadoCauce.ALERTA, false, null), Cauces.estadoCauce(Cauces.textoRio(CHAZUTA), ROJO_INDET))
+        // sin medicion de ANA, el indeterminado tambien pinta atento (no gris)
+        assertEquals(EstadoCauce.ATENTO, Cauces.estadoRio(emptyList(), listOf(ROJO_INDET), ahoraMs = AHORA).cauce.estado)
     }
 
     @Test
@@ -143,11 +238,11 @@ class MedicionTest {
         assertEquals(EstadoCauce.SD, Cauces.estadoCauce(Cauces.textoRio(viejo), null, alDia = false).estado)
         assertEquals(EstadoCauce.SD, Cauces.estadoRio(listOf(viejo), ahoraMs = AHORA).cauce.estado)
         assertEquals(EstadoCauce.NORMAL, Cauces.estadoRio(listOf(PICOTA), ahoraMs = AHORA).cauce.estado)
-        // en alerta hace dos dias: se sigue diciendo, con la hora
+        // en alerta hace dos dias: se sigue diciendo, en pasado y con su fecha (la web: zonaRio.js estadoZona `lleva`)
         val alertaVieja = viejo.copy(valor = 8500.0)
         val za = Cauces.estadoZona(alertaVieja, ahoraMs = AHORA)
         assertEquals(NivelZona.ALERTA, za.nivel)
-        assertTrue(za.senales.first().texto, za.senales.first().texto.endsWith(" Es su última medición, del 16 dic, 14:00."))
+        assertEquals("Su última medición de ANA (16 dic 14:00) marcaba 8500 m³/s; su nivel de alerta es 8130,38 m³/s.", za.senales.first().texto)
         assertEquals(EstadoCauce.ALERTA, Cauces.estadoRio(listOf(alertaVieja), ahoraMs = AHORA).cauce.estado)
         // sin lectura
         assertTrue(Cauces.estadoZona(null, ahoraMs = AHORA).menciones.contains("ANA no tiene una medición reciente de la estación de este río."))

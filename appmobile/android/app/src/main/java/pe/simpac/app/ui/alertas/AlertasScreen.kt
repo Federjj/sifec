@@ -142,12 +142,20 @@ private fun LineaDato(texto: String, modifier: Modifier = Modifier) {
     )
 }
 
+/** El titulo de la seccion de las alertas de rio de lo que el telefono leyo de ANA. */
+internal const val TITULO_ANA_TELEFONO = "Según la medición de ANA que leyó tu teléfono"
+
+/** Esas alertas no las manda SIFEC: no llegan como notificacion. */
+internal const val SIN_NOTIFICACION = "Estas alertas no llegan como notificación."
+
 /** La lista para un filtro dado (se le pasa el filtro y no se lee del estado, para que la lista que se va no cambie durante el cruce). */
 @Composable
 private fun ListaAlertas(estado: EstadoAlertas, miZona: Boolean, onReintentar: () -> Unit) {
     val (oficiales, lluvia) = remember(estado.todas, estado.departamento, miZona) {
         estado.tarjetasCon(miZona).partition { it.oficial }
     }
+    // las alertas de rio de lo que el telefono leyo de ANA (el servidor no la recibe), en su seccion
+    val telefono = remember(estado.anaTelefono, estado.departamento, miZona) { estado.tarjetasTelefono(miZona) }
     val ambito = estado.ambito(miZona)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (estado.deCache) {
@@ -159,9 +167,9 @@ private fun ListaAlertas(estado: EstadoAlertas, miZona: Boolean, onReintentar: (
         item(key = "resumen") {
             // un aviso de SENAMHI que cubre 19 departamentos es una tarjeta y cuenta uno (TarjetasAlertas)
             val revisado = estado.obtenidoEn?.let { " Revisado ${Tiempo.diaHora(it)}." } ?: ""
-            LineaDato("${TarjetasAlertas.resumen(oficiales.size, ambito)}.$revisado", filaAnimada())
+            LineaDato("${TarjetasAlertas.resumen(oficiales.size + telefono.size, ambito)}.$revisado", filaAnimada())
         }
-        if (oficiales.isEmpty()) {
+        if (oficiales.isEmpty() && telefono.isEmpty()) {
             item(key = "vacio") {
                 // "no hay" solo de lo que SIFEC pudo revisar: con ANA atrasada o el lector de avisos caido, lo que falta
                 val (titulo, texto) = VacioAlertas.textos(miZona, ambito, estado.revision(miZona), estado.fallaAvisos, estado.avisosConfirmados)
@@ -180,6 +188,17 @@ private fun ListaAlertas(estado: EstadoAlertas, miZona: Boolean, onReintentar: (
             if (notas.isNotEmpty()) item(key = "notas_fuentes") { LineaDato(notas.joinToString(" "), filaAnimada()) }
         }
         items(oficiales, key = { it.clave }) { TarjetaAlerta(it, filaAnimada()) }
+        if (telefono.isNotEmpty()) {
+            item(key = "ana_telefono") {
+                Column(filaAnimada()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(TITULO_ANA_TELEFONO, style = MaterialTheme.typography.titleMedium)
+                    LineaFuente(listOfNotNull(estado.lineaAnaTelefono, SIN_NOTIFICACION).joinToString(" "))
+                }
+            }
+            // la clave lleva su prefijo: la misma estacion no choca con una tarjeta del servidor
+            items(telefono, key = { "telefono:${it.clave}" }) { TarjetaAlerta(it, filaAnimada()) }
+        }
         if (lluvia.isNotEmpty()) {
             item(key = "lluvia") {
                 Column(filaAnimada()) {

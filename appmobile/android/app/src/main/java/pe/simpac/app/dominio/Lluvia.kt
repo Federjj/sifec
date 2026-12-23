@@ -43,7 +43,7 @@ object Lluvia {
         return if (pasa) maxOf(r, 7f) else r
     }
 
-    /** "12.3" con una decimal como la web (es-PE usa coma, pero el texto de la app usa punto para no confundir con la lista). */
+    /** "12,3": la cifra con coma de la web (Cauces.num, lib/formato.js cifra); los textos separan sus partes con ";" o "·", no con coma. */
     fun num(v: Double?): String = if (v == null) "" else Cauces.num(v)
 
     /** Nota de la capa: "Llovió en 6 de 219 estaciones en su última hora medida. En 1 pasó la referencia de SENAMHI." */

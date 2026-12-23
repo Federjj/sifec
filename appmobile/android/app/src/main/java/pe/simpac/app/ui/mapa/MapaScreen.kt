@@ -453,7 +453,12 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
     }
 
     val formaHoja = remember { RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp) }
-    seleccion?.let { sel ->
+    // la hoja abierta sigue a cada carga y refresco: muestra la version de ahora de lo tocado, con su texto y su hora, y se
+    // cierra si ya no esta (seleccionVigente); nunca el texto del toque con la hora del estado nuevo
+    val vigente = remember(seleccion, estado) { seleccion?.let { seleccionVigente(it, estado) } }
+    val seFue = seleccion != null && vigente == null
+    LaunchedEffect(seFue) { if (seFue) seleccion = null }
+    vigente?.let { sel ->
         ModalBottomSheet(onDismissRequest = { seleccion = null }, shape = formaHoja) { HojaSeleccion(sel, estado) }
     }
     if (hojaCapas) {

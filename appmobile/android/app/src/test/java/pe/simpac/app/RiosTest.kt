@@ -77,8 +77,8 @@ class RiosTest {
     fun resumir_mantiene_la_medicion_de_ana_y_agrega_la_cuenca() {
         val sinCuenca = Rios.resumir(RioCauceSenal("mashcon", listOf(MASHCON)), "Río Mashcón", AHORA)
         assertEquals(Nivel.NORMAL, sinCuenca.nivel)
-        assertEquals("tranquilo en Mashcón (0.13 m³/s)", sinCuenca.texto)
-        assertEquals("Estación Mashcón (ANA): tranquila (0.13 m³/s)", sinCuenca.medicion)
+        assertEquals("tranquilo en Mashcón (0,13 m³/s)", sinCuenca.texto)
+        assertEquals("Estación Mashcón (ANA): tranquila (0,13 m³/s)", sinCuenca.medicion)
         assertNull(sinCuenca.cuenca)
         assertEquals(Nivel.NORMAL, sinCuenca.nivelDestacar)
 
@@ -103,13 +103,13 @@ class RiosTest {
         val crecido = Rios.resumir(RioCauceSenal("c", listOf(MASHCON.copy(estacion = "C", valor = 15.0, estado = "alerta"))), "Río C", AHORA)
         assertEquals("b", Rios.destacado(listOf(tranquilo, conCuenca))?.rioAna)
         assertEquals("c", Rios.destacado(listOf(tranquilo, conCuenca, crecido))?.rioAna)   // una alerta de ANA manda
-        assertEquals("Estación C (ANA): en alerta (15.00 m³/s)", crecido.medicion)
+        assertEquals("Estación C (ANA): en alerta (15 m³/s)", crecido.medicion)
         assertNull(Rios.destacado(listOf(Rios.resumir(RioCauceSenal("d"), "Río D", AHORA))))
         // empate en "aviso" entre un rio muy bajo (vaciante) y uno tranquilo con aviso sobre su cuenca: manda la cuenca,
         // que es el rio que nombra el titular; el orden de la lista no decide
         val muyBajo = Rios.resumir(RioCauceSenal("e", listOf(BORJA)), "Río E", AHORA)
         assertEquals(Nivel.AVISO, muyBajo.nivelDestacar)
-        assertEquals("muy bajo en Borja (163.80 m.s.n.m)", muyBajo.texto)
+        assertEquals("muy bajo en Borja (163,8 m s. n. m.)", muyBajo.texto)
         assertEquals("b", Rios.destacado(listOf(muyBajo, conCuenca))?.rioAna)
         assertEquals("b", Rios.destacado(listOf(conCuenca, muyBajo))?.rioAna)
         assertEquals("e", Rios.destacado(listOf(muyBajo, tranquilo))?.rioAna)
@@ -124,7 +124,7 @@ class RiosTest {
         assertEquals(listOf(NARANJA_HOY), s.avisos_lluvia)
         val r = Rios.resumir(s, VIGILADO.nombre!!, AHORA)
         assertEquals(Nivel.NORMAL, r.nivel)
-        assertEquals("Estación Mashcón (ANA): tranquila (0.34 m³/s)", r.medicion)
+        assertEquals("Estación Mashcón (ANA): tranquila (0,34 m³/s)", r.medicion)
         assertEquals("Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir.", r.cuenca?.linea)
         assertEquals(Nivel.AVISO, r.nivelDestacar)
         // sin fila en rio_senal ni lectura de ANA no se inventa nada
@@ -143,9 +143,9 @@ class RiosTest {
         val rios = Rios.resumirZona("Cajamarca", listOf(VIGILADO), senales, caudales, cauces, nombres, AHORA)
         assertEquals(listOf("mashcon", "maranon"), rios.map { it.rioAna })
         assertEquals("Río Mashcón", rios[0].nombre)
-        assertEquals("Estación Mashcón (ANA): tranquila (0.34 m³/s)", rios[0].medicion)   // la lectura de caudal_actual, no la del trazo repetido
+        assertEquals("Estación Mashcón (ANA): tranquila (0,34 m³/s)", rios[0].medicion)   // la lectura de caudal_actual, no la del trazo repetido
         assertNotNull(rios[0].cuenca)
-        assertEquals("muy bajo en Borja (163.80 m.s.n.m)", rios[1].texto)
+        assertEquals("muy bajo en Borja (163,8 m s. n. m.)", rios[1].texto)
         assertEquals(Nivel.AVISO, rios[1].nivelDestacar)
         // el chip dice el mismo rio que el titular: en empate de "aviso" manda la senal de cuenca
         assertEquals("mashcon", Rios.destacado(rios)?.rioAna)

@@ -2,6 +2,7 @@ package pe.simpac.app.ui.mapa
 
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Cauces
+import pe.simpac.app.dominio.EstadoZona
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Tiempo
@@ -11,6 +12,17 @@ import pe.simpac.app.dominio.Tiempo
  * capas que no se pudieron cargar. Nunca presentan como calma un dato que falta o que esta viejo. Modulo puro.
  */
 object TextosMapa {
+    /**
+     * Las menciones de la hoja del Mashcon en su orden: primero (`first`) lo que falta o esta viejo ("ANA no tiene una
+     * medición reciente de la estación de este río: ..."), antes de la medicion; despues (`second`) el otro aviso
+     * hidrologico ("SENAMHI emitió además un aviso hidrológico rojo para el río ...", EstadoZona.otroHidro), tras las
+     * senales: va junto al aviso al que se suma, como en las hojas de las zonas (zonasRio.js popupZonaRio).
+     */
+    fun mencionesMashcon(e: EstadoZona): Pair<List<String>, List<String>> {
+        val ademas = e.otroHidro?.texto ?: return e.menciones to emptyList()
+        return e.menciones.partition { it != ademas }
+    }
+
     /**
      * El chip con el nivel de tu zona (android1): el nivel lo calcula Semaforo.zona, la misma funcion y los mismos datos
      * que el disco de Inicio (alertas oficiales, rios vigilados, rios con trazo cercanos, cobertura de ANA y de la lluvia,

@@ -2,7 +2,6 @@ package pe.simpac.app.ui.mapa
 
 import android.content.res.Resources
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -12,7 +11,6 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
-import pe.simpac.app.dominio.NivelZona
 import pe.simpac.app.dominio.Paleta
 
 /**
@@ -377,27 +375,5 @@ object IconosMapa {
         glifoReporte(c, tipo)
         c.restore()
         BitmapDrawable(res, bmp)
-    }
-
-    private val rayados = HashMap<NivelZona, Shader>()
-
-    /**
-     * Rayado a 45 grados de una zona bajo_2m: franjas del tono oscuro del nivel sobre blanco tenue (como
-     * sifec-rayado-*). Un shader por nivel, compartido por todos los poligonos de ese nivel (antes se
-     * dibujaba un bitmap nuevo por poligono cada vez que llegaban zonas).
-     */
-    fun shaderRayado(res: Resources, nivel: NivelZona): Shader = rayados.getOrPut(nivel) {
-        val oscuro = Paleta.zonaOscuro(nivel).toInt()
-        val tenue = nivel == NivelZona.SIN_SENALES
-        val s = dp(res, 8f).toInt().coerceAtLeast(6)
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.drawColor(0x73FFFFFF)
-        val pt = paint((oscuro and 0x00FFFFFF) or (if (tenue) 0x8C000000L else 0xBF000000L).toInt(), Paint.Style.STROKE, s * 0.4f).apply { strokeCap = Paint.Cap.BUTT }
-        val f = s.toFloat()
-        c.drawLine(-f, -f, 2 * f, 2 * f, pt)
-        c.drawLine(0f, -f, 2 * f, f, pt)
-        c.drawLine(-f, 0f, f, 2 * f, pt)
-        BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
     }
 }

@@ -9,9 +9,11 @@ import org.junit.Test
 import pe.simpac.app.data.AlertaActual
 import pe.simpac.app.data.AvisoHidro
 import pe.simpac.app.data.CaudalActual
+import pe.simpac.app.data.EstacionSenamhi
 import pe.simpac.app.data.ErrorConsulta
 import pe.simpac.app.data.JsonSifec
 import pe.simpac.app.data.Latido
+import pe.simpac.app.data.LecturaCaudalBreve
 import pe.simpac.app.data.LecturaRio
 import pe.simpac.app.data.LluviaSenamhiActual
 import pe.simpac.app.data.PronosticoVigente
@@ -30,6 +32,7 @@ import pe.simpac.app.dominio.GeoJson
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Semaforo
+import pe.simpac.app.dominio.TablaEstaciones
 import pe.simpac.app.dominio.Tiempo
 import java.io.IOException
 import java.time.LocalDate
@@ -97,6 +100,37 @@ class ArmadoInicioTest {
 
     private fun km(a: Coord) = Geo.distanciaTexto(Geo.distanciaKm(CENTRO.lat, CENTRO.lon, a.lat, a.lon))
 
+    // ---- la firma del resumen, con el texto de la web (TuZona.jsx y PanelZona.jsx) ----
+
+    @Test
+    fun la_firma_del_resumen_dice_lo_mismo_que_la_web() {
+        val revisado = ms("2026-12-18T14:30:00-05:00")
+        // TuZona.jsx: "Resumen redactado automáticamente con las cifras oficiales" o "Resumen del servidor de SIFEC", y "el
+        // nivel lo calcula SIFEC con los datos de ANA y SENAMHI"; la app conserva cuando se reviso
+        assertEquals(
+            "Resumen redactado automáticamente con las cifras oficiales, revisado hoy 14:30 (hace 30 min); el nivel lo calcula SIFEC con los datos de ANA y SENAMHI.",
+            ArmadoInicio.firmaResumen("llm", revisado, AHORA),
+        )
+        assertEquals(
+            "Resumen del servidor de SIFEC, revisado hoy 14:30 (hace 30 min); el nivel lo calcula SIFEC con los datos de ANA y SENAMHI.",
+            ArmadoInicio.firmaResumen("reglas", revisado, AHORA),
+        )
+        // cualquier origen que no sea "llm" es del servidor (la web no dice "por reglas")
+        assertEquals(ArmadoInicio.firmaResumen("reglas", revisado, AHORA), ArmadoInicio.firmaResumen(null, revisado, AHORA))
+        // sin hora de revision no queda "revisado  ()"
+        assertEquals("Resumen del servidor de SIFEC; el nivel lo calcula SIFEC con los datos de ANA y SENAMHI.", ArmadoInicio.firmaResumen("reglas", null, AHORA))
+        // en Fuentes, el mismo texto (PanelZona.jsx: "(resumen del servidor de SIFEC)")
+        val titular = TitularZona(
+            departamento = "Cajamarca", nivel = "normal", titular_corto = "Cajamarca en calma.",
+            generado_en = "2026-12-18T19:30:00Z", revisado_en = "2026-12-18T19:30:00Z", origen = "llm",
+        )
+        val e = ArmadoInicio.armar(datos().copy(titular = bien(titular)), AHORA)
+        assertEquals("Resumen redactado automáticamente con las cifras oficiales", e.fuentes.first { it.nombre.startsWith("Resumen ") }.nombre)
+        val reglas = ArmadoInicio.armar(datos().copy(titular = bien(titular.copy(origen = "reglas"))), AHORA)
+        assertEquals("Resumen del servidor de SIFEC", reglas.fuentes.first { it.nombre.startsWith("Resumen ") }.nombre)
+        assertFalse(reglas.fuentes.any { it.nombre.contains("reglas") })
+    }
+
     // ---- android1: el disco sale de la zona de ahora, no de titular_zona.nivel ----
 
     @Test
@@ -113,7 +147,7 @@ class ArmadoInicioTest {
         // el titular dice otro nivel: no pone el texto; lo explica la frase del rio
         assertFalse(e.titularUsable)
         assertEquals("Río Mashcón: aviso hidrológico naranja de SENAMHI para el río.", e.frase)
-        assertTrue(e.fuentes.first { it.nombre.startsWith("Resumen de SIFEC") }.hora.contains("dice otro nivel"))
+        assertTrue(e.fuentes.first { it.nombre.startsWith("Resumen ") }.hora.contains("dice otro nivel"))
         // android6: la causa es un rio, asi que la accion es la del rio
         assertTrue(e.fuerte)
         assertTrue(e.causaRio)
@@ -170,13 +204,13 @@ class ArmadoInicioTest {
         assertEquals(Nivel.NORMAL, e.nivel)
         assertTrue(e.titularUsable)
         assertFalse(e.desactualizado)
-        assertFalse(e.fuentes.first { it.nombre.startsWith("Resumen de SIFEC") }.hora.contains("no se muestra"))
+        assertFalse(e.fuentes.first { it.nombre.startsWith("Resumen ") }.hora.contains("no se muestra"))
 
         // revisado hace 3 h y media (11:30): no pone el texto y el aviso de resumen atrasado se muestra
         val viejo = ArmadoInicio.armar(datos().copy(titular = bien(fresco.copy(revisado_en = "2026-12-18T16:30:00Z"))), AHORA)
         assertFalse(viejo.titularUsable)
         assertTrue(viejo.desactualizado)
-        assertTrue(viejo.fuentes.first { it.nombre.startsWith("Resumen de SIFEC") }.hora.contains("ya no está al día"))
+        assertTrue(viejo.fuentes.first { it.nombre.startsWith("Resumen ") }.hora.contains("ya no está al día"))
         assertEquals(UNA_ESTACION, viejo.frase)
     }
 
@@ -250,6 +284,29 @@ class ArmadoInicioTest {
         )
     }
 
+    @Test
+    fun sin_la_fecha_del_historial_del_pais_no_se_dice_que_ana_no_envia() {
+        // caudal_actual vacia: la fecha de ANA sale del historial del pais (salud.js anaDelPais). Si esa consulta fallo
+        // sin una fecha de antes, se dice que no se pudieron leer los rios; nunca "ANA no envía... desde el 16 dic" con la
+        // fecha del departamento
+        val vacia = datos().copy(caudales = bien(emptyList()), ultimaDepto = bien(LecturaCaudalBreve("Mashcón", "Mashcon", "Cajamarca", "2026-12-16", "18:00")))
+        val fallo = ArmadoInicio.armar(vacia.copy(ultimaPais = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals(Nivel.SIN_DATO, fallo.nivel)
+        assertEquals(
+            "En Cajamarca no hay avisos de SENAMHI por lluvias, pero no se pudieron leer los ríos de ANA: no se puede decir que los ríos estén normales.",
+            fallo.frase,
+        )
+        val dichos = listOfNotNull(fallo.frase, fallo.fraseDetalle, fallo.lineaRios) + fallo.fuentes.map { it.hora }
+        assertTrue(dichos.toString(), dichos.none { it.contains("ANA no envía") || it.contains("16 dic") })
+        // la copia guardada del arranque sin esa fecha: se esta leyendo, sin los textos de ANA atrasada
+        val copia = ArmadoInicio.armar(vacia, AHORA, copia = true)
+        assertEquals(Nivel.SIN_DATO, copia.nivel)
+        assertFalse(copia.frase.orEmpty(), copia.frase.orEmpty().contains("ANA no envía"))
+        // con la fecha leida, el corte de ANA con su fecha
+        val leida = ArmadoInicio.armar(vacia.copy(ultimaPais = bien(LecturaCaudalBreve("Alamor", "Alamor", "Piura", "2026-12-17", "08:00"))), AHORA)
+        assertEquals("No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 17 dic.", leida.frase)
+    }
+
     // ---- rios con trazo: lo que pasa a 50 km o menos sube la zona ----
 
     @Test
@@ -266,20 +323,43 @@ class ArmadoInicioTest {
     }
 
     @Test
-    fun el_aviso_hidrologico_de_otro_tramo_se_nombra_sin_subir_la_zona() {
+    fun el_aviso_hidrologico_de_otro_tramo_no_sube_la_zona_ni_se_dice_como_de_tu_rio() {
         val e = ArmadoInicio.armar(conCrisnejas(sanMarcos(LEJOS), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos()), listOf(HIDRO_SAN_MARCOS))), AHORA)
         assertEquals(Nivel.NORMAL, e.nivel)
-        assertEquals("La estación del aviso, San Marcos, queda a ${km(LEJOS)}: no cambia el nivel de tu zona.", e.detalleDestacado)
         assertEquals(UNA_ESTACION, e.frase)
         assertNull(e.accion)
+        // su estacion queda a 145 km: ni su detalle ni el chip de otra estacion (el Crisnejas no pasa por tu zona)
+        assertNull(e.detalleDestacado)
+        assertNull(e.otraEstacion)
+        assertTrue(e.rioDestacado == null || e.rioDestacado?.nivel == Nivel.NORMAL)
     }
 
     @Test
     fun un_aviso_hidrologico_que_no_se_puede_ubicar_cuenta_como_aviso() {
-        val e = ArmadoInicio.armar(conCrisnejas(sanMarcos(null), RioCauceSenal("crisnejas", listOf(lecturaSanMarcos()), listOf(HIDRO_SAN_MARCOS))), AHORA)
-        assertEquals(Nivel.AVISO, e.nivel)
-        assertEquals("Río Crisnejas: aviso hidrológico naranja de SENAMHI N.º 900, en un tramo que SIFEC no pudo ubicar.", e.frase)
-        assertEquals("SIFEC no pudo ubicar la estación de este aviso: para tu zona cuenta como aviso.", e.detalleDestacado)
+        val senal = RioCauceSenal("crisnejas", listOf(lecturaSanMarcos()), listOf(HIDRO_SAN_MARCOS))
+        // la tabla de estaciones no se pudo leer: puede ser de tu tramo, a lo mas aviso (es naranja) y se dice
+        val caida = ArmadoInicio.armar(conCrisnejas(sanMarcos(null), senal).copy(estaciones = Consulta.Fallo(SIN_RED)), AHORA)
+        assertEquals(Nivel.AVISO, caida.nivel)
+        assertEquals("Río Crisnejas: aviso hidrológico naranja de SENAMHI N.º 900; SIFEC no pudo ubicar su estación.", caida.frase)
+        assertEquals("SIFEC no pudo ubicar la estación San Marcos de este aviso: puede ser de tu tramo.", caida.detalleDestacado)
+        // un rojo sin ubicar tampoco da emergencia
+        val rojo = senal.copy(avisos_hidro = listOf(HIDRO_SAN_MARCOS.copy(nivel = 4)))
+        assertEquals(Nivel.AVISO, ArmadoInicio.armar(conCrisnejas(sanMarcos(null), rojo).copy(estaciones = Consulta.Fallo(SIN_RED)), AHORA).nivel)
+        // la tabla se leyo y no tiene su estacion: es de otro tramo, no sube nada ni se dice "no pudo ubicar"
+        val tabla = TablaEstaciones(listOf(EstacionSenamhi("220405", "CACAO", lat = -5.8837, lon = -78.9625)))
+        val leida = ArmadoInicio.armar(conCrisnejas(sanMarcos(null), senal).copy(estaciones = bien(tabla)), AHORA)
+        assertEquals(Nivel.NORMAL, leida.nivel)
+        assertEquals(UNA_ESTACION, leida.frase)
+        assertNull(leida.detalleDestacado)
+        // mientras la tabla llega, la zona espera: nunca "Normal"
+        val esperando = ArmadoInicio.armar(conCrisnejas(sanMarcos(null), senal).copy(estacionesPendientes = true), AHORA)
+        assertEquals(Nivel.SIN_DATO, esperando.nivel)
+        assertEquals(Semaforo.CONSULTANDO_HIDRO, esperando.frase)
+        // la tabla tiene su estacion a 24 km: sube con su color y dice donde queda
+        val cerca = TablaEstaciones(listOf(EstacionSenamhi("107006", "SAN MARCOS", lat = CERCA.lat, lon = CERCA.lon)))
+        val ubicado = ArmadoInicio.armar(conCrisnejas(sanMarcos(null), senal).copy(estaciones = bien(cerca)), AHORA)
+        assertEquals(Nivel.ALERTA, ubicado.nivel)
+        assertEquals("Río Crisnejas: aviso hidrológico naranja de SENAMHI N.º 900, en San Marcos, a ${km(CERCA)}.", ubicado.frase)
     }
 
     @Test
@@ -300,21 +380,37 @@ class ArmadoInicioTest {
 
     @Test
     fun sin_rio_destacado_la_linea_dice_lo_que_se_sabe_de_ana() {
+        // caudal_actual (ayer y hoy) solo trae la lectura de ayer de San Marcos: ANA atrasada, sin latido que culpe a ANA
+        val ayer = sanMarcos(CERCA).copy(fecha = "2026-12-17")
         val viejo = DatosInicio(
-            departamento = "Cajamarca", centro = CENTRO, titular = bien(null), alertas = bien(emptyList()), caudales = bien(emptyList()),
+            departamento = "Cajamarca", centro = CENTRO, titular = bien(null), alertas = bien(emptyList()), caudales = bien(listOf(ayer)),
+            ultimaPais = bien(null),
             vigilados = bien(emptyList()), senalesVigilados = bien(emptyList()), rios = bien(listOf(CRISNEJAS)),
-            senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(fecha = "2026-12-16"))))),
+            senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(fecha = "2026-12-17"))))),
         )
         val e = ArmadoInicio.armar(viejo, AHORA)
         assertNull(e.rioDestacado)
         assertEquals(Rios.lineaSinDestacado(e.rios, FaltaAna.SIN_LECTOR), e.lineaRios)
-        // sin ninguna lectura de ANA en caudal_actual ni latido que culpe a ANA: sin culpar a nadie (zonaAhora.js SIN_LECTOR)
-        assertEquals("Sin medición reciente de ANA de este río (última: 16 dic, 14:00)", e.lineaRios)
+        // sin culpar a nadie (zonaAhora.js SIN_LECTOR), con el rio y la hora de lo ultimo que midio
+        assertEquals("No llegan mediciones de ANA del río Crisnejas (última: 17 dic, 14:00)", e.lineaRios)
         assertFalse(e.lineaRios!!.contains("sin señales"))
         // Fuentes dice cuando midio ANA, no cuando leyo la app
-        assertEquals("no llegan datos nuevos de ANA desde el 16 dic", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
+        assertEquals("no llegan datos nuevos de ANA desde ayer a las 14:00", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
         // y la zona no queda "normal" por eso
         assertEquals(Nivel.SIN_DATO, e.nivel)
+
+        // la fila sigue a caudal_actual con la regla del mapa (como la zona y el medidor): una lectura que solo trae
+        // rio_cauce_senal (la vista sale de caudal_actual) no se muestra; sin ninguna, sin hora y sin culpar a nadie
+        val soloVista = viejo.copy(
+            caudales = bien(emptyList()),
+            senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(fecha = "2026-12-16"))))),
+        )
+        val v = ArmadoInicio.armar(soloVista, AHORA)
+        assertEquals("No llegan mediciones de ANA del río Crisnejas", v.lineaRios)
+        // sin "de sus ríos" (sin el "En Cajamarca:" de la web, "sus" no tenia a que referirse): el rotulo "Ríos (ANA)" ya
+        // dice de que rios habla, como las otras ramas de la fila
+        assertEquals("no llegan mediciones de ANA", v.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
+        assertEquals(Nivel.SIN_DATO, v.nivel)
     }
 
     @Test
@@ -338,7 +434,7 @@ class ArmadoInicioTest {
         val vacio = e.medidor!!
         assertFalse(vacio.alDia)
         assertFalse(vacio.atrasada)
-        assertEquals("Estación Mashcón (ANA): sin medición reciente. Última lectura: hoy 11:00 (hace 4 h) · 0.34 m³/s", vacio.sinMedicion)
+        assertEquals("Estación Mashcón (ANA): sin medición reciente. Última lectura: hoy 11:00 (hace 4 h) · 0,34 m³/s", vacio.sinMedicion)
         // con otra estacion del pais medida a las 14:00 (ANA no esta atrasada) la del Mashcon vale 30 h: de hoy, y con la
         // ingesta detenida la hora va marcada (zonaAhora.js riosDesactualizados)
         val otra = CaudalActual(
@@ -382,19 +478,19 @@ class ArmadoInicioTest {
         assertEquals("No sabemos cómo están los ríos de Cajamarca: los caudales de ANA no llegan a SIFEC desde el 16 dic.", e.frase)
         assertNull(e.notaAna)
         assertNull(e.rioDestacado)
-        assertEquals("Sin caudales de ANA de este río", e.lineaRios)
+        assertEquals("Sin caudales de ANA del río Mashcón", e.lineaRios)
         assertEquals("sin caudales de ANA", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
         // el medidor, con la fecha de su propia ultima lectura y cuanto marco (lib/lenguaje.js textosSinMedicion)
         val m = e.medidor!!
         assertFalse(m.alDia)
-        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00. Última lectura: 0.34 m³/s.", m.sinMedicion)
+        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00. Última lectura: 0,34 m³/s.", m.sinMedicion)
         // sin latidos ANA se juzga por la hora, como en la web y el servidor (lib/salud.js anaEnCorteLargo): el mismo corte
         val sinLatidos = ArmadoInicio.armar(datos().copy(caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-16"))), latidos = Consulta.Fallo(SIN_RED)), AHORA)
-        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00. Última lectura: 0.34 m³/s.", sinLatidos.medidor!!.sinMedicion)
+        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00. Última lectura: 0,34 m³/s.", sinLatidos.medidor!!.sinMedicion)
         // fuera de un corte (San Marcos midio hoy en Cajamarca), el texto de siempre: su ultima lectura con su edad
         val sinCorte = ArmadoInicio.armar(datos().copy(caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-16"), sanMarcos(CERCA)))), AHORA)
         assertEquals(
-            "Estación Mashcón (ANA): sin medición reciente. Última lectura: 16 dic 14:00 (hace 2 días) · 0.34 m³/s",
+            "Estación Mashcón (ANA): sin medición reciente. Última lectura: 16 dic 14:00 (hace 2 días) · 0,34 m³/s",
             sinCorte.medidor!!.sinMedicion,
         )
     }
@@ -599,6 +695,90 @@ class ArmadoInicioTest {
         assertNotNull(apagada.avisoGps)
     }
 
+    // ---- el medidor de otro rio que el del chip de distancia (zonaAhora.js lineaOtroRio) ----
+
+    @Test
+    fun el_medidor_de_otro_rio_dice_cual_es_y_por_que() {
+        val cauce = JsonSifec.parseToJsonElement("""{"type":"LineString","coordinates":[[-78.50,-7.20],[-78.50,-7.10]]}""")
+        val v = VIGILADO.copy(cauce = cauce)
+        // el Crisnejas en alerta en San Marcos (a unos 24 km) manda en el medidor; el chip habla del Mashcon (a 1,4 km)
+        val enAlerta = datos().copy(
+            caudales = bien(listOf(MASHCON_HOY, sanMarcos(CERCA, 120.0, "alerta"))), vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList()),
+            rios = bien(listOf(CRISNEJAS)), senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta"))))),
+        )
+        val e = ArmadoInicio.armar(enAlerta, AHORA)
+        assertEquals("San Marcos", e.medidor?.estacion)
+        val aSanMarcos = DistanciasRio.textoMetros(Geo.distanciaKm(CENTRO.lat, CENTRO.lon, CERCA.lat, CERCA.lon) * 1000)
+        assertEquals("El río cercano con el nivel más alto: el Crisnejas, estación San Marcos de ANA, a $aSanMarcos.", e.medidor?.otroRio)
+        // la linea de otro rio no se lleva la hora de la medicion (la web: MedidorCaudal.jsx "Medido: hoy 14:00 (ANA)")
+        assertEquals(listOf(e.medidor?.otroRio, "Medido: hoy 14:00 (ANA)"), lineasFuente(e.medidor!!, Tiempo.hoyPeru(AHORA)))
+        // el medidor del rio del chip (el Mashcon): la linea de siempre
+        val tranquilo = ArmadoInicio.armar(datos().copy(vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList())), AHORA)
+        assertEquals("Mashcón", tranquilo.medidor?.estacion)
+        assertNull(tranquilo.medidor?.otroRio)
+        // sin chip de distancia (el vigilado sin trazo) no hay rio del chip: sin linea
+        assertNull(ArmadoInicio.armar(enAlerta.copy(vigilados = bien(listOf(VIGILADO))), AHORA).medidor?.otroRio)
+        // el Mashcon sin lectura de ANA: el Crisnejas es el rio con medicion mas cercano
+        val sinMashcon = enAlerta.copy(caudales = bien(listOf(sanMarcos(CERCA)))).copy(
+            senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos())))),
+        )
+        assertEquals(
+            "El río con medición más cercano: el Crisnejas, estación San Marcos de ANA, a $aSanMarcos.",
+            ArmadoInicio.armar(sinMashcon, AHORA).medidor?.otroRio,
+        )
+        // el Mashcon sin datos (su ultima lectura es del 16 dic) y el Crisnejas en normal: los dos cuentan como normal y
+        // no hay "nivel más alto" que decir; el medidor queda con la linea de su estacion
+        val viejo = enAlerta.copy(
+            caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-16"), sanMarcos(CERCA))),
+            senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos())))),
+        )
+        val conViejo = ArmadoInicio.armar(viejo, AHORA)
+        assertFalse(conViejo.medidor?.otroRio.orEmpty().startsWith("El río cercano con el nivel más alto"))
+        assertNull(conViejo.medidor?.otroRio)
+    }
+
+    @Test
+    fun un_rio_mas_alto_sin_medidor_no_deja_decir_el_nivel_mas_alto() {
+        // el Mashcon (a 1,4 km) sin fila en caudal_actual; el Crisnejas en alerta en San Marcos (a 24 km), el Chonta en
+        // normal a unos 10 km y el Namora, sin estacion de ANA, con un aviso hidrologico rojo de crecida de su estacion de
+        // SENAMHI Namora Bocatoma (a unos 25 km: de tu tramo). Rios.destacado elige el Namora, que no tiene medidor: el
+        // medidor pasa al Crisnejas, que no es el rio de nivel mas alto
+        val cauce = JsonSifec.parseToJsonElement("""{"type":"LineString","coordinates":[[-78.50,-7.20],[-78.50,-7.10]]}""")
+        val v = VIGILADO.copy(cauce = cauce)
+        val chonta = RioCauceResumen(rio_ana = "chonta", nombre = "Río Chonta", departamento = "Cajamarca", rio = "Chonta", estaciones = listOf("Baños"))
+        val namora = RioCauceResumen(rio_ana = "namora", nombre = "Río Namora", departamento = "Cajamarca", rio = "Namora")
+        val banos = CaudalActual(
+            estacion = "Baños", rio = "Chonta", departamento = "Cajamarca", fecha = "2026-12-18", hora = "14:00",
+            valor = 5.0, unidad = "m3/s", umbral_alerta = 50.0, umbral_emergencia = 80.0, estado = "normal", lat = -7.15, lon = -78.42,
+        )
+        val lecturaBanos = LecturaRio(
+            estacion = "Baños", departamento = "Cajamarca", valor = 5.0, unidad = "m3/s", umbral_alerta = 50.0,
+            umbral_emergencia = 80.0, estado = "normal", fecha = "2026-12-18", hora = "14:00",
+        )
+        val rojo = AvisoHidro(
+            numero = 950, titulo = "AVISO HIDROLÓGICO N° 950 - RÍO NAMORA", nivel = 4, sentido = "crecida", inicio = "2026-12-18T05:00:00Z",
+            url = "https://www.senamhi.gob.pe/aviso-950", ce = "220206",
+        )
+        val d = datos().copy(
+            caudales = bien(listOf(sanMarcos(CERCA, 120.0, "alerta"), banos)), vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList()),
+            estaciones = bien(TablaEstaciones(listOf(EstacionSenamhi("220206", "NAMORA BOCATOMA", lat = -7.24262, lon = -78.29472)))),
+            rios = bien(listOf(CRISNEJAS, chonta, namora)),
+            senalesRios = bien(
+                listOf(
+                    RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta"))),
+                    RioCauceSenal("chonta", listOf(lecturaBanos)),
+                    RioCauceSenal("namora", avisos_hidro = listOf(rojo)),
+                ),
+            ),
+        )
+        val e = ArmadoInicio.armar(d, AHORA)
+        assertEquals("San Marcos", e.medidor?.estacion)
+        assertNull(e.medidor?.otroRio)
+        // sin el aviso del Namora, el Crisnejas si es el de nivel mas alto
+        val sinAviso = d.copy(senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta"))), RioCauceSenal("chonta", listOf(lecturaBanos)), RioCauceSenal("namora"))))
+        assertTrue(ArmadoInicio.armar(sinAviso, AHORA).medidor?.otroRio.orEmpty().startsWith("El río cercano con el nivel más alto: el Crisnejas"))
+    }
+
     // ---- android7: distancias y lluvia cercana ----
 
     @Test
@@ -608,7 +788,7 @@ class ArmadoInicioTest {
         val metros = DistanciasRio.metrosAlCauce(CENTRO.lat, CENTRO.lon, GeoJson.parsear(cauce))!!
         val porGps = ArmadoInicio.armar(datos().copy(vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList()), gps = EstadoGps.UBICADO, porGps = true), AHORA)
         assertEquals(
-            listOf("A ${Geo.distanciaTexto(metros / 1000)} del río Mashcón", "Este río aún no tiene mapa de la zona que podría inundarse"),
+            listOf("A ${DistanciasRio.textoMetros(metros)} del río Mashcón", "Este río aún no tiene mapa de la zona que podría inundarse"),
             porGps.distancias.map { it.texto },
         )
         assertEquals("Distancias desde tu ubicación (GPS).", porGps.origenDistancias)
@@ -626,7 +806,7 @@ class ArmadoInicioTest {
         )
         val l = ArmadoInicio.armar(datos().copy(lluvia = bien(listOf(estacion))), AHORA).lluvia!!
         assertEquals(
-            "Estación Augusto Weberbauer (SENAMHI), a ${km(Coord(-7.17, -78.49))}: 2.1 mm en la última hora (lluvia moderada); 5 mm en 6 horas.",
+            "Estación Augusto Weberbauer (SENAMHI), a ${km(Coord(-7.17, -78.49))}: 2,1 mm en la última hora (lluvia moderada); 5 mm en 6 horas.",
             l.texto,
         )
         assertNull(l.referencia)

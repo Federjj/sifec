@@ -28,19 +28,24 @@ data class RevisionRios(
 /**
  * Lo que hace falta para revisar los rios de ANA (lo que trajo la carga de Alertas): caudal_actual (null si fallo), los
  * latidos (null si fallaron) con su hora, y la ultima lectura del historial del pais si caudal_actual no tiene ninguna
- * con nivel de alerta.
+ * con nivel de alerta (`respaldoPaisLeido` false si hacia falta y su consulta fallo: no se sabe desde cuando no llegan
+ * los caudales, salud.js anaDelPais `error`).
  */
 data class FuentesRios(
     val caudales: List<CaudalActual>?,
     val latidos: List<Latido>?,
     val latidosEnMs: Long?,
     val respaldoPaisMs: Long?,
+    val respaldoPaisLeido: Boolean = true,
 )
 
 /** Los textos de Alertas cuando faltan fuentes (modulo puro, como la web: lib/vacioAlertas.js). */
 object VacioAlertas {
     /** La consulta de caudal_actual fallo y no hay ninguna lectura de antes. */
     const val TEXTO_CONSULTA_RIOS = "No se pudieron consultar las mediciones de ANA: no se sabe si están al día."
+
+    /** Los rios aun no se revisaron (la web: vacioAlertas, "Revisando los ríos…"): no se afirma nada de ellos. */
+    const val REVISANDO_RIOS = "Revisando los ríos…"
 
     private const val HORA_MS = 60 * 60_000L
 
@@ -64,6 +69,11 @@ object VacioAlertas {
         val caudales = f.caudales
         val ultima = Salud.ultimaLecturaPais(caudales, f.respaldoPaisMs)
         if (caudales == null && ultima == null) return RevisionRios(false, listOf(TEXTO_CONSULTA_RIOS))
+        // caudal_actual sin lecturas con nivel de alerta y la fecha del historial del pais sin leer: se dice que la consulta
+        // fallo, nunca "No llegan datos nuevos de ANA" ni "ANA no envía... desde el 18 dic" (salud.js anaDelPais)
+        if (caudales != null && f.respaldoPaisMs == null && !f.respaldoPaisLeido && Salud.sinLecturaConUmbral(caudales)) {
+            return RevisionRios(false, listOf(TEXTO_CONSULTA_RIOS))
+        }
         // sin latidos no se dice que un lector fallo, pero la hora de ANA cuenta igual (Salud.anaAtrasada)
         val salud: Map<String, SaludServicio>? = f.latidos?.let { Salud.deLatidos(it, f.latidosEnMs ?: ahoraMs) }
         val captura = Salud.capturaMasNueva(caudales)
@@ -125,21 +135,24 @@ object VacioAlertas {
      * en Cajamarca..."; si no, "Sin alertas registradas" y lo que no se pudo revisar: los avisos de SENAMHI (su lector
      * fallo, o no se sabe si leyo: la web, "No se ven avisos de SENAMHI..., pero SIFEC no puede confirmar que los haya
      * leído") o los rios de ANA (en un corte, `lista`, sin decir que SIFEC no pudo revisarlos: la falla no es suya). Un
-     * departamento sin rios de ANA (`sinRios`) lo dice, sin culpar a nadie.
+     * departamento sin rios de ANA (`sinRios`) lo dice, sin culpar a nadie. Sin la revision de los rios (`rios` null:
+     * todavia se revisan, por ejemplo los del departamento nuevo tras cambiar la zona) no se dice "no hay" de ellos:
+     * "Revisando los ríos…" y lo que se sabe de los avisos (la web: vacioAlertas con los rios "cargando").
      */
     fun textos(miZona: Boolean, ambito: String, rios: RevisionRios?, fallaAvisos: String?, avisosConfirmados: Boolean = true): Pair<String, String> {
         val donde = if (miZona) "en tu zona" else "en el país"
-        val riosOk = rios?.revisados != false
-        val sinRios = if (rios?.sinRios == true) "SIFEC no tiene ríos con nivel de alerta de ANA en $ambito." else null
+        val avisos = fallaAvisos ?: if (avisosConfirmados) "No hay avisos oficiales de SENAMHI vigentes en $ambito."
+        else "No se ven avisos de SENAMHI en $ambito, pero SIFEC no puede confirmar que los haya leído en su última revisión: puede haber avisos que no se muestran."
+        if (rios == null) return REVISANDO_RIOS to avisos
+        val riosOk = rios.revisados
+        val sinRios = if (rios.sinRios) "SIFEC no tiene ríos con nivel de alerta de ANA en $ambito." else null
         if (riosOk && fallaAvisos == null && avisosConfirmados) {
             return "Sin alertas oficiales $donde" to
                 if (miZona) listOfNotNull("No hay alertas ni avisos oficiales vigentes en $ambito.", sinRios, "Si SENAMHI o ANA publican uno, aparecerá aquí.").joinToString(" ")
                 else "No hay alertas ni avisos oficiales vigentes en el país."
         }
-        val partes = mutableListOf<String>()
-        partes += fallaAvisos ?: if (avisosConfirmados) "No hay avisos oficiales de SENAMHI vigentes en $ambito."
-        else "No se ven avisos de SENAMHI en $ambito, pero SIFEC no puede confirmar que los haya leído en su última revisión: puede haber avisos que no se muestran."
-        if (rios != null && !rios.revisados) {
+        val partes = mutableListOf(avisos)
+        if (!rios.revisados) {
             partes += rios.lista ?: (rios.notas + "SIFEC no pudo revisar los ríos: puede haber alertas de ríos que no se muestran.").joinToString(" ")
         } else if (sinRios != null) {
             partes += sinRios

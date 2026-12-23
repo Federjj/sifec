@@ -40,7 +40,7 @@ class InicioScreenTest {
         enfen = ComunicadoEnfen(anio = 2026, numero = 18, fecha = "2026-10-16", estado = "Alerta de El Niño Costero"),
         pronostico = listOf(PronosticoVigente(codigo = "06-0011", nombre = "Cajamarca", fecha = "2026-10-20", tipo = "lluvia", posible = true, momento = "en la tarde", tmax = 21, tmin = 7)),
         localidad = "Cajamarca",
-        fuentes = listOf(Fuente("Titular de SIFEC (por reglas)", "20 oct, 08:05 (hace 1 h)")),
+        fuentes = listOf(Fuente("Resumen del servidor de SIFEC", "20 oct, 08:05 (hace 1 h)")),
     )
 
     private fun montar(estado: EstadoInicio) {

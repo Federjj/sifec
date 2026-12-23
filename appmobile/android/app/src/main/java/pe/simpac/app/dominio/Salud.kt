@@ -41,7 +41,7 @@ object Salud {
      */
     val CADENCIA_MIN: Map<String, Int> = mapOf(
         "ingesta" to 60, "avisos" to 60, "pronostico" to 60, "rios" to 60, "hidrometria" to 60,
-        "lluvia_nacional" to 30, "titular" to 30, "nowcast" to 10, "push" to 5, "enfen" to 360, "ana" to 60,
+        "lluvia_nacional" to 30, "titular" to 30, "nowcast" to 5, "push" to 5, "enfen" to 360, "ana" to 60,
     )
 
     /** Un latido con mas de 3 vueltas sin llegar esta viejo: la tarea se cayo (el del relevo de ANA, con mas de RELEVO_VIEJO_H). */
@@ -315,6 +315,33 @@ object Salud {
             val larga = anaEnCorteLargo(salud, anaUltimaMs, anaCapturaMs, atrasada, ahoraMs)
             out += if (larga) textoCorteLargo(anaUltimaMs, ahoraMs)
             else "No llegan datos nuevos de ANA${anaUltimaMs?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: ""}."
+        }
+        return out
+    }
+
+    /**
+     * Lo que no se pudo leer para la capa Zonas (map/saludCapas.js fallasCapa con la capa "zona"): las senales de una zona
+     * salen de los avisos hidrologicos de SENAMHI (latido 'rios'), de sus avisos por lluvias ('avisos') y de ANA (la ingesta
+     * o el relevo). Lo de los rios de ANA de notasRiosAna (de quien es la falla, ANA atrasada, el corte largo) y la falla
+     * de los lectores de avisos: detenido ("SIFEC no revisa los avisos hidrológicos de SENAMHI desde ...") o sin poder leer
+     * lo principal (Salud.CRITICAS). Con el worker entero caido va un solo texto. [] si todo anda bien; sin latidos no se
+     * dice que un lector fallo (la hora de ANA cuenta igual). `anaLeida` en false: caudal_actual no se pudo leer, asi que
+     * no se sabe de cuando es lo ultimo de ANA (no se dice "No llegan datos nuevos de ANA": eso lo dice quien llama).
+     */
+    fun fallasZonas(salud0: Map<String, SaludServicio>?, anaUltimaMs: Long?, anaCapturaMs: Long?, ahoraMs: Long, anaLeida: Boolean = true): List<String> {
+        val salud = salud0.orEmpty()
+        val out = (if (anaLeida) notasRiosAna(salud, anaUltimaMs, anaCapturaMs, ahoraMs) else emptyList()).toMutableList()
+        val viejos = NUCLEO.filter { salud[it]?.viejo == true }
+        // el worker entero caido: su texto ya va (notasRiosAna lo pone si la ingesta esta entre las tareas detenidas)
+        if (viejos.size >= 2) {
+            val worker = fallasAna(salud, anaUltimaMs, anaCapturaMs, anaAtrasada(anaUltimaMs, ahoraMs), ahoraMs).firstOrNull { it.codigo == "sifec" }
+            if (worker != null && worker.texto !in out && listOf("rios", "avisos", "ingesta").any { salud[it]?.viejo == true }) out.add(0, worker.texto)
+        }
+        for (servicio in listOf("avisos", "rios")) {
+            val s = salud[servicio] ?: continue
+            // un lector detenido solo se dice aparte si es el unico; con el worker caido ya lo dice su texto
+            if (s.viejo && viejos.size >= 2) continue
+            textoFalla(salud, servicio, ahoraMs)?.let { if (it !in out) out += it }
         }
         return out
     }

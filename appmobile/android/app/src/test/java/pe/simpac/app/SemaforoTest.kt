@@ -26,6 +26,9 @@ import pe.simpac.app.dominio.RiosZona
 import pe.simpac.app.dominio.Semaforo
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.dominio.ZonaAhora
+import pe.simpac.app.ui.alertas.FuentesRios
+import pe.simpac.app.ui.alertas.VacioAlertas
+import pe.simpac.app.ui.inicio.ArmadoInicio
 import pe.simpac.app.ui.mapa.TextosMapa
 
 /**
@@ -264,6 +267,82 @@ class SemaforoTest {
         val leyendo = Semaforo.zona(EntradaZona("Cajamarca", CAJAMARCA, emptyList(), null, listOf(VIGILADO), emptyList(), emptyList(), emptyList(), emptyList(), LATIDOS_OK, leyendo = true, ahoraMs = AHORA))
         assertEquals(RiosZona.PENDIENTES, leyendo.riosZona)
         assertEquals(Nivel.SIN_DATO, leyendo.nivel)
+    }
+
+    // ---- el lector de avisos de SENAMHI parado: lo medido que diria "normal" queda sin datos (nivel.test.js y
+    // vacioAlertas.test.js "avisos_sin_leer"; titular.py: una falta que afecta el nivel) ----
+
+    @Test
+    fun con_el_lector_de_avisos_parado_lo_medido_no_alcanza_para_normal() {
+        val medido = zona(lluvia = listOf(LLUVIA_CAJAMARCA))
+        assertEquals(Nivel.NORMAL, medido.nivel)
+        // la tabla de avisos no se pudo leer ("tabla", "tabla incompleta" o "migracion") o la tarea dejo de correr
+        val caidos = listOf(
+            con(latido("avisos", resumen = """{"fallas":["tabla"],"fallando_desde":"2026-12-18T08:00:00-05:00"}""")),
+            con(latido("avisos", resumen = """{"fallas":["tabla incompleta"]}""")),
+            con(latido("avisos", resumen = """{"fallas":["migracion"]}""")),
+            con(latido("avisos", ts = "2026-12-18T10:00:00-05:00")),
+        )
+        for (caido in caidos) {
+            val z = zona(lluvia = listOf(LLUVIA_CAJAMARCA), latidos = caido)
+            assertEquals(EstadoLector.FALLA, z.avisos)
+            assertEquals(Nivel.SIN_DATO, z.nivel)
+            // lo que se sabe de los rios y de la lluvia no cambia
+            assertEquals(Semaforo.fraseRios(medido), Semaforo.fraseRios(z))
+            assertEquals(medido.riosZona, z.riosZona)
+            // el chip del mapa dice por que, nunca "Normal"
+            val chip = TextosMapa.chipZona(z.nivel, "Cajamarca", Semaforo.motivoChip(z)).texto
+            assertTrue(chip, chip.startsWith("Sin datos de Cajamarca: avisos de SENAMHI sin "))
+            // el chip de alertas de Inicio (el boton de la web) no dice "Sin alertas oficiales vigentes"
+            val sinLeer = Semaforo.avisosSinLeer(z)
+            assertTrue(sinLeer != null && ArmadoInicio.textoChipAlertas(0, sinLeer, huaicos = false) == sinLeer)
+            // la lista de Alertas: los rios se revisaron (dice lo mismo que con la calma de antes) y los avisos, que no se
+            // pudieron leer; nunca "No hay alertas ni avisos oficiales vigentes"
+            val f = FuentesRios(listOf(MASHCON_HOY), caido, AHORA, null)
+            val rios = VacioAlertas.revisionRios(f, AHORA, "Cajamarca")
+            assertEquals(VacioAlertas.revisionRios(f.copy(latidos = LATIDOS_OK), AHORA, "Cajamarca"), rios)
+            val falla = VacioAlertas.fallaAvisos(caido, AHORA, AHORA)
+            assertTrue(falla != null)
+            val (titulo, texto) = VacioAlertas.textos(true, "Cajamarca", rios, falla, VacioAlertas.avisosConfirmados(caido, AHORA, AHORA))
+            assertEquals("Sin alertas registradas en tu zona", titulo)
+            assertTrue(texto, texto.startsWith(falla!!) && !texto.contains("No hay alertas ni avisos oficiales vigentes"))
+        }
+        // con solo la lluvia revisada (sin rios de ANA: Tacna), lo mismo
+        val tacna = Coord(-18.0, -70.25)
+        assertEquals(Nivel.NORMAL, zona("Tacna", caudales = listOf(MASHCON_HOY), vigilados = emptyList(), lluvia = listOf(LLUVIA_TACNA), centro = tacna).nivel)
+        assertEquals(
+            Nivel.SIN_DATO,
+            zona("Tacna", caudales = listOf(MASHCON_HOY), vigilados = emptyList(), lluvia = listOf(LLUVIA_TACNA), latidos = caidos[0], centro = tacna).nivel,
+        )
+        // ningun otro nivel cambia: con una alerta oficial sigue el nivel de la alerta
+        val alerta = listOf(AlertaActual(tipo = "caudal", referencia = "ana-mashcon", zona = "Cajamarca", nivel = "alerta"))
+        assertEquals(Nivel.ALERTA, zona(alertas = alerta, latidos = caidos[0]).nivel)
+        // sin saber si se leyeron (sin latido de la tarea de avisos) no es una falla: la calma medida sigue
+        assertEquals(Nivel.NORMAL, zona(lluvia = listOf(LLUVIA_CAJAMARCA), latidos = LATIDOS_OK.filter { it.servicio != "avisos" }).nivel)
+        // con el lector al dia, la calma de siempre y el chip de siempre
+        assertEquals("Sin alertas oficiales vigentes", ArmadoInicio.textoChipAlertas(0, Semaforo.avisosSinLeer(medido), huaicos = false))
+    }
+
+    // ---- sin la fecha del historial del pais no se dice que ANA este atrasada ----
+
+    @Test
+    fun sin_la_fecha_del_historial_del_pais_los_rios_quedan_sin_leer() {
+        // caudal_actual vacia y la consulta del historial del pais fallo sin una fecha de antes (salud.js anaDelPais)
+        fun entrada(leyendo: Boolean = false, leido: Boolean = false) = EntradaZona(
+            "Cajamarca", CAJAMARCA, emptyList(), emptyList(), listOf(VIGILADO), listOf(RioSenal("mashcon")), emptyList(), emptyList(),
+            listOf(LLUVIA_CAJAMARCA), LATIDOS_OK, respaldoPaisLeido = leido, leyendo = leyendo, ahoraMs = AHORA,
+        )
+        val z = Semaforo.zona(entrada())
+        assertFalse(z.anaAtrasada)
+        assertEquals(RiosZona.SIN_LEER, z.riosZona)
+        assertEquals(Nivel.SIN_DATO, z.nivel)
+        assertEquals("No se pudieron leer los ríos de ANA de Cajamarca: no se puede decir que los ríos estén normales.", Semaforo.fraseRios(z))
+        assertFalse(Semaforo.fraseZona(z).contains("ANA no envía"))
+        assertEquals("Sin datos de Cajamarca: ríos de ANA sin leer", TextosMapa.chipZona(z.nivel, "Cajamarca", Semaforo.motivoChip(z)).texto)
+        // mientras llega (la copia del arranque): se esta leyendo
+        assertEquals(RiosZona.PENDIENTES, Semaforo.zona(entrada(leyendo = true)).riosZona)
+        // leida y sin ninguna lectura en el historial: ANA atrasada, como siempre
+        assertTrue(Semaforo.zona(entrada(leido = true)).anaAtrasada)
     }
 
     // ---- blocker 3: el latido 'avisos' (y 'rios') decide si se puede decir "no hay avisos" ----

@@ -39,7 +39,10 @@ object Alertas {
     /** Un aviso que cubre al menos esta fraccion de las estaciones del departamento cuenta entero (backend/ingesta/titular.py). */
     const val COBERTURA_ENTERA = 0.25
 
-    /** Lo que backend/ingesta/rios.py pone en el detalle de un aviso hidrologico naranja o rojo que no dice el sentido. */
+    /**
+     * Lo que backend/ingesta/rios.py (detalle_alerta) pone en el detalle de un aviso hidrologico que no dice el sentido, de
+     * cualquier color: desde el 22-12-2026 el amarillo tambien crea su alerta, como el naranja y el rojo (_con_alerta).
+     */
     const val SIN_SENTIDO = "no indica si es crecida o descenso"
     private val COLOR_DETALLE = Regex("aviso hidrol[oó]gico (amarillo|naranja|rojo)\\b", RegexOption.IGNORE_CASE)
 
@@ -89,13 +92,13 @@ object Alertas {
 
     /**
      * El color oficial de un aviso hidrologico: el de su detalle ("SENAMHI emitió un aviso hidrológico rojo ..."), porque
-     * rios.py guarda con nivel 'aviso' los naranja y rojo que no dicen si el rio crece o baja; sin color en el
-     * detalle, el de su nivel (titular.py _color_hidro).
+     * rios.py guarda con nivel 'aviso' los que no dicen si el rio crece o baja, de cualquier color (amarillo, naranja o
+     * rojo); sin color en el detalle, el de su nivel (titular.py _color_hidro).
      */
     fun colorHidro(a: AlertaActual): String =
         COLOR_DETALLE.find(a.detalle.orEmpty())?.groupValues?.get(1)?.lowercase() ?: a.nivel?.let { COLOR_AVISO[it] } ?: "amarillo"
 
-    /** El aviso hidrologico no dice si el rio crece o baja (rios.py lo deja como "aviso" aunque sea naranja o rojo). */
+    /** El aviso hidrologico no dice si el rio crece o baja (rios.py lo deja como "aviso", sea amarillo, naranja o rojo). */
     fun hidroSinSentido(a: AlertaActual): Boolean = a.detalle.orEmpty().contains(SIN_SENTIDO, ignoreCase = true)
 
     /** Clave de una alerta de estacion (todo lo que no es un aviso por lluvias): la misma en agrupar y en contar. */
