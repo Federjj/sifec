@@ -26,6 +26,7 @@ import pe.simpac.app.data.TitularZona
 import pe.simpac.app.dominio.AvisosMapa
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.Coord
+import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.FaltaAna
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.GeoJson
@@ -34,6 +35,7 @@ import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Semaforo
 import pe.simpac.app.dominio.TablaEstaciones
 import pe.simpac.app.dominio.Tiempo
+import pe.simpac.app.dominio.TrazoRio
 import java.io.IOException
 import java.time.LocalDate
 
@@ -434,7 +436,13 @@ class ArmadoInicioTest {
         val vacio = e.medidor!!
         assertFalse(vacio.alDia)
         assertFalse(vacio.atrasada)
-        assertEquals("Estación Mashcón (ANA): sin medición reciente. Última lectura: hoy 11:00 (hace 4 h) · 0,34 m³/s", vacio.sinMedicion)
+        // como la web (textosSinMedicion): la frase y, en su linea, la ultima lectura con su edad; sin hora de "medido"
+        assertEquals("Estación Mashcón (ANA): sin medición reciente.", vacio.sinMedicion)
+        assertEquals("Última lectura: hoy 11:00 (hace 4 h) · 0,34 m³/s", vacio.ultimaLinea)
+        assertNull(vacio.cuando)
+        assertEquals(ModoMedidor.SIN_MEDICION, vacio.escala.modo)
+        // su fila vieja de caudal_actual es su ultima lectura: no se pide nada al historial
+        assertNull(e.pedirUltima)
         // con otra estacion del pais medida a las 14:00 (ANA no esta atrasada) la del Mashcon vale 30 h: de hoy, y con la
         // ingesta detenida la hora va marcada (zonaAhora.js riosDesactualizados)
         val otra = CaudalActual(
@@ -483,16 +491,16 @@ class ArmadoInicioTest {
         // el medidor, con la fecha de su propia ultima lectura y cuanto marco (lib/lenguaje.js textosSinMedicion)
         val m = e.medidor!!
         assertFalse(m.alDia)
-        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00. Última lectura: 0,34 m³/s.", m.sinMedicion)
+        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00.", m.sinMedicion)
+        assertEquals("Última lectura: 0,34 m³/s", m.ultimaLinea)
         // sin latidos ANA se juzga por la hora, como en la web y el servidor (lib/salud.js anaEnCorteLargo): el mismo corte
         val sinLatidos = ArmadoInicio.armar(datos().copy(caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-16"))), latidos = Consulta.Fallo(SIN_RED)), AHORA)
-        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00. Última lectura: 0,34 m³/s.", sinLatidos.medidor!!.sinMedicion)
+        assertEquals("Estación Mashcón (ANA): sin datos desde el 16 dic 14:00.", sinLatidos.medidor!!.sinMedicion)
+        assertEquals("Última lectura: 0,34 m³/s", sinLatidos.medidor!!.ultimaLinea)
         // fuera de un corte (San Marcos midio hoy en Cajamarca), el texto de siempre: su ultima lectura con su edad
         val sinCorte = ArmadoInicio.armar(datos().copy(caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-16"), sanMarcos(CERCA)))), AHORA)
-        assertEquals(
-            "Estación Mashcón (ANA): sin medición reciente. Última lectura: 16 dic 14:00 (hace 2 días) · 0,34 m³/s",
-            sinCorte.medidor!!.sinMedicion,
-        )
+        assertEquals("Estación Mashcón (ANA): sin medición reciente.", sinCorte.medidor!!.sinMedicion)
+        assertEquals("Última lectura: 16 dic 14:00 (hace 2 días) · 0,34 m³/s", sinCorte.medidor!!.ultimaLinea)
     }
 
     // ---- android9: la copia guardada y el aviso ----
@@ -697,6 +705,13 @@ class ArmadoInicioTest {
 
     // ---- el medidor de otro rio que el del chip de distancia (zonaAhora.js lineaOtroRio) ----
 
+    /** Un trazo de prueba (rio_cauce_mapa.cauce_lejos) con sus puntos [lon, lat]. */
+    private fun trazo(rioAna: String, coordenadas: String): TrazoRio =
+        TrazoRio.de(rioAna, JsonSifec.parseToJsonElement("""{"type":"MultiLineString","coordinates":[$coordenadas]}"""), emptyList())!!
+
+    /** El Crisnejas pasa por San Marcos (a unos 24 km del centro de Cajamarca) y sigue al este. */
+    private val TRAZO_CRISNEJAS = trazo("crisnejas", "[[-78.30,-7.20],[-78.00,-7.40],[-77.80,-7.60]]")
+
     @Test
     fun el_medidor_de_otro_rio_dice_cual_es_y_por_que() {
         val cauce = JsonSifec.parseToJsonElement("""{"type":"LineString","coordinates":[[-78.50,-7.20],[-78.50,-7.10]]}""")
@@ -705,6 +720,7 @@ class ArmadoInicioTest {
         val enAlerta = datos().copy(
             caudales = bien(listOf(MASHCON_HOY, sanMarcos(CERCA, 120.0, "alerta"))), vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList()),
             rios = bien(listOf(CRISNEJAS)), senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta"))))),
+            trazos = bien(mapOf("crisnejas" to TRAZO_CRISNEJAS)),
         )
         val e = ArmadoInicio.armar(enAlerta, AHORA)
         assertEquals("San Marcos", e.medidor?.estacion)
@@ -716,33 +732,35 @@ class ArmadoInicioTest {
         val tranquilo = ArmadoInicio.armar(datos().copy(vigilados = bien(listOf(v)), zonasVigilado = bien(emptyList())), AHORA)
         assertEquals("Mashcón", tranquilo.medidor?.estacion)
         assertNull(tranquilo.medidor?.otroRio)
-        // sin chip de distancia (el vigilado sin trazo) no hay rio del chip: sin linea
+        // el vigilado sin trazo: el chip es del Crisnejas, el mismo rio del medidor: sin linea
         assertNull(ArmadoInicio.armar(enAlerta.copy(vigilados = bien(listOf(VIGILADO))), AHORA).medidor?.otroRio)
-        // el Mashcon sin lectura de ANA: el Crisnejas es el rio con medicion mas cercano
+        // el Mashcon sin lectura de ANA (sin datos cuenta como normal) y el Crisnejas en normal: empatan y gana el vigilado
+        // (zonaAhora.js calcularZona, paso 2): su medidor va vacio y pide su ultima lectura al historial
         val sinMashcon = enAlerta.copy(caudales = bien(listOf(sanMarcos(CERCA)))).copy(
             senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos())))),
         )
-        assertEquals(
-            "El río con medición más cercano: el Crisnejas, estación San Marcos de ANA, a $aSanMarcos.",
-            ArmadoInicio.armar(sinMashcon, AHORA).medidor?.otroRio,
-        )
+        val vacio = ArmadoInicio.armar(sinMashcon, AHORA)
+        assertEquals("Mashcón", vacio.medidor?.estacion)
+        assertFalse(vacio.medidor!!.alDia)
+        assertNull(vacio.medidor?.otroRio)
+        assertEquals(PedidoUltima("Mashcón", "Mashcon"), vacio.pedirUltima)
         // el Mashcon sin datos (su ultima lectura es del 16 dic) y el Crisnejas en normal: los dos cuentan como normal y
-        // no hay "nivel más alto" que decir; el medidor queda con la linea de su estacion
+        // queda el vigilado, el rio del chip: sin linea
         val viejo = enAlerta.copy(
             caudales = bien(listOf(MASHCON_HOY.copy(fecha = "2026-12-16"), sanMarcos(CERCA))),
             senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos())))),
         )
         val conViejo = ArmadoInicio.armar(viejo, AHORA)
-        assertFalse(conViejo.medidor?.otroRio.orEmpty().startsWith("El río cercano con el nivel más alto"))
+        assertEquals("Mashcón", conViejo.medidor?.estacion)
         assertNull(conViejo.medidor?.otroRio)
     }
 
     @Test
-    fun un_rio_mas_alto_sin_medidor_no_deja_decir_el_nivel_mas_alto() {
+    fun el_rio_de_nivel_mas_alto_da_el_medidor_aunque_no_tenga_estacion_de_ana() {
         // el Mashcon (a 1,4 km) sin fila en caudal_actual; el Crisnejas en alerta en San Marcos (a 24 km), el Chonta en
         // normal a unos 10 km y el Namora, sin estacion de ANA, con un aviso hidrologico rojo de crecida de su estacion de
-        // SENAMHI Namora Bocatoma (a unos 25 km: de tu tramo). Rios.destacado elige el Namora, que no tiene medidor: el
-        // medidor pasa al Crisnejas, que no es el rio de nivel mas alto
+        // SENAMHI Namora Bocatoma (a unos 25 km: de tu tramo). El de nivel mas alto es el Namora: el medidor es el suyo,
+        // vacio, sin estacion que nombrar (zonaAhora.js calcularZona; antes pasaba al Crisnejas y callaba la linea)
         val cauce = JsonSifec.parseToJsonElement("""{"type":"LineString","coordinates":[[-78.50,-7.20],[-78.50,-7.10]]}""")
         val v = VIGILADO.copy(cauce = cauce)
         val chonta = RioCauceResumen(rio_ana = "chonta", nombre = "Río Chonta", departamento = "Cajamarca", rio = "Chonta", estaciones = listOf("Baños"))
@@ -770,13 +788,154 @@ class ArmadoInicioTest {
                     RioCauceSenal("namora", avisos_hidro = listOf(rojo)),
                 ),
             ),
+            trazos = bien(
+                mapOf(
+                    "crisnejas" to TRAZO_CRISNEJAS,
+                    "chonta" to trazo("chonta", "[[-78.42,-7.15],[-78.40,-7.20]]"),
+                    "namora" to trazo("namora", "[[-78.29,-7.24],[-78.25,-7.30]]"),
+                ),
+            ),
         )
         val e = ArmadoInicio.armar(d, AHORA)
-        assertEquals("San Marcos", e.medidor?.estacion)
-        assertNull(e.medidor?.otroRio)
-        // sin el aviso del Namora, el Crisnejas si es el de nivel mas alto
+        val m = e.medidor!!
+        assertEquals("Río Namora", m.rio)
+        assertNull(m.estacion)
+        assertFalse(m.alDia)
+        assertEquals("ANA no tiene una medición reciente de esta estación.", m.sinMedicion)
+        assertNull(m.ultimaLinea)
+        assertEquals("El río cercano con el nivel más alto: el Namora.", m.otroRio)
+        // su ultima lectura se pide al historial por su rio (no tiene estaciones en su lista)
+        assertEquals(PedidoUltima(null, "Namora"), e.pedirUltima)
+        // la linea "Cuenca:" dice por que es el de nivel mas alto: su aviso rojo de crecida, sin lectura que diga si es caudal
+        // o nivel, con su enlace (zonaRio.js notaCuenca con conHidro; MedidorCaudal.jsx "Ver el aviso de SENAMHI")
+        assertEquals("Cuenca: aviso hidrológico rojo de SENAMHI para el río; el río puede subir.", m.cuenca)
+        assertEquals("https://www.senamhi.gob.pe/aviso-950", m.urlCuenca)
+        // sin el aviso del Namora (sin estacion ni lecturas: no puede dar el medidor), el Crisnejas es el de nivel mas alto
         val sinAviso = d.copy(senalesRios = bien(listOf(RioCauceSenal("crisnejas", listOf(lecturaSanMarcos(120.0, "alerta"))), RioCauceSenal("chonta", listOf(lecturaBanos)), RioCauceSenal("namora"))))
-        assertTrue(ArmadoInicio.armar(sinAviso, AHORA).medidor?.otroRio.orEmpty().startsWith("El río cercano con el nivel más alto: el Crisnejas"))
+        val conCrisnejas = ArmadoInicio.armar(sinAviso, AHORA).medidor!!
+        assertEquals("San Marcos", conCrisnejas.estacion)
+        assertTrue(conCrisnejas.otroRio.orEmpty().startsWith("El río cercano con el nivel más alto: el Crisnejas, estación San Marcos de ANA, a "))
+    }
+
+    @Test
+    fun sin_caudal_actual_leido_el_medidor_sale_vacio_y_pide_su_ultima_lectura() {
+        // caudal_actual agoto su tiempo sin copia y lo demas llego: hay rio principal (el Mashcon), asi que hay medidor,
+        // vacio, y su ultima lectura se pide igual al historial (zonaAhora.js calcularZona, paso 10)
+        val d = datos().copy(caudales = Consulta.Fallo(SIN_RED), zonasVigilado = bien(emptyList()))
+        val e = ArmadoInicio.armar(d, AHORA)
+        val m = e.medidor!!
+        assertEquals("Mashcón", m.estacion)
+        assertFalse(m.alDia)
+        assertEquals("Estación Mashcón (ANA): sin medición reciente.", m.sinMedicion)
+        assertEquals(PedidoUltima("Mashcón", "Mashcon"), e.pedirUltima)
+        // la frase ya dice que no se pudieron leer los rios de ANA: sin la nota de la medicion (zonaAhora.js titularDiceRio)
+        assertTrue(e.frase.orEmpty().contains("no se pudieron leer los ríos de ANA"))
+        assertTrue(e.notasDistancias.isEmpty())
+        // con una alerta oficial en la frase, la nota de la web dice que la medicion no se pudo consultar
+        val aviso = AlertaActual(tipo = "aviso", referencia = "530", zona = "Cajamarca", nivel = "aviso", ts = "2026-12-18T14:00:00-05:00", hasta = "2026-12-19T14:00:00-05:00")
+        val conAviso = ArmadoInicio.armar(d.copy(alertas = bien(listOf(aviso))), AHORA)
+        assertEquals("Mashcón", conAviso.medidor?.estacion)
+        assertEquals(listOf("No se pudo consultar la medición de ANA. Revisa tu conexión."), conAviso.notasDistancias)
+        // con caudal_actual leido, nada de eso
+        assertTrue(ArmadoInicio.armar(datos().copy(alertas = bien(listOf(aviso)), zonasVigilado = bien(emptyList())), AHORA).notasDistancias.isEmpty())
+    }
+
+    @Test
+    fun el_chip_de_alertas_cuenta_cada_aviso_una_vez_como_la_frase_y_la_pestana_alertas() {
+        // Huancavelica el 23 dic: el aviso N.º 529 cubre el departamento en naranja y en amarillo (dos filas con la misma
+        // referencia) y otro aviso de 24 h en amarillo: 3 filas, 2 avisos (zonaAhora.js contar; Alertas > Mi zona dice 2)
+        fun aviso(ref: String, nivel: String) = AlertaActual(
+            tipo = "aviso", referencia = ref, zona = "Huancavelica", nivel = nivel, ts = "2026-12-23T06:00:00-05:00", hasta = "2026-12-24T06:00:00-05:00",
+        )
+        val filas = listOf(aviso("529", "alerta"), aviso("529 ", "aviso"), aviso("531", "aviso"))
+        assertEquals("2 alertas oficiales", ArmadoInicio.chipAlertas(filas, null, huaicos = false))
+        assertEquals("1 alerta oficial", ArmadoInicio.chipAlertas(filas.take(2), null, huaicos = false))
+        // una estacion con dos filas cuenta una; la lluvia medida no cuenta
+        val sauzal = AlertaActual(tipo = "caudal", referencia = "Sauzal (Chicama)", zona = "Huancavelica", nivel = "alerta", ts = "2026-12-23T06:00:00-05:00")
+        val lluvia = AlertaActual(tipo = "lluvia", referencia = "Lircay", zona = "Huancavelica", nivel = "aviso", ts = "2026-12-23T06:00:00-05:00")
+        assertEquals("3 alertas oficiales", ArmadoInicio.chipAlertas(filas + sauzal + sauzal.copy(nivel = "emergencia") + lluvia, null, huaicos = false))
+        assertEquals("Sin alertas oficiales vigentes", ArmadoInicio.chipAlertas(listOf(lluvia), null, huaicos = false))
+    }
+
+    /** Sauzal, la unica estacion de ANA del Chicama: a unos 65 km del centro de Cajamarca, en La Libertad, en alerta hoy. */
+    private val SAUZAL = CaudalActual(
+        estacion = "Sauzal", rio = "Chicama", departamento = "La Libertad", fecha = "2026-12-18", hora = "14:00",
+        valor = 120.0, unidad = "m3/s", umbral_alerta = 100.0, umbral_emergencia = 150.0, estado = "alerta", lat = -7.60, lon = -78.90,
+    )
+    private val CHICAMA = RioCauceResumen(rio_ana = "chicama", nombre = "Río Chicama", departamento = "La Libertad", rio = "Chicama", estaciones = listOf("Sauzal"))
+
+    @Test
+    fun la_alerta_lejana_del_rio_del_medidor_tambien_sube_la_zona() {
+        // Cajamarca con el Mashcon medido hoy en normal y sin alertas. El Chicama pasa a unos 10 km y su unica estacion de
+        // ANA, Sauzal, queda a unos 65 km en otro departamento, en alerta (ni alerta_actual de Cajamarca la trae). El medidor
+        // es el del Chicama, en rojo (PrincipalZona.acotarLejana: "atentos"); la zona dice lo mismo que la web
+        // (zonaAhora.js titularCorto, paso 5): "aviso", nunca "Normal" bajo un medidor en rojo
+        val d = datos().copy(
+            caudales = bien(listOf(MASHCON_HOY, SAUZAL)), zonasVigilado = bien(emptyList()),
+            rios = bien(listOf(CHICAMA)), senalesRios = bien(emptyList()),
+            trazos = bien(mapOf("chicama" to trazo("chicama", "[[-78.52,-7.25],[-78.70,-7.40],[-78.90,-7.60]]"))),
+        )
+        val e = ArmadoInicio.armar(d, AHORA)
+        val m = e.medidor!!
+        assertEquals("Río Chicama", m.rio)
+        assertEquals("Sauzal", m.estacion)
+        assertTrue(m.alDia)
+        assertEquals(EstadoCauce.ALERTA, m.texto?.estado)
+        val aSauzal = Geo.distanciaTexto(Geo.distanciaKm(CENTRO.lat, CENTRO.lon, -7.60, -78.90))
+        assertEquals(Nivel.AVISO, e.nivel)
+        assertEquals("Río Chicama: está en alerta en Sauzal (a $aSauzal), según ANA.", e.frase)
+        // el chip del mapa sale de la misma zona (Semaforo.zona): el mismo nivel
+        // un rio del departamento con la misma estacion lejana: igual, con su fila de senales (entra en los aportes de la
+        // zona) y sin ella (esa consulta no la trajo: se calcula como uno de afuera)
+        val delDepto = ArmadoInicio.armar(
+            d.copy(rios = bien(listOf(CHICAMA.copy(departamento = "Cajamarca"))), senalesRios = bien(listOf(RioCauceSenal("chicama")))), AHORA,
+        )
+        assertEquals("Río Chicama", delDepto.medidor?.rio)
+        assertEquals(Nivel.AVISO, delDepto.nivel)
+        assertEquals("Río Chicama: está en alerta en Sauzal (a $aSauzal), según ANA.", delDepto.frase)
+        val sinSuFila = ArmadoInicio.armar(d.copy(rios = bien(listOf(CHICAMA.copy(departamento = "Cajamarca")))), AHORA)
+        assertEquals("Río Chicama", sinSuFila.medidor?.rio)
+        assertEquals(Nivel.AVISO, sinSuFila.nivel)
+        assertEquals("Río Chicama: está en alerta en Sauzal (a $aSauzal), según ANA.", sinSuFila.frase)
+        // en emergencia, lo dice; sigue siendo "aviso" (no es tu tramo)
+        val emergencia = d.copy(caudales = bien(listOf(MASHCON_HOY, SAUZAL.copy(valor = 160.0, estado = "emergencia"))))
+        val enEmergencia = ArmadoInicio.armar(emergencia, AHORA)
+        assertEquals(Nivel.AVISO, enEmergencia.nivel)
+        assertEquals("Río Chicama: está en emergencia en Sauzal (a $aSauzal), según ANA.", enEmergencia.frase)
+        // con su trazo a mas de 30 km no es tu rio ni da el medidor: su estacion lejana no sube nada (alerta_actual la trae
+        // en su departamento)
+        val lejos = ArmadoInicio.armar(d.copy(trazos = bien(mapOf("chicama" to trazo("chicama", "[[-78.80,-7.50],[-78.90,-7.60]]")))), AHORA)
+        assertEquals("Mashcón", lejos.medidor?.estacion)
+        assertEquals(Nivel.NORMAL, lejos.nivel)
+        // en normal, la estacion lejana no dice nada de tu tramo
+        val normal = ArmadoInicio.armar(d.copy(caudales = bien(listOf(MASHCON_HOY, SAUZAL.copy(valor = 50.0, estado = "normal")))), AHORA)
+        assertEquals(Nivel.NORMAL, normal.nivel)
+    }
+
+    @Test
+    fun la_estacion_suelta_del_medidor_sube_la_zona_como_un_rio() {
+        // sin rio a 30 km o menos, la estacion de ANA sin trazo a 15 km o menos da el medidor (zonaAhora.js calcularZona,
+        // paso 3); en alerta y de otro departamento (alerta_actual de Cajamarca no la trae), sube la zona como un rio
+        val llanguat = CaudalActual(
+            estacion = "Llanguat", rio = "Cajamarquino", departamento = "La Libertad", fecha = "2026-12-18", hora = "14:00",
+            valor = 30.0, unidad = "m3/s", umbral_alerta = 25.0, umbral_emergencia = 40.0, estado = "alerta", lat = -7.20, lon = -78.45,
+        )
+        val d = datos().copy(
+            caudales = bien(listOf(MASHCON_HOY, llanguat)), vigilados = bien(emptyList()), senalesVigilados = bien(emptyList()),
+            rios = bien(emptyList()), senalesRios = bien(emptyList()), trazos = bien(emptyMap()),
+        )
+        val e = ArmadoInicio.armar(d, AHORA)
+        assertEquals("Río Cajamarquino", e.medidor?.rio)
+        assertEquals(Nivel.ALERTA, e.nivel)
+        assertEquals("Río Cajamarquino: el río pasó su nivel de alerta (ANA), en Llanguat, a ${km(Coord(-7.20, -78.45))}.", e.frase)
+        // en normal no sube nada
+        val normal = ArmadoInicio.armar(d.copy(caudales = bien(listOf(MASHCON_HOY, llanguat.copy(valor = 5.0, estado = "normal")))), AHORA)
+        assertEquals("Río Cajamarquino", normal.medidor?.rio)
+        assertEquals(Nivel.NORMAL, normal.nivel)
+        // sin los trazos leidos no se sabe si es suelta: ni medidor ni aporte
+        val sinTrazos = ArmadoInicio.armar(d.copy(trazos = Consulta.NoPedida), AHORA)
+        assertNull(sinTrazos.medidor)
+        assertEquals(Nivel.NORMAL, sinTrazos.nivel)
     }
 
     // ---- android7: distancias y lluvia cercana ----

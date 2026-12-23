@@ -1,6 +1,7 @@
 package pe.simpac.app.ui.inicio
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -84,7 +85,7 @@ class AnaTelefonoInicioTest {
     /** Todo lo que la tarjeta y las fuentes dicen de los rios y de ANA. */
     private fun textos(e: EstadoInicio): List<String> = listOfNotNull(
         e.frase, e.fraseDetalle, e.lineaRios, e.avisoRios, e.notaAna, e.notaRios, e.detalleDestacado, e.metaDestacado,
-        e.medidor?.sinMedicion, e.titular?.titular_corto?.takeIf { e.titularUsable }, e.detalleResumen,
+        e.medidor?.sinMedicion, e.medidor?.ultimaLinea, e.titular?.titular_corto?.takeIf { e.titularUsable }, e.detalleResumen,
     ) + e.fuentes.map { "${it.nombre}: ${it.hora}" } + e.avisos + e.rios.map { it.texto }
 
     @Test
@@ -93,8 +94,8 @@ class AnaTelefonoInicioTest {
         // el Mashcon con su lectura de las 18:00: 2,83 m3/s, normal
         assertEquals(Nivel.NORMAL, e.nivel)
         val m = e.medidor!!
-        assertEquals("Mashcón", m.lectura.estacion)
-        assertEquals("2,83", Cauces.cifra(m.lectura.valor!!))
+        assertEquals("Mashcón", m.lectura!!.estacion)
+        assertEquals("2,83", Cauces.cifra(m.lectura!!.valor!!))
         assertTrue(m.alDia)
         assertFalse(m.atrasada)
         assertEquals("hoy 18:00", m.cuando)
@@ -288,8 +289,13 @@ class AnaTelefonoInicioTest {
         val ana = CompletableDeferred<CaudalesAna?>()
         val publicada = servidor().copy(trazosPendientes = true, anaPendiente = true)
         val aplicados = Channel<DatosInicio>(Channel.UNLIMITED)
-        val trabajo = launch { InicioViewModel.completarCon(publicada, trazos, null, ana) { aplicados.send(it); true } }
-        // ANA llega despues de publicar y antes que los trazos: se aplica enseguida
+        // completar ya esta esperando las dos (UNDISPATCHED: corre hasta suspenderse en esperarLoPrimero) cuando llega ANA
+        val trabajo = launch(start = CoroutineStart.UNDISPATCHED) {
+            InicioViewModel.completarCon(publicada, trazos, null, ana) { aplicados.send(it); true }
+        }
+        assertTrue(aplicados.isEmpty)
+        assertTrue(trabajo.isActive)
+        // ANA llega despues de publicar y antes que los trazos: se aplica enseguida, sin esperarlos
         ana.complete(LEYO)
         val primero = withTimeout(5_000) { aplicados.receive() }
         assertFalse(primero.anaPendiente)
@@ -308,6 +314,49 @@ class AnaTelefonoInicioTest {
         val corta = launch { InicioViewModel.completarCon(publicada, otraVez, null, CompletableDeferred(LEYO)) { veces++; false } }
         withTimeout(5_000) { corta.join() }
         assertEquals(1, veces)
+    }
+
+    @Test
+    fun una_carga_con_solo_ana_en_camino_sigue_hasta_aplicarla() = runBlocking {
+        // los trazos y la tabla ya llegaron y ANA no: la carga sigue (InicioViewModel.cargar lanza completar con quedaPendiente)
+        val soloAna = servidor().copy(anaPendiente = true)
+        assertTrue(InicioViewModel.quedaPendiente(soloAna))
+        assertFalse(InicioViewModel.quedaPendiente(servidor()))
+        assertTrue(InicioViewModel.quedaPendiente(servidor().copy(trazosPendientes = true)))
+        assertTrue(InicioViewModel.quedaPendiente(servidor().copy(estacionesPendientes = true)))
+        assertTrue(InicioViewModel.quedaPendiente(servidor().copy(zonasCercanoPendiente = true)))
+        // la ultima lectura del historial del medidor en camino tambien (MedidorZonaTest)
+        assertTrue(InicioViewModel.quedaPendiente(servidor().copy(ultimaPendiente = true)))
+        val ana = CompletableDeferred<CaudalesAna?>()
+        val listos = CompletableDeferred(Consulta.Bien(Resultado(emptyMap<String, TrazoRio>(), AHORA, false)))
+        val aplicados = Channel<DatosInicio>(Channel.UNLIMITED)
+        val trabajo = launch(start = CoroutineStart.UNDISPATCHED) {
+            InicioViewModel.completarCon(soloAna, listos, null, ana) { aplicados.send(it); true }
+        }
+        assertTrue(aplicados.isEmpty)
+        ana.complete(LEYO)
+        val llego = withTimeout(5_000) { aplicados.receive() }
+        assertFalse(InicioViewModel.quedaPendiente(llego))
+        assertSame(LEYO, llego.anaDirecta)
+        withTimeout(5_000) { trabajo.join() }
+        assertTrue(aplicados.isEmpty)
+    }
+
+    @Test
+    fun al_cambiar_a_una_zona_sin_copia_la_recarga_usa_la_ultima_lectura_publicada() {
+        // Inicio estaba en Cajamarca con la union; se elige un departamento sin copia: lo publicado queda en null y la
+        // carga nueva, con la lectura de ANA en camino, se arma con la ultima lectura que se publico (el reporte es del pais)
+        val recarga = servidor().copy(anaPendiente = true)
+        val conPantalla = InicioViewModel.conAnaPublicada(recarga, conTelefono(servidor(), LEYO))
+        val sinPantalla = InicioViewModel.conAnaPublicada(recarga, null, LEYO)
+        assertTrue(sinPantalla.anaPendiente)
+        assertEquals(conPantalla, sinPantalla)
+        assertEquals(ArmadoInicio.armar(conTelefono(servidor(), LEYO), AHORA), ArmadoInicio.armar(sinPantalla, AHORA))
+        // la de la pantalla va antes que la ultima publicada
+        val masNueva = InicioViewModel.conAnaPublicada(recarga, conTelefono(servidor(), LEYO_DESPUES), LEYO)
+        assertSame(LEYO_DESPUES.lectura, masNueva.anaDirecta?.lectura)
+        // sin ninguna lectura anterior, tal cual
+        assertSame(recarga, InicioViewModel.conAnaPublicada(recarga, null, null))
     }
 
     @Test

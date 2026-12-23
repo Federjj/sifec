@@ -13,6 +13,7 @@ import pe.simpac.app.data.PronosticoVigente
 import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioCauceResumen
 import pe.simpac.app.data.RioCauceSenal
+import pe.simpac.app.data.RioCauceZonaMapa
 import pe.simpac.app.data.RioSenal
 import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.data.RioZonaMapa
@@ -117,6 +118,16 @@ data class DatosInicio(
     /** Esa tabla aun no llega: un aviso que no se puede ubicar de otra forma espera y la zona no afirma calma. */
     val estacionesPendientes: Boolean = false,
     val zonasVigilado: Consulta<List<RioZonaMapa>> = Consulta.NoPedida,
+    /**
+     * Las zonas estimadas con el relieve del rio del pais mas cercano (rio_cauce_zona_mapa de `idZonasCercano`:
+     * Repositorio.zonasCauces), pedidas en un segundo paso, cuando ya se sabe cual es (InicioViewModel): mientras no
+     * llegan no se dice nada de su zona; si fallan, la nota de la web. Solo valen si `idZonasCercano` es el rio del chip.
+     */
+    val zonasCercano: Consulta<List<RioCauceZonaMapa>> = Consulta.NoPedida,
+    /** El rio (rio_ana) de esas zonas. */
+    val idZonasCercano: String? = null,
+    /** Esas zonas siguen en camino: Inicio ya se publico y se vuelve a armar cuando llegan. */
+    val zonasCercanoPendiente: Boolean = false,
     val pronostico: Consulta<List<PronosticoVigente>> = Consulta.NoPedida,
     val snapshot: Consulta<Snapshot> = Consulta.NoPedida,
     val lluvia: Consulta<List<LluviaSenamhiActual>> = Consulta.NoPedida,
@@ -156,7 +167,28 @@ data class DatosInicio(
      * servidor y se vuelve a armar cuando llega.
      */
     val anaPendiente: Boolean = false,
+    /**
+     * La ultima lectura del historial (lectura_caudal) del rio del medidor sin lectura en caudal_actual
+     * (EstadoInicio.pedirUltima), pedida en un segundo paso que no frena la primera pintura (InicioViewModel.completar):
+     * una fila (vigilado o estacion) o la ultima de cada estacion del rio (con trazo). Vale solo para `claveUltima`.
+     */
+    val ultimaMedidor: Consulta<List<CaudalActual>> = Consulta.NoPedida,
+    /** De que pedido es `ultimaMedidor` (PedidoUltima.clave): una respuesta de otro rio no se usa. */
+    val claveUltima: String? = null,
+    /** La consulta de `ultimaMedidor` sigue en camino. */
+    val ultimaPendiente: Boolean = false,
 )
+
+/**
+ * Lo que pide el medidor de Inicio al historial de ANA cuando su rio no tiene lectura en caudal_actual (zonaAhora.js
+ * calcularZona `medidor.pedir`): de un rio con trazo, la ultima de cada una de sus estaciones (`rio` como lo escribe ANA y
+ * las `estaciones` de su trazo: Repositorio.ultimasLecturasRio); de un vigilado o una estacion, la ultima de su
+ * `estacion` (Repositorio.ultimaLecturaDeEstacion; `rio` desempata estaciones del mismo nombre).
+ */
+data class PedidoUltima(val estacion: String?, val rio: String?, val estaciones: List<String> = emptyList()) {
+    /** Como la web (useZonaAhora clavePedido): "rio:Mantaro" o "Mashcón|Mashcon". */
+    val clave: String get() = if (rio != null && estacion == null) "rio:$rio" else "${estacion.orEmpty()}|${rio.orEmpty()}"
+}
 
 /**
  * El aviso de huaicos de SENAMHI en Inicio (quebrada_en), aparte del nivel de la zona. Guarda la fila tal cual llego y
@@ -276,15 +308,17 @@ data class QuebradaInicio(
 }
 
 /**
- * El medidor de la estacion de ANA que corresponde a la zona (la del rio del chip, la mas cercana con nivel
- * de alerta: Cauces.lecturaParaOrigen). `alDia` = midio en las ultimas 30 h; si no, el medidor va en gris y
- * dice que es la ultima medicion conocida.
+ * El medidor de la estacion de ANA del rio principal de la zona (PrincipalZona: el de nivel mas alto a LEJOS_M o menos o,
+ * sin ninguno, la estacion suelta; su estacion, la mas cercana con nivel de alerta: Cauces.lecturaParaOrigen). `alDia` =
+ * midio dentro de la ventana de la zona (30 h; 3 h con ANA atrasada); si no, el medidor va vacio, en gris, y dice desde
+ * cuando no mide (la web: MedidorCaudal). `estacion`: null si no se sabe cual (un rio sin estaciones en su lista);
+ * `lectura` y `texto`: null si su rio no tiene una fila en caudal_actual (con la ultima del historial en `ultimaLinea`).
  */
 data class MedidorInicio(
     val rio: String,
-    val estacion: String,
-    val lectura: CaudalActual,
-    val texto: TextoRio,
+    val estacion: String?,
+    val lectura: CaudalActual?,
+    val texto: TextoRio?,
     val escala: EscalaMedidor,
     val alDia: Boolean,
     val km: Double?,
@@ -294,29 +328,52 @@ data class MedidorInicio(
      * al dia, o el worker entero): la hora va marcada.
      */
     val atrasada: Boolean = false,
-    /** Sin medicion al dia, lo que dice el medidor (en un corte largo de ANA, la estacion con la fecha de su ultima lectura). */
+    /**
+     * Sin medicion al dia, lo que dice el medidor (lenguaje.js textosSinMedicion): "Estación Mashcón (ANA): sin medición
+     * reciente." o, en un corte largo de ANA, "Estación Mashcón (ANA): sin datos desde el 18 dic 18:00.".
+     */
     val sinMedicion: String? = null,
+    /**
+     * Sin medicion al dia, la linea de su ultima lectura, aparte ("Última lectura: hoy 08:00 (hace 7 h) · 0,34 m³/s"; en un
+     * corte largo, "Última lectura: 2,83 m³/s": la fecha ya va en `sinMedicion`). null si no se sabe (todavia no llega o
+     * fallo la consulta del historial: no se inventa).
+     */
+    val ultimaLinea: String? = null,
     /**
      * El medidor es de otro rio que el del chip de distancia: la linea que dice cual es y por que, en lugar de la de la
      * estacion ("El río cercano con el nivel más alto: el Crisnejas, estación San Marcos de ANA, a 24 km."; OtroRio.linea).
      */
     val otroRio: String? = null,
     /**
-     * La linea "Cuenca:" con el aviso hidrologico de su rio que todavia no rige ("Cuenca: desde las 18:00, aviso
-     * hidrológico naranja de SENAMHI para el río."; ArmadoInicio.lineaCuencaProximo). No cambia el color del medidor.
+     * La linea "Cuenca:" con el aviso hidrologico vigente de su rio y el que todavia no rige (zonaRio.js notaCuenca con
+     * conHidro: "Cuenca: aviso hidrológico rojo de SENAMHI para el río; el río puede subir. Desde las 18:00, aviso
+     * hidrológico naranja de SENAMHI para el río."; ArmadoInicio.cuencaMedidor). No cambia el color del medidor.
      */
     val cuenca: String? = null,
+    /** El enlace de esa linea ("Ver el aviso de SENAMHI"): el del aviso vigente o, sin el, el del que viene; solo https. */
+    val urlCuenca: String? = null,
 )
 
 /** La estacion de lluvia de SENAMHI mas cercana (lluvia_senamhi_actual) en palabras. */
 data class LluviaCerca(val texto: String, val referencia: String?, val cuando: String?)
 
 /**
- * Un chip de distancia al rio vigilado o a su zona; `nivel` solo cuando el chip dice un peligro (dentro de la zona, con
+ * Un chip de distancia al rio mas cercano o a su zona; `nivel` solo cuando el chip dice un peligro (dentro de la zona, con
  * aviso o mas). `dentro`: el chip dice que estas dentro de la zona; sin peligro va con un relleno neutro, nunca en verde
- * (zonaAhora.js chipsDistancia `dentro`, TuZona).
+ * (zonaAhora.js chipsDistancia `dentro`, TuZona). `punteado`: dice lo que falta (sin mapa de zonas, de otro tramo, sin
+ * estacion de medicion): borde punteado y sin color (zonaAhora.js chipSinZonas `punteado`).
  */
-data class ChipDistancia(val texto: String, val nivel: Nivel? = null, val dentro: Boolean = false)
+data class ChipDistancia(val texto: String, val nivel: Nivel? = null, val dentro: Boolean = false, val punteado: Boolean = false)
+
+/**
+ * Un rio cerca de la zona (zonaAhora.js candidatosZona): `id`, el del vigilado o el rio_ana del trazo; `nombre`, como se
+ * lo nombra ("Río Rímac"); `metros`, de la zona a su cauce; `trazado`, un rio del pais con trazo de ANA; `soloTrazo`, ese
+ * trazo no tiene estaciones de ANA ni de SENAMHI, lecturas ni avisos (no sabe nada del agua).
+ */
+data class RioCerca(val id: String, val nombre: String, val metros: Double, val trazado: Boolean = false, val soloTrazo: Boolean = false)
+
+/** El rio mas cercano de todos (vigilados y del pais) y los del pais a LEJOS_M o menos, del mas cercano al mas lejano. */
+data class RiosCerca(val cercano: RioCerca?, val trazados: List<RioCerca>)
 
 /** Todo lo que pinta la pantalla Inicio. Es un dato puro: la prueba de Compose lo arma a mano. */
 data class EstadoInicio(
@@ -377,8 +434,23 @@ data class EstadoInicio(
     /** rio_cauce_mapa y caudal_actual respondieron (en la copia del arranque pueden faltar: la seccion dice "cargando"). */
     val riosLeidos: Boolean = true,
     val medidor: MedidorInicio? = null,
+    /**
+     * El rio del medidor no tiene una lectura en caudal_actual ni se sabe su ultima: lo que hay que pedir al historial
+     * (InicioViewModel lo pide sin frenar la primera pintura y vuelve a armar). null si no hace falta.
+     */
+    val pedirUltima: PedidoUltima? = null,
     val distancias: List<ChipDistancia> = emptyList(),
     val origenDistancias: String? = null,
+    /**
+     * Lo que fallo y deja los chips de distancia a medias, con el texto de la web: "No se pudo consultar la zona que
+     * podría inundarse del río Rímac."; sin los trazos y sin medidor, "No se pudo consultar los ríos cercanos: falta la
+     * distancia al río y su medidor. Revisa tu conexión.".
+     */
+    val notasDistancias: List<String> = emptyList(),
+    /** El rio mas cercano de todos, el de los chips de distancia (null sin ninguno medido). */
+    val rioCercano: RioCerca? = null,
+    /** Los rios del pais con trazo a LEJOS_M o menos, del mas cercano al mas lejano, con sus metros. */
+    val riosCerca: List<RioCerca> = emptyList(),
     val lluvia: LluviaCerca? = null,
     val enfen: ComunicadoEnfen? = null,
     val errorApi: String? = null,
@@ -415,8 +487,10 @@ data class EstadoInicio(
      */
     val avisosSinLeer: String? = null,
     /**
-     * Lo que marca la red hidrometrica de SENAMHI en el departamento ("SENAMHI marca en naranja su estación Huallape, del
-     * río Chinchipe"), si el texto de la zona no lo dice ya; nunca sube el nivel (chip aparte).
+     * Lo que marca la red hidrometrica de SENAMHI (zonaAhora.js, chip "senamhi"): en tu rio, siempre ("SENAMHI marca en
+     * amarillo su estación Mashcón, del río Mashcón"); si tu rio no marca nada, en el departamento ("SENAMHI marca en
+     * naranja su estación Huallape, del río Chinchipe"), si el texto de la zona no lo dice ya. Nunca sube el nivel (chip
+     * aparte).
      */
     val marcaSenamhi: String? = null,
     /** La nota del corte largo de ANA ("Los caudales de ANA no llegan a SIFEC desde el 19 dic."), si el texto no lo dice ya. */

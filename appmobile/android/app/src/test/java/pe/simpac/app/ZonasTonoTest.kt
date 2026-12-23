@@ -207,6 +207,7 @@ class ZonasTonoTest {
         val capas = Capa.entries.map { it.etiqueta }
         fun nombradas(lineas: List<String>) = Regex("capa «([^»]+)»").findAll(lineas.joinToString(" ")).map { it.groupValues[1] }.toList()
         assertTrue(nombradas(listOf(TextosGris.VER_AVISOS)).single() in capas)
+        assertTrue(nombradas(listOf(TextosGris.VER_SENAMHI)).single() in capas)
         for (estaciones in listOf(SOLO_SENAMHI, HUALLAGA, ICHU, JEQUETEPEQUE, EstacionesTrazo(emptyList(), null))) {
             val l = Cauces.lineasGris(estaciones, zonaDe(emptyList()), null, ahoraMs = AHORA).lineas
             assertTrue(l.toString(), nombradas(l).isNotEmpty() && nombradas(l).all { it in capas })
@@ -300,10 +301,11 @@ class ZonasTonoTest {
         )
         // nunca en azul: no hay `normal`
         assertEquals(TonoZona.SIN_DATO, Cauces.tonoZona(zonaDe(emptyList()), DeZona(null, null, null, lejos = normal.normal)))
-        // va despues del motivo; ninguna linea manda a una capa de estaciones de SENAMHI con lo que miden (la app no la tiene)
+        // va despues del motivo y, como ya dice lo que marca su estacion, no manda ademas a la capa «Estaciones de SENAMHI
+        // (ríos)» (lib/cauces.js lineasGris)
         val l = Cauces.lineasGris(SOLO_SENAMHI, zonaDe(emptyList()), null, senamhi = propia, ahoraMs = AHORA)
         assertEquals(Cauces.lineaSenamhiGris(propia), l.lineas[1])
-        assertFalse(l.lineas.toString(), l.lineas.any { it.contains("Estaciones de SENAMHI") })
+        assertFalse(l.lineas.toString(), TextosGris.VER_SENAMHI in l.lineas)
     }
 
     // ---------- por que una zona va en gris ----------
@@ -336,7 +338,7 @@ class ZonasTonoTest {
         // ningun texto de una zona en gris dice "sin señales" ni "normal"
         listOf(
             TextosGris.SIN_ESTACION, TextosGris.SIN_ESTACION_ANA, TextosGris.SIN_MEDICION, TextosGris.SIN_UMBRAL, TextosGris.POR_ESO,
-            TextosGris.POR_ESO_NO_SABEMOS, TextosGris.VER_AVISOS, TextosGris.NO_ES_ALERTA,
+            TextosGris.POR_ESO_NO_SABEMOS, TextosGris.VER_AVISOS, TextosGris.NO_ES_ALERTA, TextosGris.VER_SENAMHI,
         ).forEach { sinCalma(it) }
     }
 
@@ -367,9 +369,19 @@ class ZonasTonoTest {
         assertEquals(3, l.lineas.size)
         assertTrue(l.lineas[1], l.lineas[1].startsWith("ANA no tiene una medición reciente de la estación de este río: la última es "))
         assertNull(l.url)
-        // solo SENAMHI y nada que decir de su estacion: la app no tiene la capa «Estaciones de SENAMHI (ríos)» de la web
-        // (no hay donde ver lo que mide), asi que despues del motivo va adonde mirar
-        assertEquals(TextosGris.VER_AVISOS, Cauces.lineasGris(SOLO_SENAMHI, zonaDe(emptyList()), null, ahoraMs = AHORA).lineas[1])
+        // solo SENAMHI y nada que decir de su estacion: despues del motivo, que lo que mide esta en la capa «Estaciones de
+        // SENAMHI (ríos)» y adonde mirar, en el orden de la web (lib/cauces.js lineasGris)
+        assertEquals("Lo que mide su estación de SENAMHI está en la capa «Estaciones de SENAMHI (ríos)».", TextosGris.VER_SENAMHI)
+        assertEquals(
+            listOf(Cauces.motivoGris(SOLO_SENAMHI, zonaDe(emptyList()), null).texto, TextosGris.VER_SENAMHI, TextosGris.VER_AVISOS),
+            Cauces.lineasGris(SOLO_SENAMHI, zonaDe(emptyList()), null, ahoraMs = AHORA).lineas,
+        )
+        // sin saber si el trazo tiene estacion de SENAMHI (no se pudo leer) no se dice que la tiene; con estacion de ANA o sin
+        // ninguna, tampoco
+        for (e in listOf(EstacionesTrazo(emptyList(), null), HUALLAGA, ICHU, JEQUETEPEQUE)) {
+            val lineas = Cauces.lineasGris(e, zonaDe(emptyList()), null, ahoraMs = AHORA).lineas
+            assertFalse("$e: $lineas", TextosGris.VER_SENAMHI in lineas)
+        }
         // un aviso de lluvia que rige manana no pinta la zona, pero se dice, con su enlace
         val manana = AvisoLluviaSenal(tipo = "lluvia24h", numero = 7, nivel = 3, en_curso = false, inicio = "2026-10-15T05:00:00Z", fin = "2026-10-16T05:00:00Z", url = null)
         val conManana = Cauces.estadoRio(emptyList(), avisosLluvia = listOf(manana), ahoraMs = AHORA)

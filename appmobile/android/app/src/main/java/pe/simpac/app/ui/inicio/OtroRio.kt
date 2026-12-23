@@ -42,10 +42,8 @@ object OtroRio {
      *    de ANA más cercano: ..." (o "El río más cercano con aviso hidrológico de SENAMHI: ..." si no tiene estacion y lo
      *    eligio su aviso);
      *  - un vigilado al que los trazos mas cercanos empatan en nivel: "El río vigilado más cercano: ...";
-     *  - si alguno mas cercano llega a su nivel (sin datos cuenta como normal), null: queda la linea de su estacion;
-     *  - si algun rio de la zona (`otros`: todos, con o sin estacion de ANA y a cualquier distancia) tiene un nivel mas
-     *    alto que el del medidor, tambien null: la frase no seria cierta;
-     *  - si no: "El río cercano con el nivel más alto: ...".
+     *  - si no: "El río cercano con el nivel más alto: ..." (el medidor es del rio de nivel mas alto de los candidatos,
+     *    como lo elige PrincipalZona: los mas cercanos quedan por debajo).
      * Despues, el rio sin "Río " ("el Mantaro"), la estacion ("estación La Mejorada de ANA"; sin "de ANA" cuando el
      * comienzo ya lo dice) y la distancia ("a 29 km", DistanciasRio.textoMetros).
      */
@@ -56,7 +54,6 @@ object OtroRio {
         estacion: String? = null,
         km: Double? = null,
         fresca: Boolean = false,
-        otros: List<RioLinea> = emptyList(),
     ): String? {
         if (cercano == null || principal == null) return null
         val metrosCercano = cercano.metros ?: return null
@@ -82,16 +79,10 @@ object OtroRio {
             return if (!conEstacion && principal.conAviso) "El río más cercano con aviso hidrológico de SENAMHI: ${lugar(true)}"
             else "El río con estación de ANA más cercano: ${lugar(false)}"
         }
+        // a igual nivel manda el vigilado (PrincipalZona.elegir); con otro vigilado mas cerca, solo el nivel
         if (!principal.trazado && masCerca.any { rango(it.nivel) == rango(principal.nivel) } && masCerca.all { it.trazado }) {
             return "El río vigilado más cercano: $resto"
         }
-        // la web elige el rio del medidor por su nivel (zonaAhora.js: el mas alto, sin datos como normal), asi que los mas
-        // cercanos siempre quedan por debajo; la app lo elige de otra forma (Rios.destacado no toma los "sin datos"). Si
-        // uno mas cercano llega a su nivel, la frase no seria cierta: queda la linea de su estacion de siempre
-        if (masCerca.any { rango(it.nivel) >= rango(principal.nivel) }) return null
-        // y el medidor puede no ser del rio mas alto de la zona: Rios.destacado elige uno sin estacion de ANA (un aviso
-        // hidrologico de SENAMHI) o sin lectura y el medidor pasa al siguiente con lectura
-        if (otros.any { it.id != principal.id && rango(it.nivel) > rango(principal.nivel) }) return null
         return "El río cercano con el nivel más alto: $resto"
     }
 

@@ -14,10 +14,8 @@ import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioSenal
 import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.dominio.Cauces
-import pe.simpac.app.dominio.MedicionAna
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Coord
-import pe.simpac.app.dominio.RioResumen
 import pe.simpac.app.dominio.Tiempo
 
 /**
@@ -93,6 +91,15 @@ class ProximoHidroTest {
         // la linea "Cuenca:" del medidor de su rio
         assertEquals("Mashcón", e.medidor?.estacion)
         assertEquals("Cuenca: desde las 18:00, aviso hidrológico naranja de SENAMHI para el río.", e.medidor?.cuenca)
+        assertEquals("https://www.senamhi.gob.pe/aviso-1860", e.medidor?.urlCuenca)
+        // con uno vigente de color mas bajo, primero el vigente y despues el que viene; el enlace, el del vigente
+        // (zonaRio.js notaCuenca con conHidro)
+        val conVigente = ArmadoInicio.armar(datos(listOf(aviso(1859, 2, "2026-12-18T05:00:00-05:00"), NARANJA)), AHORA)
+        assertEquals(
+            "Cuenca: aviso hidrológico amarillo de SENAMHI para el río; el caudal puede subir. Desde las 18:00, aviso hidrológico naranja de SENAMHI para el río.",
+            conVigente.medidor?.cuenca,
+        )
+        assertEquals("https://www.senamhi.gob.pe/aviso-1859", conVigente.medidor?.urlCuenca)
         // sin sentido, lo dice
         val indet = ArmadoInicio.armar(datos(listOf(NARANJA.copy(sentido = "indeterminado"))), AHORA)
         assertEquals("Aviso hidrológico naranja de SENAMHI para el río Mashcón desde las 18:00 (no indica si es crecida o descenso)", indet.proximoHidro)
@@ -105,11 +112,16 @@ class ProximoHidroTest {
         assertNull(nada.proximoHidro)
         assertNull(nada.urlProximoHidro)
         assertNull(nada.medidor?.cuenca)
-        // cuando empieza, rige: sube la zona y ya no es el que viene
+        // cuando empieza, rige: sube la zona y ya no es el que viene; la linea "Cuenca:" del medidor dice el vigente (el
+        // caudal medido puede decir "normal" con el aviso encima), con su enlace
         val despues = ArmadoInicio.armar(datos(listOf(NARANJA)), Tiempo.parsearMs("2026-12-18T18:30:00-05:00")!!)
         assertEquals(Nivel.ALERTA, despues.nivel)
         assertNull(despues.proximoHidro)
-        assertNull(despues.medidor?.cuenca)
+        assertEquals("Cuenca: aviso hidrológico naranja de SENAMHI para el río; el caudal puede subir.", despues.medidor?.cuenca)
+        assertEquals("https://www.senamhi.gob.pe/aviso-1860", despues.medidor?.urlCuenca)
+        // sin sentido, sin "puede subir"
+        val sinSentido = ArmadoInicio.armar(datos(listOf(NARANJA.copy(sentido = "indeterminado"))), Tiempo.parsearMs("2026-12-18T18:30:00-05:00")!!)
+        assertEquals("Cuenca: aviso hidrológico naranja de SENAMHI para el río (no indica si es crecida o descenso).", sinSentido.medidor?.cuenca)
     }
 
     @Test
@@ -135,13 +147,18 @@ class ProximoHidroTest {
     fun otro_rio_cuenta_el_que_viene_como_aviso() {
         // el medidor de un rio sin estacion de ANA, elegido por su aviso: con solo el que viene tambien lo dice (zonaAhora.js
         // lineaOtroRio, conAviso)
-        val m = ArmadoInicio.armar(datos(emptyList()), AHORA).medidor!!.copy(estacion = "", km = 9.0, alDia = false)
+        val m = ArmadoInicio.armar(datos(emptyList()), AHORA).medidor!!.copy(estacion = null, km = 9.0, alDia = false)
         val p = Cauces.proximoHidro(listOf(NARANJA), null, AHORA)!!
-        val namora = RioResumen("namora", "Río Namora", Nivel.NORMAL, "", "SENAMHI", medicionAna = MedicionAna.SIN_ESTACION, km = 9.0)
+        // un rio con trazo a 9 km, sin estacion de ANA ni lecturas (PrincipalZona.trazado)
+        val sinSenales = Cauces.estadoZona(null, ahoraMs = AHORA)
+        val namora = RioMedidor("namora", "Río Namora", 9_000.0, trazado = true, estado = sinSenales)
+        val conProximo = namora.copy(estado = sinSenales.copy(proximoHidro = p))
+        // el rio del chip de distancia: el vigilado, a 1,4 km
+        val CHIP = RioCerca(VIGILADO.id, VIGILADO.nombre ?: VIGILADO.id, 1_400.0)
         assertEquals(
             "El río más cercano con aviso hidrológico de SENAMHI: el Namora, a 9,0 km.",
-            ArmadoInicio.otroRioDe(namora.copy(proximoHidro = p), m, VIGILADO, 1_400.0, listOf(namora.copy(proximoHidro = p))),
+            ArmadoInicio.otroRioDe(conProximo, listOf(conProximo), m, CHIP),
         )
-        assertEquals("El río con estación de ANA más cercano: el Namora, a 9,0 km.", ArmadoInicio.otroRioDe(namora, m, VIGILADO, 1_400.0, listOf(namora)))
+        assertEquals("El río con estación de ANA más cercano: el Namora, a 9,0 km.", ArmadoInicio.otroRioDe(namora, listOf(namora), m, CHIP))
     }
 }

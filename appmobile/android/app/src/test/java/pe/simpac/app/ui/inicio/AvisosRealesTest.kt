@@ -297,6 +297,8 @@ class AvisosRealesTest {
     fun junto_al_huayllabamba_el_aviso_de_cacao_es_el_chip_de_otra_estacion_de_tu_rio() {
         val e = mismoNivel(Nivel.NORMAL, caso("Cajamarca", JUNTO_AL_HUAYLLABAMBA, enCalma()))
         assertEquals(ChipOtraEstacion("En Cacao (a 57 km) rige un aviso hidrológico amarillo de SENAMHI para el río Huayllabamba", Nivel.AVISO), e.otraEstacion)
+        // el chip es del mismo rio del medidor (PrincipalZona: el principal de la zona)
+        assertEquals("Río Huayllabamba", e.medidor?.rio)
         sinNoPudoUbicar(e)
         // a 2 km de Cacao es de tu tramo: sube la zona y no hay chip de otra estacion
         val enCacao = mismoNivel(Nivel.AVISO, caso("Cajamarca", EN_CACAO, enCalma()))

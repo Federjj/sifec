@@ -647,11 +647,10 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
     val contexto = LocalContext.current
     val oscuro = temaOscuro()
     val chipAlertas: Pair<String, Nivel?>? = if (!estado.alertasLeidas) null else {
-        val oficiales = Alertas.cuantasOficiales(estado.alertasZona)
         // el color es el nivel que la alerta pone en tu zona (Alertas.nivelEnZona, el del disco): un aviso hidrologico de
         // otro tramo del departamento no pinta el chip de rojo
         val peor = estado.alertasZona.filter { Alertas.esOficial(it) }.map { Alertas.nivelEnZona(it) }.minByOrNull { it.orden }
-        ArmadoInicio.textoChipAlertas(oficiales, estado.avisosSinLeer, huaicos) to peor
+        ArmadoInicio.chipAlertas(estado.alertasZona, estado.avisosSinLeer, huaicos) to peor
     }
     val r = estado.rioDestacado
     val chipRio: Pair<String, Nivel>? = r?.let {
@@ -741,7 +740,15 @@ private fun ChipZona(texto: String, modifier: Modifier = Modifier, color: Color?
  * color de nivel (no sube nada) y una ola delante; hasta dos lineas con puntos suspensivos.
  */
 @Composable
-private fun ChipProximo(texto: String, modifier: Modifier = Modifier) {
+private fun ChipProximo(texto: String, modifier: Modifier = Modifier) = ChipPunteado(texto, modifier, ola = true)
+
+/**
+ * Un chip que no afirma nada del nivel (zonaAhora.js `punteado`: "Este río no tiene mapa de zonas...", "El río Ichu no
+ * tiene estación de medición..."): borde punteado, sin color de nivel; con `ola`, una ola delante (el del aviso que viene).
+ * Hasta dos lineas con puntos suspensivos.
+ */
+@Composable
+private fun ChipPunteado(texto: String, modifier: Modifier = Modifier, ola: Boolean = false) {
     val borde = MaterialTheme.colorScheme.outline
     Row(
         modifier = modifier
@@ -758,8 +765,10 @@ private fun ChipProximo(texto: String, modifier: Modifier = Modifier) {
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(IconoOla, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(6.dp))
+        if (ola) {
+            Icon(IconoOla, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(6.dp))
+        }
         Text(
             texto,
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
@@ -794,14 +803,15 @@ private fun EnlacePestana(texto: String, onClick: () -> Unit) {
 }
 
 /**
- * Lo medido cerca: el medidor de la estacion de ANA del rio de la zona, a cuanto queda el rio vigilado y su zona, y la
- * estacion de lluvia de SENAMHI mas cercana. No se muestra si no hay nada de eso.
+ * Lo medido cerca: el medidor de la estacion de ANA del rio de la zona, a cuanto queda el rio mas cercano (un vigilado o
+ * un rio del pais con trazo) y su zona, lo que no se pudo consultar de eso, y la estacion de lluvia de SENAMHI mas
+ * cercana. No se muestra si no hay nada de eso.
  */
 @Composable
 private fun TarjetaMediciones(estado: EstadoInicio) {
     val m = estado.medidor
     val l = estado.lluvia
-    if (m == null && estado.distancias.isEmpty() && l == null && estado.notaLluvia == null) return
+    if (m == null && estado.distancias.isEmpty() && estado.notasDistancias.isEmpty() && l == null && estado.notaLluvia == null) return
     val oscuro = temaOscuro()
     Seccion("Medido cerca") {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -817,15 +827,21 @@ private fun TarjetaMediciones(estado: EstadoInicio) {
                         // dentro de la zona sin peligro: relleno neutro (la web: bg-foreground/[0.06]), nunca verde
                         val neutro = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
                         estado.distancias.forEach { c ->
-                            ChipZona(
-                                c.texto, color = c.nivel?.let { tintaNivel(it, oscuro) }, maxLines = 2,
-                                relleno = if (c.dentro && c.nivel == null) neutro else null,
-                            )
+                            if (c.punteado) {
+                                ChipPunteado(c.texto)
+                            } else {
+                                ChipZona(
+                                    c.texto, color = c.nivel?.let { tintaNivel(it, oscuro) }, maxLines = 2,
+                                    relleno = if (c.dentro && c.nivel == null) neutro else null,
+                                )
+                            }
                         }
                     }
                     estado.origenDistancias?.let { LineaFuente(it) }
                 }
             }
+            // lo que no se pudo consultar de la distancia o de la zona (las notas de la web bajo sus chips)
+            estado.notasDistancias.forEach { LineaFuente(it) }
             if (l != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Lluvia medida", style = MaterialTheme.typography.labelLarge)

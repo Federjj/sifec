@@ -282,7 +282,7 @@ object Cauces {
     fun textoRio(c: CaudalActual): TextoRio {
         val unidad = unidadRio(c.unidad)
         val esCaudal = unidad == "m³/s"
-        val que = if (c.rio == "Titicaca") "Lago" else "Río"
+        val que = queEs(c.rio)
         val titulo = if (!c.rio.isNullOrBlank()) "$que ${c.rio} (${c.estacion})" else c.estacion
         val medida = c.valor?.let { "${num(it)} $unidad".trim() }
         val tendencia = TENDENCIA[c.tendencia]
@@ -365,10 +365,18 @@ object Cauces {
     /**
      * Una estacion sin medicion reciente, con la fecha de su propia ultima lectura: "Estación Mashcón (ANA): sin datos
      * desde el 18 dic 18:00." (la fecha ya dice cuanto hace); sin fecha, "Estación Mashcón (ANA): sin medición reciente."
-     * (la web: lenguaje.js sinDatosEstacion).
+     * (la web: lenguaje.js sinDatosEstacion). Sin estacion: "ANA no tiene datos de esta estación desde el 18 dic 18:00." o,
+     * sin fecha, "ANA no tiene una medición reciente de esta estación.".
      */
-    fun sinDatosEstacion(estacion: String, ultimaMs: Long?, ahoraMs: Long): String =
-        "Estación $estacion (ANA): ${ultimaMs?.let { "sin datos ${Tiempo.desdeLectura(it, ahoraMs)}" } ?: "sin medición reciente"}."
+    fun sinDatosEstacion(estacion: String?, ultimaMs: Long?, ahoraMs: Long): String {
+        val desde = ultimaMs?.let { Tiempo.desdeLectura(it, ahoraMs) }
+        val e = estacion?.takeIf { it.isNotBlank() }
+            ?: return desde?.let { "ANA no tiene datos de esta estación $it." } ?: "ANA no tiene una medición reciente de esta estación."
+        return "Estación $e (ANA): ${desde?.let { "sin datos $it" } ?: "sin medición reciente"}."
+    }
+
+    /** "Lago" para el Titicaca y "Río" para los demas, como la web nombra una estacion por su rio (lenguaje.js textoRio `que`). */
+    fun queEs(rio: String?): String = if (rio == "Titicaca") "Lago" else "Río"
 
     // ---- la estacion que se muestra a quien esta en un lugar (rios1) ----
 
@@ -1093,8 +1101,8 @@ object Cauces {
 
     /**
      * Los textos de una zona en gris (lib/cauces.js TEXTOS_GRIS): por que no tiene color, nunca "sin señales" ni "normal".
-     * Sin "Lo que mide su estación de SENAMHI está en la capa «Estaciones de SENAMHI (ríos)»." de la web: la app no tiene una
-     * capa con lo que miden las estaciones hidrometricas de SENAMHI. VER_AVISOS nombra la capa de avisos de la app.
+     * VER_SENAMHI manda a la capa «Estaciones de SENAMHI (ríos)» (HidroSenamhi.CAPA), con lo que miden las estaciones
+     * hidrometricas de SENAMHI; VER_AVISOS nombra la capa de avisos de la app.
      */
     object TextosGris {
         const val SIN_ESTACION = "Este río no tiene estación de medición de ANA ni de SENAMHI."
@@ -1103,6 +1111,7 @@ object Cauces {
         const val SIN_UMBRAL = "ANA no publica un nivel de alerta para la estación de este río: no sabemos si está crecido."
         const val POR_ESO = "Por eso la zona va en gris."
         const val POR_ESO_NO_SABEMOS = "Por eso la zona va en gris: no sabemos si está crecido."
+        const val VER_SENAMHI = "Lo que mide su estación de SENAMHI está en la capa «${HidroSenamhi.CAPA}»."
         // el nombre de la capa ya lleva parentesis: va entre comas, no dentro de otro parentesis
         const val VER_AVISOS =
             "Para saber si puede crecer, mira los avisos de SENAMHI por lluvias en su zona, en la capa «${Cauces.CAPA_AVISOS}», y lo que digan las autoridades del lugar."
@@ -1219,10 +1228,11 @@ object Cauces {
 
     /**
      * Las notas de una zona en gris de un rio del pais, en orden (lib/cauces.js lineasGris): por que va en gris, lo que dice
-     * SENAMHI, sin medicion la ultima lectura de su estacion si se sabe y, en un corte largo de ANA, la frase del corte con
-     * la fecha del pais; los avisos que mencione su estado y adonde mirar mientras tanto. `url`: el enlace del primero de
-     * esos avisos. La web manda ademas a su capa «Estaciones de SENAMHI (ríos)» (un rio con estacion de SENAMHI y sin nada
-     * que decir de ella); la app no tiene esa capa y no la nombra (TextosGris).
+     * SENAMHI o, si el rio tiene estacion de SENAMHI y no la de ANA y no hay nada fresco que decir de ella, que lo que mide
+     * esta en la capa «Estaciones de SENAMHI (ríos)» (TextosGris.VER_SENAMHI); sin medicion la ultima lectura de su
+     * estacion si se sabe y, en un corte largo de ANA, la frase del corte con la fecha del pais; los avisos que mencione su
+     * estado y adonde mirar mientras tanto. `url`: el enlace del primero de esos avisos. Sin saber si el trazo tiene estacion
+     * de SENAMHI (no se pudo leer: motivoGris lo deja en solo_senamhi) no se manda a esa capa: la web lo da por vacio.
      */
     fun lineasGris(
         estaciones: EstacionesTrazo?,
@@ -1237,9 +1247,12 @@ object Cauces {
         val sinMedicion = m.motivo == "sin_medicion"
         val conFecha = if (sinMedicion && zona?.sinAnaDesdeMs != null) zona.sinAna else null
         val avisos = zona?.menciones.orEmpty().filter { it != zona?.sinAna && it.isNotBlank() }
+        val deSenamhi = lineaSenamhiGris(senamhi)
+        val conSenamhi = estaciones?.senamhi?.isNotEmpty() == true
         val lineas = listOfNotNull(
             m.texto,
-            lineaSenamhiGris(senamhi),
+            deSenamhi,
+            if (m.motivo == "solo_senamhi" && deSenamhi == null && conSenamhi) TextosGris.VER_SENAMHI else null,
             conFecha,
             if (sinMedicion && corteLargo) Salud.textoCorteLargo(anaUltimaMs, ahoraMs) else null,
         ) + avisos + TextosGris.VER_AVISOS

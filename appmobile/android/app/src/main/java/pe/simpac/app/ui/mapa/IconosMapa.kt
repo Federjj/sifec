@@ -11,6 +11,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
+import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Paleta
 
 /**
@@ -43,6 +44,31 @@ object IconosMapa {
             if (fuerte) c.drawCircle(cx, cx, s / 2, paint((color.toInt() and 0x00FFFFFF) or 0x50000000))
             c.drawCircle(cx, cx, s / 2 - dp(res, if (fuerte) 5f else 2f), paint(Color.WHITE))
             c.drawCircle(cx, cx, s / 2 - dp(res, if (fuerte) 6.5f else 3.5f), paint(color.toInt()))
+        }
+    }
+
+    /**
+     * Estacion de la red hidrometrica de SENAMHI (capa «Estaciones de SENAMHI (ríos)», map/markers.js markerIcon con
+     * SVG.wave): disco del color de su estado con aro blanco y una sombra suave, con una ola del color del texto sobre ese
+     * fondo (oscura sobre amarillo, naranja y gris). El mismo dibujo va en la leyenda de la capa. `escala`: su tamano con
+     * el mapa alejado (HidroSenamhi.escalaDisco: 0,5 en vista pais, 0,75 en region); uno por nivel y escala.
+     */
+    fun olaSenamhi(res: Resources, nivel: Nivel, escala: Float = 1f): BitmapDrawable = cache.getOrPut("ola:${nivel.clave}:$escala") {
+        fun e(v: Float) = dp(res, v * escala)
+        bitmap(res, 28f * escala) { c, s ->
+            val cx = s / 2
+            c.drawCircle(cx, cx + e(1f), e(12.5f), paint(0x38000000))
+            c.drawCircle(cx, cx, e(12f), paint(Color.WHITE))
+            c.drawCircle(cx, cx, e(10f), paint(nivel.fondo.toInt()))
+            // la ola de la web (viewBox 24: M3 12c3 3 5-2 9 0s5 2 9 0), de 14 dp (por la escala)
+            val lado = e(14f)
+            val k = lado / 24f
+            c.save(); c.translate(cx - lado / 2, cx - lado / 2); c.scale(k, k)
+            c.drawPath(
+                Path().apply { moveTo(3f, 12f); cubicTo(6f, 15f, 8f, 10f, 12f, 12f); cubicTo(16f, 14f, 17f, 14f, 21f, 12f) },
+                paint(nivel.textoSobreFondo.toInt(), Paint.Style.STROKE, 2.4f),
+            )
+            c.restore()
         }
     }
 

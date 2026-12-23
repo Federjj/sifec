@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +31,9 @@ import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Tiempo
+import pe.simpac.app.ui.Intents
+import pe.simpac.app.ui.componentes.BotonEnlace
+import pe.simpac.app.ui.componentes.Haptica
 import pe.simpac.app.ui.componentes.LineaFuente
 import pe.simpac.app.ui.componentes.temaOscuro
 
@@ -43,9 +48,10 @@ internal fun nivelDeEstacion(estado: EstadoCauce, bajo: Boolean): Nivel = when (
 
 /** "Alerta si pasa 14 m³/s · emergencia si pasa 18 m³/s" (o "si baja de", para una estacion de nivel bajo); null sin umbral. */
 internal fun textoUmbrales(m: MedidorInicio): String? {
-    val ua = m.texto.ua ?: return null
-    val u = unidad(m.lectura.unidad)
-    val ue = m.texto.ue
+    val t = m.texto ?: return null
+    val ua = t.ua ?: return null
+    val u = unidad(m.lectura?.unidad)
+    val ue = t.ue
     return if (m.escala.modo == ModoMedidor.BAJO) {
         "Alerta si baja de ${Cauces.num(ua)} $u" + (ue?.let { " · emergencia si baja de ${Cauces.num(it)} $u" } ?: "")
     } else {
@@ -53,9 +59,12 @@ internal fun textoUmbrales(m: MedidorInicio): String? {
     }
 }
 
-/** "Estación Mashcón (ANA) · medido hoy 18:00 · a 2,3 km" (la distancia como la escribe la web: DistanciasRio.textoMetros). */
+/**
+ * "Estación Mashcón (ANA) · medido hoy 18:00 · a 2,3 km" (la distancia como la escribe la web: DistanciasRio.textoMetros);
+ * sin estacion conocida, "Medición de ANA" (MedidorCaudal.jsx).
+ */
 internal fun textoEstacion(m: MedidorInicio): String = listOfNotNull(
-    "Estación ${m.estacion} (ANA)",
+    m.estacion?.let { "Estación $it (ANA)" } ?: "Medición de ANA",
     m.cuando?.let { "medido $it" },
     m.km?.let { "a ${DistanciasRio.textoMetros(it * 1000)}" },
 ).joinToString(" · ")
@@ -88,7 +97,7 @@ internal const val SIN_NUMERO = "—"
  * no es vigente): la ultima lectura la dice solo la frase de abajo, con su cifra (Cauces.num), y la tarjeta no escribe el
  * mismo numero de dos maneras ("0,30 m³/s" arriba y "0,3 m³/s" abajo).
  */
-internal fun numeroMedidor(m: MedidorInicio): String = if (m.alDia) valorGrande(m.lectura) ?: "Sin valor" else SIN_NUMERO
+internal fun numeroMedidor(m: MedidorInicio): String = if (m.alDia) m.lectura?.let { valorGrande(it) } ?: "Sin valor" else SIN_NUMERO
 
 /**
  * Las lineas de fuente bajo el medidor: la de su estacion ("Estación Mashcón (ANA) · medido hoy 18:00 · a 2,3 km") o, si
@@ -98,7 +107,7 @@ internal fun numeroMedidor(m: MedidorInicio): String = if (m.alDia) valorGrande(
  */
 internal fun lineasFuente(m: MedidorInicio, hoy: LocalDate = Tiempo.hoyPeru()): List<String> {
     val otro = m.otroRio ?: return listOf(textoEstacion(m))
-    return listOfNotNull(otro, if (m.alDia) Cauces.lecturaRio(m.lectura, hoy)?.let { "Medido: $it" } else null)
+    return listOfNotNull(otro, if (m.alDia) m.lectura?.let { Cauces.lecturaRio(it, hoy) }?.let { "Medido: $it" } else null)
 }
 
 /**
@@ -111,26 +120,28 @@ internal fun lineasFuente(m: MedidorInicio, hoy: LocalDate = Tiempo.hoyPeru()): 
 @Composable
 internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
     val oscuro = temaOscuro()
-    val nivel = nivelDeEstacion(m.texto.estado, m.texto.bajo)
+    val t = m.texto
+    val nivel = t?.let { nivelDeEstacion(it.estado, it.bajo) } ?: Nivel.SIN_DATO
+    val alDia = m.alDia && t != null
     val valor = numeroMedidor(m)
-    val conTramos = m.alDia && m.escala.tramos.isNotEmpty()
+    val conTramos = alDia && m.escala.tramos.isNotEmpty()
     val tnum = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum")
     Column(modifier.fillMaxWidth().testTag("medidor_rio"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(m.rio, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text(
-                if (m.alDia) m.texto.etiqueta else "Sin medición reciente",
+                if (alDia) t.etiqueta else "Sin medición reciente",
                 style = MaterialTheme.typography.labelLarge,
-                color = if (m.alDia && nivel != Nivel.SIN_DATO) tintaNivel(nivel, oscuro) else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (alDia && nivel != Nivel.SIN_DATO) tintaNivel(nivel, oscuro) else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Text(
             valor,
             style = tnum,
             fontWeight = FontWeight.SemiBold,
-            color = if (m.alDia) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (alDia) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             // la raya no se lee en voz alta: "Sin medición reciente" y la frase ya dicen lo que falta
-            modifier = if (m.alDia) Modifier else Modifier.clearAndSetSemantics { },
+            modifier = if (alDia) Modifier else Modifier.clearAndSetSemantics { },
         )
         BarraMedidor(
             escala = m.escala,
@@ -141,17 +152,29 @@ internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
             Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(
-            if (m.alDia) m.texto.frase
-            // la ultima lectura en la frase, con la cifra de las frases (lenguaje.js textosSinMedicion), no la del numero grande
-            else m.sinMedicion ?: ArmadoInicio.sinMedicionReciente(
-                m.estacion, Cauces.lecturaMs(m.lectura), m.lectura.valor?.let { "${Cauces.num(it)} ${unidad(m.lectura.unidad)}".trim() },
-                System.currentTimeMillis(),
-            ),
+            if (alDia) t.frase else m.sinMedicion ?: Cauces.sinDatosEstacion(m.estacion, null, System.currentTimeMillis()),
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
         )
-        // el aviso hidrologico de su rio que todavia no rige (zonaRio.js notaCuenca): sin color, no cambia el del medidor
+        // sin medicion al dia, su ultima lectura en una linea aparte, con la cifra de las frases (Cauces.num), no la del
+        // numero grande (la web: MedidorCaudal.jsx lineaUltima); mientras llega del historial, nada
+        if (!alDia) m.ultimaLinea?.let {
+            Text(
+                it, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ultima_lectura_medidor"),
+            )
+        }
+        // el aviso hidrologico vigente de su rio y el que todavia no rige (zonaRio.js notaCuenca con conHidro), con su enlace
+        // (MedidorCaudal.jsx "Ver el aviso de SENAMHI"): sin color, no cambia el del medidor
         m.cuenca?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("cuenca_medidor"))
+            m.urlCuenca?.let { url ->
+                val contexto = LocalContext.current
+                val vista = LocalView.current
+                BotonEnlace("Ver el aviso de SENAMHI", Modifier.testTag("enlace_cuenca_medidor")) {
+                    Haptica.toque(vista)
+                    Intents.abrirNavegador(contexto, url)
+                }
+            }
         }
         // de otro rio que el del chip de distancia: la linea que dice cual es y por que (zonaAhora.js lineaOtroRio), con la
         // hora de la medicion

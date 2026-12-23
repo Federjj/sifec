@@ -18,6 +18,7 @@ import pe.simpac.app.data.RioCauceMapa
 import pe.simpac.app.data.RioCauceResumen
 import pe.simpac.app.data.RioCauceSenal
 import pe.simpac.app.data.RioCauceSenamhi
+import pe.simpac.app.data.RioCauceZonaMapa
 import pe.simpac.app.data.RioSenal
 import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.data.RioZonaMapa
@@ -28,6 +29,7 @@ import pe.simpac.app.dominio.CaudalesAna
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.ReporteAna
+import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Senamhi
 import pe.simpac.app.dominio.TablaEstaciones
@@ -42,9 +44,10 @@ import java.time.LocalDate
  *
  * Las claves y las conversiones son las de data/Repositorio.kt (titular, alertas, pronostico, rios_resumen,
  * senales_cauces, cauces_pais y cauces_senamhi (los trazos), estaciones_senamhi, snapshot, caudales, rios_vigilados,
- * senales_rio_vigilado, lluvia_ahora, zonas_rio_vigilado, latidos, hidro_senamhi, ultima_caudal y ana_directo, el reporte
- * de ANA que leyo el telefono): si una cambia alla, cambia aqui (la prueba CopiaInicioTest las compara leyendo con el
- * Repositorio). El Repositorio no expone su copia (un `copiaGuardada(clave)` publico evitaria repetirlas).
+ * senales_rio_vigilado, lluvia_ahora, zonas_rio_vigilado, latidos, hidro_senamhi, ultima_caudal, ana_directo, el reporte
+ * de ANA que leyo el telefono, y zonas_cauces, las zonas del rio del pais mas cercano): si una cambia alla, cambia aqui
+ * (la prueba CopiaInicioTest las compara leyendo con el Repositorio). El Repositorio no expone su copia (un
+ * `copiaGuardada(clave)` publico evitaria repetirlas).
  *
  * El aviso de huaicos de SENAMHI (quebrada_en) no tiene copia: su punto puede ser la posicion de la persona, que no
  * se guarda. Mientras llega, Inicio muestra su esqueleto.
@@ -79,6 +82,8 @@ class CopiaInicio(private val cache: CacheDisco) {
         fun ultimaCaudal(departamento: String? = null) = "ultima_caudal:${departamento ?: ""}"
         /** El reporte de ANA de `fecha` que leyo el telefono (Repositorio.anaDirecto: AnaDirecta.clave). */
         fun anaDirecto(fecha: LocalDate) = AnaDirecta.clave(fecha)
+        /** Las zonas estimadas de los rios del pais pedidos (Repositorio.zonasCauces): sin repetir, en orden, separados por "|". */
+        fun zonasCauces(riosAna: List<String>) = "zonas_cauces:${riosAna.filter { it.isNotBlank() }.distinct().sorted().joinToString("|")}"
     }
 
     companion object {
@@ -112,7 +117,7 @@ class CopiaInicio(private val cache: CacheDisco) {
         val caudales = uno(Claves.CAUDALES) { lista<CaudalActual>(it) }
         val latidos = uno(Claves.latidos()) { lista<Latido>(it) }
         val ana = caudales?.let { conAna(it, latidos, ahoraMs) }
-        return DatosInicio(
+        val d = DatosInicio(
             departamento = departamento,
             centro = centro,
             porGps = porGps,
@@ -137,6 +142,12 @@ class CopiaInicio(private val cache: CacheDisco) {
             ultimaPais = bien(uno(Claves.ultimaCaudal()) { lista<LecturaCaudalBreve>(it).firstOrNull() }),
             ultimaDepto = bien(uno(Claves.ultimaCaudal(departamento)) { lista<LecturaCaudalBreve>(it).firstOrNull() }),
         )
+        // las zonas estimadas del rio del pais mas cercano, si estan guardadas (Inicio las pide en un segundo paso: la copia
+        // del arranque ya las pinta). El mas cercano sale de los trazos guardados, como en ArmadoInicio
+        val cercano = ArmadoInicio.cercaDe(d, d.vigilados.dato?.let { Rios.vigiladosDe(it, departamento) }.orEmpty()).cercano
+            ?.takeIf { it.trazado && it.metros <= DistanciasRio.LEJOS_M } ?: return d
+        val zonas = uno(Claves.zonasCauces(listOf(cercano.id))) { lista<RioCauceZonaMapa>(it) } ?: return d
+        return d.copy(zonasCercano = Consulta.Bien(zonas), idZonasCercano = cercano.id)
     }
 
     private fun <T> bien(r: Resultado<T>?): Consulta<T> = if (r == null) Consulta.NoPedida else Consulta.Bien(r)

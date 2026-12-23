@@ -158,6 +158,21 @@ object Tiempo {
     fun horaPeru(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String =
         if (Instant.ofEpochMilli(ms).atZone(ZONA_PERU).toLocalDate() == hoyPeru(ahoraMs)) hhmm(ms) else diaMesHora(ms, ahoraMs)
 
+    /**
+     * "hoy 10:00", "mañana 13:00", "ayer 23:30" o "17 dic 10:00" ("30 dic 2025 10:00" si es de otro anio), en hora del Peru y
+     * sin coma (la web: lib/tiempo.js momentoPeru): la hora de una lectura en la ficha de una estacion de SENAMHI.
+     */
+    fun momentoPeru(ms: Long, ahoraMs: Long = System.currentTimeMillis()): String {
+        val dia = Instant.ofEpochMilli(ms).atZone(ZONA_PERU).toLocalDate()
+        val cual = when (dia.toEpochDay() - hoyPeru(ahoraMs).toEpochDay()) {
+            0L -> "hoy"
+            1L -> "mañana"
+            -1L -> "ayer"
+            else -> elDia(ms, ahoraMs).removePrefix("el ")
+        }
+        return "$cual ${hhmm(ms)}"
+    }
+
     /** "07:00": la hora del Peru con el reloj de 24 h. */
     private fun hhmm(ms: Long): String {
         val f = Instant.ofEpochMilli(ms).atZone(ZONA_PERU)

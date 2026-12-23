@@ -146,9 +146,11 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
                     val consultaPais = if (faltaPais) opcional { repo.ultimaLecturaCaudal() } else null
                     val respaldo = consultaPais?.dato?.let { f -> Tiempo.fechaHoraMs(f.fecha, f.hora) }
                     val paisLeido = !faltaPais || consultaPais != null
-                    // primero la lista del servidor, con la lectura anterior del telefono unida a lo nuevo del servidor
+                    // primero la lista del servidor, con la lectura anterior del telefono unida a lo nuevo del servidor; sin
+                    // una anterior (la primera carga del proceso), los rios quedan por revisar hasta que llegue la del telefono
+                    // ("Revisando los ríos…"): con solo caudal_actual se diria que no se pudieron revisar
                     val previa = if (tAna != null && caudales != null) AnaDirecta.mientrasLlega(caudales.dato, ultimaAna) else null
-                    publicarCarga(r, caudales, latidos, previa, respaldo, paisLeido)
+                    publicarCarga(r, caudales, latidos, previa, respaldo, paisLeido, anaEnCamino = tAna != null && previa == null)
                     // despues, al llegar la lectura nueva
                     if (tAna != null) {
                         val ana = tAna.await()
@@ -169,20 +171,21 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Publica lo que trajo la carga con `ana` (la lectura de ANA desde el telefono; null sin ella): fuentesRios y conCarga, con
-     * los rios de "Mi zona" (la zona de Ajustes; si aun no se leyo, la revisa el cambio de zona). Si la carga fue
-     * reemplazada, no escribe.
+     * los rios de "Mi zona" (la zona de Ajustes; si aun no se leyo, la revisa el cambio de zona). `anaEnCamino`: la lectura
+     * del telefono sigue en camino y no hay una anterior: los rios quedan por revisar (tampoco los revisa un cambio de zona
+     * con lo que falta). Si la carga fue reemplazada, no escribe.
      */
     private suspend fun publicarCarga(
         r: Resultado<List<AlertaActual>>, caudales: Resultado<List<CaudalActual>>?, latidos: Resultado<List<Latido>>?, ana: CaudalesAna?,
-        respaldo: Long?, paisLeido: Boolean,
+        respaldo: Long?, paisLeido: Boolean, anaEnCamino: Boolean = false,
     ) {
         val ahora = System.currentTimeMillis()
         val f = fuentesRios(caudales, latidos, ana, respaldo, paisLeido)
         val depto = _estado.value.departamento
-        val riosZona = revisionZona(f, depto, ahora)?.let { depto to it }
+        val riosZona = if (anaEnCamino) null else revisionZona(f, depto, ahora)?.let { depto to it }
         currentCoroutineContext().ensureActive()
-        fuentes = f
-        _estado.value = conCarga(_estado.value, r, f, latidos, ana, respaldo, riosZona, ahora)
+        fuentes = if (anaEnCamino) null else f
+        _estado.value = conCarga(_estado.value, r, f, latidos, ana, respaldo, riosZona, ahora, anaEnCamino)
     }
 
     /** caudal_actual con lo que el telefono lee de ANA (Repositorio.caudalesConAna); si falla, null (la cancelacion sigue). */
@@ -237,18 +240,21 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
          * las estaciones que el telefono volvio a medir (AnaDirecta.sinReleidas), la revision de los rios del pais (con `f`)
          * y la de "Mi zona" (`riosZona`, ya calculada; null deja la que habia), si el lector de avisos fallo o leyo todo, y
          * la seccion del telefono: sus alertas de rio (tambien las de estaciones sin coordenadas) que no caducaron
-         * (AnaDirecta.hastaMs, como alerta_actual) y su linea de Fuentes.
+         * (AnaDirecta.hastaMs, como alerta_actual) y su linea de Fuentes. `anaEnCamino`: la lectura del telefono aun no llega
+         * y no hay una anterior: las dos revisiones de los rios quedan en null ("Revisando los ríos…", la web con los rios
+         * cargando), sin decir que no se pudieron revisar.
          */
         internal fun conCarga(
             actual: EstadoAlertas, alertas: Resultado<List<AlertaActual>>, f: FuentesRios, latidos: Resultado<List<Latido>>?, ana: CaudalesAna?,
-            respaldo: Long?, riosZona: Pair<String, RevisionRios>?, ahora: Long,
+            respaldo: Long?, riosZona: Pair<String, RevisionRios>?, ahora: Long, anaEnCamino: Boolean = false,
         ): EstadoAlertas {
             val telefono = if (ana != null && ana.enUso) {
                 AnaDirecta.alertas(ana.conAlertas).filterNot { a -> Tiempo.parsearMs(a.hasta)?.let { it < ahora } == true }
             } else emptyList()
             return actual.copy(
                 cargando = false, todas = AnaDirecta.sinReleidas(alertas.dato, ana), obtenidoEn = alertas.obtenidoEn, deCache = alertas.deCache,
-                cargadas = true, rios = VacioAlertas.revisionRios(f, ahora), riosZona = riosZona ?: actual.riosZona,
+                cargadas = true, rios = if (anaEnCamino) null else VacioAlertas.revisionRios(f, ahora),
+                riosZona = if (anaEnCamino) null else riosZona ?: actual.riosZona,
                 fallaAvisos = VacioAlertas.fallaAvisos(latidos?.dato, latidos?.obtenidoEn, ahora),
                 avisosConfirmados = VacioAlertas.avisosConfirmados(latidos?.dato, latidos?.obtenidoEn, ahora),
                 anaTelefono = telefono,

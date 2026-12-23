@@ -14,6 +14,8 @@ data class TrazoRio(
     val lineas: Geometria.Lineas,
     val caja: Caja,
     val senamhi: List<String>? = null,
+    /** Como se lo nombra (rio_cauce_mapa.nombre o, sin el, su rio: "Río Rímac"); null si la fila no trae ninguno. */
+    val nombre: String? = null,
 ) {
     companion object {
         /** El trazo de unas lineas ya leidas; null si no tienen ningun punto. */
@@ -33,10 +35,14 @@ data class TrazoRio(
         /**
          * Los trazos de las filas de rio_cauce_mapa (Repositorio.caucesPais, la misma copia para Inicio y el mapa), por
          * rio_ana, con las estaciones de SENAMHI de cada uno (`codigos`, por rio_ana; null si no se pudieron leer: no se sabe
-         * cuales tiene). Una fila sin trazo que se pueda leer no entra: para Semaforo.zona ese rio queda sin medir (en la
-         * duda, sin dato).
+         * cuales tiene) y el nombre de su fila: el trazo y su nombre llegan juntos (Inicio no depende de rio_resumen para
+         * nombrarlo, como la web con fila.nombre). Una fila sin trazo que se pueda leer no entra: para Semaforo.zona ese rio
+         * queda sin medir (en la duda, sin dato).
          */
         fun deCauces(filas: List<RioCauceMapa>, codigos: Map<String, List<String>>?): Map<String, TrazoRio> =
-            filas.mapNotNull { f -> de(f.rio_ana, f.cauce_lejos, codigos?.let { it[f.rio_ana] ?: emptyList() }) }.associateBy { it.rioAna }
+            filas.mapNotNull { f ->
+                de(f.rio_ana, f.cauce_lejos, codigos?.let { it[f.rio_ana] ?: emptyList() })
+                    ?.copy(nombre = f.nombre?.takeIf { it.isNotBlank() } ?: f.rio?.takeIf { it.isNotBlank() })
+            }.associateBy { it.rioAna }
     }
 }

@@ -13,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pe.simpac.app.CopiasAna
+import pe.simpac.app.RiosCercanosReales
 import pe.simpac.app.data.CacheDisco
 import pe.simpac.app.data.ClienteAna
 import pe.simpac.app.data.ClienteApi
@@ -219,5 +220,50 @@ class CopiaInicioTest {
         // con la copia de los trazos (aunque ninguno sea de Tacna), los del pais
         cache.guardar(CopiaInicio.Claves.CAUCES_PAIS, CAUCES, System.currentTimeMillis())
         assertEquals(setOf("crisnejas"), CopiaInicio(cache).leer("Tacna", Coord(-18.0, -70.25), API)!!.trazos.dato?.keys)
+    }
+
+    @Test
+    fun las_zonas_del_rio_del_pais_mas_cercano_se_leen_con_la_clave_del_repositorio() = runBlocking {
+        // Lima con las filas reales: el Rimac es el rio mas cercano y sus zonas estimadas estan guardadas
+        val cache = CacheDisco(carpeta.newFolder("simpac_cache"))
+        val ahora = System.currentTimeMillis()
+        val guardado = ahora - 60 * 60_000L
+        cache.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
+        cache.guardar(CopiaInicio.Claves.RIOS_RESUMEN, RiosCercanosReales.caucesJson, guardado)
+        cache.guardar(CopiaInicio.Claves.CAUCES_PAIS, RiosCercanosReales.caucesJson, guardado)
+        cache.guardar(CopiaInicio.Claves.CAUCES_SENAMHI, RiosCercanosReales.senamhiJson, guardado)
+        cache.guardar(CopiaInicio.Claves.zonasCauces(listOf("rimac")), RiosCercanosReales.zonasCauceJson("rimac"), guardado)
+        val repo = Repositorio(ClienteSupabase("", ""), ClienteApi(), cache)
+        val copia = CopiaInicio(cache).leer("Lima", RiosCercanosReales.LIMA, API, ahoraMs = ahora)!!
+        // la misma clave y conversion que Repositorio.zonasCauces (sin red, da su copia)
+        val r = repo.zonasCauces(listOf("rimac"))
+        assertTrue(r.deCache)
+        assertEquals(r.dato, copia.zonasCercano.dato)
+        assertEquals(listOf("rimac:relieve:2", "rimac:relieve:3"), copia.zonasCercano.dato?.map { it.clave })
+        assertEquals("rimac", copia.idZonasCercano)
+        assertTrue(copia.zonasCercano.deCache)
+        assertEquals(guardado, copia.zonasCercano.obtenidoEn)
+        assertTrue(!copia.zonasCercanoPendiente)
+        // la copia del arranque ya pinta su zona
+        assertEquals(
+            listOf("A 820 m del río Rímac (trazo de ANA)", "A 680 m de la zona que podría inundarse (estimación SIFEC con el relieve)"),
+            ArmadoInicio.armar(copia, ahora, copia = true).distancias.map { it.texto },
+        )
+        // la clave como la arma el Repositorio: sin vacios ni repetidos y en orden
+        assertEquals("zonas_cauces:piura|rimac", CopiaInicio.Claves.zonasCauces(listOf("rimac", "", "piura", "rimac")))
+        cache.guardar(CopiaInicio.Claves.zonasCauces(listOf("rimac", "piura")), "[]", guardado)
+        assertEquals(emptyList<Any>(), repo.zonasCauces(listOf("piura", "rimac", "piura")).dato)
+        // sin la copia de sus zonas, quedan sin pedir (se piden en el segundo paso)
+        val sinZonas = CacheDisco(carpeta.newFolder("sin_zonas"))
+        sinZonas.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
+        sinZonas.guardar(CopiaInicio.Claves.RIOS_RESUMEN, RiosCercanosReales.caucesJson, guardado)
+        sinZonas.guardar(CopiaInicio.Claves.CAUCES_PAIS, RiosCercanosReales.caucesJson, guardado)
+        val sin = CopiaInicio(sinZonas).leer("Lima", RiosCercanosReales.LIMA, API, ahoraMs = ahora)!!
+        assertEquals(Consulta.NoPedida, sin.zonasCercano)
+        assertNull(sin.idZonasCercano)
+        // lejos de todo trazo (Ayacucho, a 37 km del Mantaro), tampoco se buscan
+        cache.guardar(CopiaInicio.Claves.zonasCauces(listOf("mantaro")), "[]", guardado)
+        val lejos = CopiaInicio(cache).leer("Ayacucho", RiosCercanosReales.AYACUCHO, API, ahoraMs = ahora)!!
+        assertEquals(Consulta.NoPedida, lejos.zonasCercano)
     }
 }

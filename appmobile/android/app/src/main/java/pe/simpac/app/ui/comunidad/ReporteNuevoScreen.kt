@@ -227,8 +227,9 @@ private fun BloqueUbicacion(estado: EstadoNuevo, vm: ReporteNuevoViewModel, envi
                                 Ubicacion.textoPrecision(estado.precisionM),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            // baja o desconocida: el consejo de la web (ReporteNuevo.jsx avisoPrecision)
-                            Ubicacion.avisoPrecision(estado.precisionM)?.let {
+                            // baja o desconocida: el consejo de la web (ReporteNuevo.jsx avisoPrecision), solo con el boton
+                            // "Mejorar precisión" a la vista (EstadoNuevo.consejoPrecision)
+                            estado.consejoPrecision?.let {
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }

@@ -29,6 +29,7 @@ import pe.simpac.app.dominio.Senamhi
 import pe.simpac.app.dominio.TablaEstaciones
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.dominio.TrazoRio
+import pe.simpac.app.dominio.UltimasLecturas
 import java.io.IOException
 import java.time.LocalDate
 
@@ -76,6 +77,18 @@ class Repositorio(
 
         /** PostgREST devuelve a lo mas esto por consulta: las tablas mas largas se piden por paginas (offset). */
         const val PAGINA = 1000
+
+        /**
+         * La ultima lectura del historial que pide el medidor de Inicio (ultimaLecturaDeEstacion y ultimasLecturasRio) cambia
+         * a lo mas cada hora: no se vuelve a pedir en 30 min (la web: lib/consultasRio.js TTL_MS).
+         */
+        const val TTL_ULTIMA_MS = 30 * 60_000L
+
+        /** Cuantos dias atras mira la consulta de las ultimas lecturas de un rio (lib/consultasRio.js DIAS_RIO). */
+        const val DIAS_RIO = 60L
+
+        /** Lo que el medidor de Inicio lee de lectura_caudal (lib/consultasRio.js COLUMNAS). */
+        private const val COLUMNAS_LECTURA = "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon"
     }
 
     private suspend fun <T> consultar(clave: String, pedir: suspend () -> String, convertir: (String) -> T): Resultado<T> =
@@ -568,6 +581,63 @@ class Repositorio(
             { supabase.get("lectura_caudal", filtros) },
             { lista<LecturaCaudalBreve>(it).firstOrNull() },
         )
+    }
+
+    /**
+     * La lectura mas nueva de una estacion de ANA en el historial (lectura_caudal), de hoy o de hace semanas, con su valor,
+     * su unidad, sus umbrales y su posicion (30 min; la web: lib/consultasRio.js ultimaLecturaCaudal): el medidor de Inicio
+     * sin una lectura que valga dice cual fue, cuanto marco y a cuanto queda. `rio` desempata estaciones del mismo nombre en
+     * rios distintos. null si nunca midio.
+     */
+    suspend fun ultimaLecturaDeEstacion(estacion: String, rio: String? = null): Resultado<CaudalActual?> {
+        val filtros = buildMap {
+            put("select", COLUMNAS_LECTURA)
+            put("estacion", "eq.$estacion")
+            if (!rio.isNullOrBlank()) put("rio", "eq.$rio")
+            put("order", "fecha.desc,hora.desc")
+            put("limit", "1")
+        }
+        return consultarConPlazo(
+            "ultima_lectura:$estacion:${rio ?: ""}", TTL_ULTIMA_MS,
+            { supabase.get("lectura_caudal", filtros) },
+            { lista<CaudalActual>(it).firstOrNull() },
+        )
+    }
+
+    /**
+     * La lectura mas nueva de cada estacion de ANA de un rio (`rio` como lo escribe ANA: "Mantaro") en los ultimos 60 dias,
+     * de la mas nueva a la mas vieja (30 min; la web: lib/consultasRio.js ultimasLecturasRio): el medidor de un rio con trazo
+     * sin fila en caudal_actual elige la mas cercana. La consulta trae a lo mas 500 filas y puede dejar fuera una estacion
+     * que callo hace dias: las de `estaciones` (las del trazo) que falten se piden una por una (ultimaLecturaDeEstacion); si
+     * alguna falla, se sigue con las demas. Vacia si no hay ninguna. Convertidas en `calculo` (hasta 500 filas).
+     */
+    suspend fun ultimasLecturasRio(
+        rio: String, estaciones: List<String> = emptyList(), ahoraMs: Long = System.currentTimeMillis(),
+    ): Resultado<List<CaudalActual>> = withContext(calculo) {
+        val lista = estaciones.filter { it.isNotBlank() }.distinct().sorted()
+        val desde = Tiempo.hoyPeru(ahoraMs).minusDays(DIAS_RIO).toString()
+        val delRio = consultarConPlazo(
+            "ultimas_lecturas_rio:$rio${if (lista.isNotEmpty()) ":" + lista.joinToString("|") else ""}", TTL_ULTIMA_MS,
+            { supabase.get("lectura_caudal", mapOf(
+                "select" to COLUMNAS_LECTURA, "rio" to "eq.$rio", "fecha" to "gte.$desde", "order" to "fecha.desc,hora.desc", "limit" to "500")) },
+            { UltimasLecturas.deCadaEstacion(lista<CaudalActual>(it)) },
+        )
+        val faltan = UltimasLecturas.queFaltan(delRio.dato, lista)
+        if (faltan.isEmpty()) return@withContext delRio
+        val extra = coroutineScope {
+            faltan.map { e ->
+                async {
+                    try {
+                        ultimaLecturaDeEstacion(e, rio).dato
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }.map { it.await() }
+        }
+        delRio.copy(dato = UltimasLecturas.juntar(delRio.dato, extra.filterNotNull(), desde))
     }
 
     /** Trazo fino (~6 m) de un rio, solo cuando esta a la vista de cerca (12 h: casi no cambia). */

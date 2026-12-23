@@ -54,6 +54,7 @@ import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.EstadoCauceRio
 import pe.simpac.app.dominio.EstadoRio
 import pe.simpac.app.dominio.EstadoZona
+import pe.simpac.app.dominio.FallaFuente
 import pe.simpac.app.dominio.Fen
 import pe.simpac.app.dominio.GeoJson
 import pe.simpac.app.dominio.Geometria
@@ -107,6 +108,8 @@ enum class Capa(
     LLUVIA_OBSERVADA("lluvia_observada", "Lluvia de ayer / de la semana", "Lluvia ayer", GruposCapa.LLUVIA, 0.0, false, nuevaV2 = true),
     SATELITE("satelite", "Lluvia por satélite (NASA)", "Satélite", GruposCapa.LLUVIA, 0.0, false, nuevaV2 = true),
     RIOS("rios", "Ríos", "Ríos", GruposCapa.RIOS, 0.0, true),
+    // apagada de fabrica, como en la web; sus estaciones llegan con la carga del mapa (las usan las zonas)
+    HIDRO_SENAMHI("hidro_senamhi", HidroSenamhi.CAPA, "Ríos SENAMHI", GruposCapa.RIOS, 0.0, false),
     DESBORDES("desbordes", "Desbordes y daños pasados", "Desbordes", GruposCapa.RIOS, Incidentes.DESDE_ZOOM, true, nuevaV2 = true),
     ESTACIONES("estaciones", "Estaciones SENAMHI", "Estaciones", GruposCapa.RIOS, Cauces.ESTACIONES_DESDE.toDouble(), false),
     FEN("fen", "Eventos El Niño pasados", "El Niño", GruposCapa.NINO, 0.0, false, nuevaV2 = true),
@@ -309,6 +312,7 @@ internal fun estadoTrasCarga(base: EstadoMapa, actual: EstadoMapa, repintadas: L
         cauceFino = if (refresco) actual.cauceFino else base.cauceFino,
         franjas = if (refresco) actual.franjas.mapNotNull { f -> fuertes[f.rio.rioAna]?.let { r -> f.copy(rio = r) } } else base.franjas,
         refrescando = actual.refrescando,
+        // las estaciones de SENAMHI, su nota y lo que dice su latido vienen con la carga (base)
     )
 }
 
@@ -454,6 +458,18 @@ data class EstadoMapa(
     val vistaZonas: VistaZonas? = null,
     /** La oracion del rio vigilado en la nota de la capa Zonas (Cauces.notaVigilados), armada con la carga; null sin el. */
     val notaVigilados: String? = null,
+    /**
+     * La capa «Estaciones de SENAMHI (ríos)», armada con la carga desde la misma lectura de la red que usan las zonas: sus
+     * estaciones en su orden de dibujo (HidroSenamhi.paraDibujar), su nota (null si la red no se pudo leer) y cuando se leyo.
+     */
+    val hidroSenamhi: List<HidroSenamhi.EnMapa> = emptyList(),
+    val notaHidro: String? = null,
+    val obtenidoHidroEn: Long? = null,
+    /**
+     * Lo que dice el latido de la red (HidroSenamhi.fallasDeLatidos), de la consulta de latidos de la misma carga
+     * (LecturasMapa.latidosHidro): sin otra consulta ni pedidos que compitan.
+     */
+    val fallasHidro: List<FallaFuente> = emptyList(),
     val errores: Map<Capa, String> = emptyMap(),          // "No se pudo cargar ..." por capa (su nota en la hoja Capas)
     val cargandoCapas: Set<Capa> = emptySet(),            // capas que estan pidiendo datos ahora mismo (solo para el indicador)
     /** Un refresco de las capas base esta en camino (cada 5 min y al volver al mapa): sin "cargando", solo la barra fina. */
@@ -480,6 +496,8 @@ data class EstadoMapa(
             Capa.FEN -> if (fenCargando) "Leyendo el mapa del evento..." else fen?.nota
             Capa.DESBORDES -> if (obtenidoIncidentesEn == null) null else Incidentes.nota(incidentes, riosVigiladosNombres)
             Capa.REPORTES -> if (obtenidoReportesEn == null) null else if (reportes.isEmpty()) "No hay reportes vigentes de la comunidad a la vista." else "${reportes.size} ${if (reportes.size == 1) "reporte vigente" else "reportes vigentes"} de la comunidad a la vista (leídos ${Tiempo.horaCorta(obtenidoReportesEn)})."
+            // lo que marca la red y, despues, lo que dice su latido (map/saludCapas.js notaConFallas): sin marcar la capa como caida
+            Capa.HIDRO_SENAMHI -> (listOfNotNull(notaHidro) + fallasHidro.map { it.texto }).joinToString(" ").ifBlank { null }
             else -> null
         }
     }
@@ -517,16 +535,35 @@ data class EstadoMapa(
  * Zonas) y su nota junta los fallos de todos, sin que el exito de uno borre el fallo de otro. Las zonas de los rios del pais
  * no van aqui: su nota dice si no se pudieron leer las de la vista de ahora (Cauces.notaZonasPais).
  */
-private enum class Origen(val capa: Capa) {
+internal enum class Origen(val capa: Capa) {
     AVISOS(Capa.AVISOS),
     CAUDALES(Capa.RIOS),
     CAUCES(Capa.RIOS),
     MASHCON(Capa.RIOS),
     ZONAS_MASHCON(Capa.ZONAS),
     FRANJAS(Capa.ZONAS),
+    HIDRO_SENAMHI(Capa.HIDRO_SENAMHI),
     ESTACIONES(Capa.ESTACIONES),
     ACUDIR(Capa.ACUDIR),
 }
+
+/**
+ * Los fallos de las consultas de una carga por origen: cada fallo parcial es la nota de su capa (android18; antes solo
+ * salia al pie de la hoja Capas, entre las fuentes). `fallo` arma el texto para la persona con la etiqueta del registro, la
+ * frase y la causa (MapaViewModel.fallo: ErrorConsulta.paraPersona). Un origen que se leyo queda en null (borra su fallo).
+ */
+internal fun fallosDeCarga(l: LecturasMapa, fallo: (donde: String, base: String, causa: Throwable?) -> String): Map<Origen, String?> = mapOf(
+    Origen.AVISOS to l.avisos.exceptionOrNull()?.let { fallo("avisos", "No se pudieron leer los avisos de SENAMHI.", it) },
+    Origen.CAUDALES to l.caudales.exceptionOrNull()?.let { fallo("caudales", "No se pudieron leer los niveles de los ríos de ANA.", it) },
+    Origen.CAUCES to l.cauces.exceptionOrNull()?.let { fallo("cauces", "No se pudieron leer los trazos de los ríos.", it) },
+    Origen.MASHCON to (l.vigilados.exceptionOrNull() ?: l.senalesVigilado.exceptionOrNull())?.let { fallo("mashcon", "No se pudo leer el río Mashcón.", it) },
+    Origen.ZONAS_MASHCON to l.zonasVigilado.exceptionOrNull()?.let { fallo("zonas_mashcon", "No se pudieron leer las zonas del río Mashcón.", it) },
+    Origen.HIDRO_SENAMHI to l.hidro.exceptionOrNull()?.let { fallo("hidro_senamhi", HidroSenamhi.FALLO_CARGA, it) },
+)
+
+/** La nota de fallo de `capa` con los fallos de sus origenes (`fallos`; sin ninguno, null): no se borran entre si. */
+internal fun notaDeFallos(fallos: Map<Origen, String>, capa: Capa): String? =
+    Origen.entries.filter { it.capa == capa }.mapNotNull { fallos[it] }.distinct().joinToString(" ").ifEmpty { null }
 
 /**
  * Lo que arma una carga completa fuera del hilo principal: el estado y lo que el ViewModel aplica en el hilo
@@ -764,7 +801,9 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         // las franjas que ya no estan se vuelven a pedir si su rio vuelve a estar en alerta o emergencia
         if (refresco) franjasPedidas.retainAll(_estado.value.franjas.map { it.rio.rioAna }.toSet())
         for ((origen, texto) in armado.fallos) anotar(origen, texto)
-        if (!refresco) cargarCapasActivas() else if (Capa.ZONAS in _estado.value.capas) pedirFranjas()
+        if (!refresco) cargarCapasActivas() else {
+            if (Capa.ZONAS in _estado.value.capas) pedirFranjas()
+        }
         // la vista de ahora con los datos nuevos: pide lo que falte y la nota de las zonas vuelve a decir lo que se ve
         ultimaVista?.let { (caja, zoom) -> vistaCambio(caja, zoom) }
     }
@@ -888,8 +927,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
     /** Fallo (o exito, con null) de un origen: la nota de su capa junta los fallos de todos sus origenes. */
     private fun anotar(origen: Origen, texto: String?) {
         if (texto == null) fallos.remove(origen) else fallos[origen] = texto
-        val capa = origen.capa
-        conError(capa, Origen.entries.filter { it.capa == capa }.mapNotNull { fallos[it] }.distinct().joinToString(" ").ifEmpty { null })
+        conError(origen.capa, notaDeFallos(fallos, origen.capa))
     }
 
     /**
@@ -1358,14 +1396,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun armar(departamento: String, centro: Coord, externo: CoroutineScope, previa: CaudalesAna?): Pair<Armado, Deferred<CaudalesAna?>?> {
         val (l, tAna) = leer(departamento, centro, externo, previa)
-        // cada fallo parcial es la nota de su capa (android18): antes solo salia al pie de la hoja Capas, entre las fuentes
-        val fallosArmar: Map<Origen, String?> = mapOf(
-            Origen.AVISOS to l.avisos.exceptionOrNull()?.let { fallo("avisos", "No se pudieron leer los avisos de SENAMHI.", it) },
-            Origen.CAUDALES to l.caudales.exceptionOrNull()?.let { fallo("caudales", "No se pudieron leer los niveles de los ríos de ANA.", it) },
-            Origen.CAUCES to l.cauces.exceptionOrNull()?.let { fallo("cauces", "No se pudieron leer los trazos de los ríos.", it) },
-            Origen.MASHCON to (l.vigilados.exceptionOrNull() ?: l.senalesVigilado.exceptionOrNull())?.let { fallo("mashcon", "No se pudo leer el río Mashcón.", it) },
-            Origen.ZONAS_MASHCON to l.zonasVigilado.exceptionOrNull()?.let { fallo("zonas_mashcon", "No se pudieron leer las zonas del río Mashcón.", it) },
-        )
+        val fallosArmar = fallosDeCarga(l, ::fallo)
         if (l.avisos.isFailure && l.caudales.isFailure && l.cauces.isFailure) {
             // sin el motivo tecnico en pantalla (traia el host de Supabase): la frase y el consejo de ErrorConsulta
             val causa = l.caudales.exceptionOrNull() ?: l.avisos.exceptionOrNull() ?: l.cauces.exceptionOrNull()
@@ -1400,7 +1431,8 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
     ): Pair<LecturasMapa, Deferred<CaudalesAna?>?> = coroutineScope {
         val tAlertas = async { runCatching { repo.alertas() } }
         val tLluvia = async { runCatching { repo.lluviaAhora() } }
-        val tLatidos = async { runCatching { repo.latidos() } }
+        // una sola consulta de latidos: los de la zona (como Inicio) y los de la nota de la capa de SENAMHI (LATIDOS_CARGA)
+        val tLatidos = async { runCatching { repo.latidos(LATIDOS_CARGA) } }
         val tHidro = async { runCatching { repo.hidroSenamhi() } }
         val tAvisos = async { runCatching { repo.avisosVigentes() } }
         val tCaudales = async { runCatching { repo.caudales() } }
@@ -1416,7 +1448,8 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         val caudalesLeidos = rCaudales.getOrNull()?.dato
         // si el servidor no tiene ANA al dia (con los latidos ya leidos), el telefono la lee directo y la junta con
         // caudal_actual (Repositorio.caudalesConAna, la misma union que Inicio y Alertas); con el servidor al dia no pide nada
-        val rLatidos = tLatidos.await()
+        val rTodos = tLatidos.await()
+        val rLatidos = latidosDe(rTodos, Salud.SERVICIOS)
         val servidor = rCaudales.getOrNull()
         val latidosLeidos = rLatidos.getOrNull()
         val pideAna = servidor != null &&
@@ -1442,6 +1475,7 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
             zonasVigilado = tZonasVig.await(), senalesVigilado = tSenalesVig.await(), cauces = rCauces,
             senalesCauces = rSenalesCauces, senamhiCauces = rRios.fold({ it.senamhi }, { Result.failure(it) }),
             respaldoPais = respaldoPais, respaldoDepto = respaldoDepto, estaciones = tEstaciones?.await(),
+            latidosHidro = latidosDe(rTodos, HidroSenamhi.LATIDOS),
         )
             .conAnaDirecta(mientras)   // mientras llega la lectura nueva, la de la pantalla unida a lo nuevo del servidor
             .conRios(rRios) to tAna    // las filas sin geometria con sus trazos ya convertidos (riosPais): livianas no los vuelve a convertir

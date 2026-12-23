@@ -224,8 +224,9 @@ class ParidadZonaTest {
         assertTrue(e.rios.all { it.sinMedicion })
         val m = e.medidor!!
         assertFalse(m.alDia)
-        // como la web (textosSinMedicion + textoUltimaLectura): la estacion, sin medicion reciente, y su ultima lectura
-        assertTrue(m.sinMedicion, m.sinMedicion!!.startsWith("Estación ${m.estacion} (ANA): sin medición reciente. Última lectura: hoy 08:00 (hace 7 h) · "))
+        // como la web (textosSinMedicion + textoUltimaLectura): la estacion, sin medicion reciente, y su ultima lectura aparte
+        assertEquals("Estación ${m.estacion} (ANA): sin medición reciente.", m.sinMedicion)
+        assertTrue(m.ultimaLinea, m.ultimaLinea!!.startsWith("Última lectura: hoy 08:00 (hace 7 h) · "))
         assertEquals(
             "no llegan datos nuevos de ANA desde las 08:00",
             e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora,
@@ -235,15 +236,35 @@ class ParidadZonaTest {
 
     @Test
     fun el_medidor_sin_medicion_reciente_dice_la_estacion_y_su_ultima_lectura() {
+        // como la web (lenguaje.js textosSinMedicion): la frase y, aparte, la linea de su ultima lectura
+        val ayer = MASHCON_HOY.copy(fecha = "2026-12-17", hora = "00:00")
         assertEquals(
-            "Estación Mashcón (ANA): sin medición reciente. Última lectura: ayer 00:00 (hace 39 h) · 0,34 m³/s",
-            ArmadoInicio.sinMedicionReciente("Mashcón", Tiempo.parsearMs("2026-12-17T00:00:00-05:00"), "0,34 m³/s", AHORA),
+            ArmadoInicio.TextosSinMedicion("Estación Mashcón (ANA): sin medición reciente.", "Última lectura: ayer 00:00 (hace 39 h) · 0,34 m³/s"),
+            ArmadoInicio.textosSinMedicion("Mashcón", ayer, ayer, corteLargo = false, AHORA),
+        )
+        val sinValor = MASHCON_HOY.copy(fecha = "2026-12-01", hora = "19:00", valor = null)
+        assertEquals(
+            ArmadoInicio.TextosSinMedicion("Estación Mashcón (ANA): sin medición reciente.", "Última lectura: 1 dic 19:00 (hace 16 días)"),
+            ArmadoInicio.textosSinMedicion("Mashcón", sinValor, null, corteLargo = false, AHORA),
+        )
+        // sin ultima lectura conocida (todavia no llega del historial, o fallo): solo la frase, nada inventado
+        assertEquals(
+            ArmadoInicio.TextosSinMedicion("ANA no tiene una medición reciente de esta estación.", null),
+            ArmadoInicio.textosSinMedicion(null, null, null, corteLargo = false, AHORA),
         )
         assertEquals(
-            "Estación Mashcón (ANA): sin medición reciente. Última lectura: 1 dic 19:00 (hace 16 días)",
-            ArmadoInicio.sinMedicionReciente("Mashcón", Tiempo.parsearMs("2026-12-01T19:00:00-05:00"), null, AHORA),
+            ArmadoInicio.TextosSinMedicion("Estación Mashcón (ANA): sin medición reciente.", null),
+            ArmadoInicio.textosSinMedicion("Mashcón", null, null, corteLargo = true, AHORA),
         )
-        assertEquals("ANA no tiene una medición reciente de esta estación.", ArmadoInicio.sinMedicionReciente(null, null, null, AHORA))
+        // en un corte largo, la fecha va en la frase y la linea dice solo cuanto marco
+        assertEquals(
+            ArmadoInicio.TextosSinMedicion("Estación Mashcón (ANA): sin datos desde ayer a las 00:00.", "Última lectura: 0,34 m³/s"),
+            ArmadoInicio.textosSinMedicion("Mashcón", ayer, ayer, corteLargo = true, AHORA),
+        )
+        assertEquals(
+            ArmadoInicio.TextosSinMedicion("ANA no tiene datos de esta estación desde ayer a las 00:00.", "Última lectura: 0,34 m³/s"),
+            ArmadoInicio.textosSinMedicion(null, ayer, ayer, corteLargo = true, AHORA),
+        )
     }
 
     // ---- el corte largo de ANA (desde el 19 dic de 2026: ANA no responde al servidor, fuera del Peru) ----
@@ -789,7 +810,8 @@ class ParidadZonaTest {
         assertTrue(e.rios.all { it.texto.startsWith("sin datos de ANA") || it.texto.startsWith("sin caudales de ANA") })
         assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.lineaRios, e.notaAna).any { it.contains("ANA no envía") })
         // el medidor, como en el corte (zonaAhora.js anaLarga incluye el de la zona sola): la estacion y su fecha
-        assertEquals("Estación Mashcón (ANA): sin datos desde ayer a las 00:00. Última lectura: 0,34 m³/s.", e.medidor?.sinMedicion)
+        assertEquals("Estación Mashcón (ANA): sin datos desde ayer a las 00:00.", e.medidor?.sinMedicion)
+        assertEquals("Última lectura: 0,34 m³/s", e.medidor?.ultimaLinea)
     }
 
     @Test

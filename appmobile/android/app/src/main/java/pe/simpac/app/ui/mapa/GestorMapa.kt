@@ -45,6 +45,7 @@ import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Fen
 import pe.simpac.app.dominio.GeoJson
 import pe.simpac.app.dominio.Geometria
+import pe.simpac.app.dominio.HidroSenamhi
 import pe.simpac.app.dominio.Incidentes
 import pe.simpac.app.dominio.Lluvia
 import pe.simpac.app.dominio.NivelZona
@@ -72,6 +73,8 @@ sealed class Seleccion {
      */
     data class Zona(val zona: ZonaDibujo, val lat: Double? = null, val lon: Double? = null) : Seleccion()
     data class Estacion(val estacion: EstacionSenamhi) : Seleccion()
+    /** Una estacion de la red hidrometrica de SENAMHI (capa «Estaciones de SENAMHI (ríos)»): su ficha. */
+    data class EstacionHidro(val estacion: HidroSenamhi.EnMapa) : Seleccion()
     data class Acudir(val punto: PuntoAcudir) : Seleccion()
     /** Una localidad del pronostico: la fila del dia elegido y sus 3 dias. */
     data class Localidad(val fila: PronosticoLocalidad, val propias: List<PronosticoLocalidad>, val tuya: Boolean) : Seleccion()
@@ -143,21 +146,30 @@ class GestorMapa(
 ) {
     private val res = mapa.resources
     private val densidad = res.displayMetrics.density
-    private val capaFen = FolderOverlay()
-    private val capaAvisos = FolderOverlay()
-    private val capaNowcast = FolderOverlay()
-    private val capaZonas = FolderOverlay()
-    private val capaFranjas = FolderOverlay()
-    private val capaRios = FolderOverlay()
-    private val capaEstacionesRio = FolderOverlay()
-    private val capaDesbordes = FolderOverlay()
-    private val capaLluvia = FolderOverlay()
-    private val capaEstaciones = FolderOverlay()
-    private val capaPronostico = FolderOverlay()
-    private val capaAcudir = FolderOverlay()
-    private val capaReportes = FolderOverlay()
-    private val capaRotulos = FolderOverlay()
-    private val capaUbicacion = FolderOverlay()
+    // una carpeta por CarpetaMapa, que fija su orden de dibujo y de toque (el zIndexOffset de la web)
+    private val carpetas: Map<CarpetaMapa, FolderOverlay> = CarpetaMapa.entries.associateWith { FolderOverlay() }
+    private val capaFen = carpetas.getValue(CarpetaMapa.FEN)
+    private val capaAvisos = carpetas.getValue(CarpetaMapa.AVISOS)
+    private val capaNowcast = carpetas.getValue(CarpetaMapa.NOWCAST)
+    private val capaZonas = carpetas.getValue(CarpetaMapa.ZONAS)
+    private val capaFranjas = carpetas.getValue(CarpetaMapa.FRANJAS)
+    private val capaRios = carpetas.getValue(CarpetaMapa.RIOS)
+    // las estaciones de SENAMHI de rio: las grises y las normales bajo los discos de ANA (los del nivel que usa SIFEC); las
+    // que SENAMHI marca, encima de los discos de ANA que no estan en alerta ni emergencia
+    private val capaHidroAbajo = carpetas.getValue(CarpetaMapa.HIDRO_SENAMHI_ABAJO)
+    private val capaEstacionesRio = carpetas.getValue(CarpetaMapa.ESTACIONES_RIO)
+    private val capaHidroMarcadas = carpetas.getValue(CarpetaMapa.HIDRO_SENAMHI_MARCADAS)
+    // las insignias de los avisos, sobre las estaciones de SENAMHI; los discos de ANA en alerta o emergencia, sobre ellas
+    private val capaInsignias = carpetas.getValue(CarpetaMapa.INSIGNIAS_AVISOS)
+    private val capaEstacionesFuertes = carpetas.getValue(CarpetaMapa.ESTACIONES_RIO_FUERTES)
+    private val capaDesbordes = carpetas.getValue(CarpetaMapa.DESBORDES)
+    private val capaLluvia = carpetas.getValue(CarpetaMapa.LLUVIA)
+    private val capaEstaciones = carpetas.getValue(CarpetaMapa.ESTACIONES)
+    private val capaPronostico = carpetas.getValue(CarpetaMapa.PRONOSTICO)
+    private val capaAcudir = carpetas.getValue(CarpetaMapa.ACUDIR)
+    private val capaReportes = carpetas.getValue(CarpetaMapa.REPORTES)
+    private val capaRotulos = carpetas.getValue(CarpetaMapa.ROTULOS)
+    private val capaUbicacion = carpetas.getValue(CarpetaMapa.UBICACION)
 
     private companion object {
         /** Opacidad del relleno de una zona por su tipo y subtipo (zonasRio.js RELLENO); las demas no se dibujan. */
@@ -200,6 +212,9 @@ class GestorMapa(
     // reusa en cada parada del mapa; se vacia al llegar rios nuevos
     private val rotulosHechos = HashMap<String, Marker>()
     private val avisosDibujados = ArrayList<Pair<AvisoDibujo, List<Overlay>>>()
+    // las estaciones de SENAMHI dibujadas y el tamano de su disco (cambia al cruzar una banda de zoom)
+    private val hidroDibujadas = ArrayList<Pair<Marker, HidroSenamhi.EnMapa>>()
+    private var escalaHidro = 1f
     private var finos: Map<String, List<List<Coord>>> = emptyMap()
     private var capas: Set<Capa> = emptySet()
     private var marcadorUbicacion: Marker? = null
@@ -246,10 +261,7 @@ class GestorMapa(
         mapa.isVerticalMapRepetitionEnabled = false
         // el Peru con margen: no vale la pena cargar tiles de otro continente
         mapa.setScrollableAreaLimitDouble(BoundingBox(2.5, -66.0, -20.5, -84.5))
-        listOf(
-            capaFen, capaAvisos, capaNowcast, capaZonas, capaFranjas, capaRios, capaEstacionesRio, capaDesbordes, capaLluvia,
-            capaEstaciones, capaPronostico, capaAcudir, capaReportes, capaRotulos, capaUbicacion,
-        ).forEach { mapa.overlays.add(it) }
+        CarpetaMapa.entries.forEach { mapa.overlays.add(carpetas.getValue(it)) }
         mapa.addMapListener(DelayedMapListener(object : MapListener {
             override fun onScroll(event: ScrollEvent?): Boolean { revisarVista(); return true }
             override fun onZoom(event: ZoomEvent?): Boolean { revisarVista(); return true }
@@ -301,8 +313,13 @@ class GestorMapa(
     private fun aplicarVisibilidad() {
         val zoom = mapa.zoomLevelDouble
         capaAvisos.isEnabled = Capa.AVISOS in capas
+        capaInsignias.isEnabled = Capa.AVISOS in capas
         capaRios.isEnabled = Capa.RIOS in capas
         capaEstacionesRio.isEnabled = Capa.RIOS in capas
+        capaEstacionesFuertes.isEnabled = Capa.RIOS in capas
+        capaHidroAbajo.isEnabled = Capa.HIDRO_SENAMHI in capas
+        capaHidroMarcadas.isEnabled = Capa.HIDRO_SENAMHI in capas
+        escalarHidro(zoom)
         capaRotulos.isEnabled = Capa.RIOS in capas && zoom >= Cauces.ROTULOS_DESDE
         // las zonas se piden y se dibujan desde zoom 12, pero se ven desde el 13 (lib/cauces.js ZONAS_SE_VEN_DESDE)
         capaZonas.isEnabled = Capa.ZONAS in capas && zoom >= Cauces.ZONAS_SE_VEN_DESDE
@@ -322,8 +339,10 @@ class GestorMapa(
     // ---- avisos ----
     fun mostrarAvisos(avisos: List<AvisoDibujo>) {
         vaciar(capaAvisos)
+        vaciar(capaInsignias)
         avisosDibujados.clear()
         val nuevos = ArrayList<Overlay>()
+        val insignias = ArrayList<Overlay>()
         for (a in avisos.sortedBy { it.aviso.nivel ?: 0 }) {
             val color = Paleta.aviso(a.aviso.nivel).toInt()
             val overlays = ArrayList<Overlay>()
@@ -351,11 +370,12 @@ class GestorMapa(
                 m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 m.infoWindow = null
                 m.setOnMarkerClickListener { _, _ -> alTocar(Seleccion.Avisos(listOf(a))); true }
-                nuevos += m; overlays += m
+                insignias += m; overlays += m
             }
             avisosDibujados += a to overlays
         }
         poner(capaAvisos, nuevos)
+        poner(capaInsignias, insignias)
         revisarVista()
     }
 
@@ -657,20 +677,61 @@ class GestorMapa(
     }.toInt()
 
     // ---- estaciones de rio (ANA) ----
+    /** Los discos de ANA: los de alerta o emergencia en su propia carpeta, sobre todos los demas marcadores (CarpetaMapa). */
     fun mostrarEstacionesRio(lista: List<EstacionRioDibujo>) {
         vaciar(capaEstacionesRio)
-        val nuevos = ArrayList<Overlay>(lista.size)
-        for (e in lista.sortedBy { if (it.fuerte) 1 else 0 }) {
+        vaciar(capaEstacionesFuertes)
+        val nuevos = HashMap<CarpetaMapa, ArrayList<Overlay>>()
+        for (e in lista) {
             val m = Marker(mapa)
             m.position = GeoPoint(e.caudal.lat!!, e.caudal.lon!!)
             m.icon = IconosMapa.disco(res, Paleta.rio(e.estado), e.fuerte)
             m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
             m.infoWindow = null
             m.setOnMarkerClickListener { _, _ -> alTocar(Seleccion.EstacionRio(e)); true }
-            nuevos += m
+            nuevos.getOrPut(CarpetaMapa.deEstacionRio(e.fuerte)) { ArrayList() } += m
         }
-        poner(capaEstacionesRio, nuevos)
+        poner(capaEstacionesRio, nuevos[CarpetaMapa.ESTACIONES_RIO].orEmpty())
+        poner(capaEstacionesFuertes, nuevos[CarpetaMapa.ESTACIONES_RIO_FUERTES].orEmpty())
         mapa.invalidate()
+    }
+
+    /**
+     * La capa «Estaciones de SENAMHI (ríos)» (map/layers/hidroSenamhi.js): un disco con una ola por estacion, del color de su
+     * nivel de SENAMHI con la lectura fresca y gris si no (vieja o sin nivel). `lista` ya viene en su orden de dibujo
+     * (HidroSenamhi.paraDibujar): las grises abajo y la roja arriba; las grises y las normales van bajo los discos de ANA y
+     * las que SENAMHI marca, encima (CarpetaMapa.deHidroSenamhi). El disco se achica con el mapa alejado
+     * (HidroSenamhi.escalaDisco). Tocarla abre su ficha. Su etiqueta va en Marker.title, que osmdroid solo usa para su
+     * ventana de informacion (aqui no hay): TalkBack no la anuncia, porque el mapa no expone un nodo por marcador.
+     */
+    fun mostrarHidroSenamhi(lista: List<HidroSenamhi.EnMapa>) {
+        vaciar(capaHidroAbajo)
+        vaciar(capaHidroMarcadas)
+        hidroDibujadas.clear()
+        escalaHidro = HidroSenamhi.escalaDisco(mapa.zoomLevelDouble)
+        val nuevos = HashMap<CarpetaMapa, ArrayList<Overlay>>()
+        for (d in lista) {
+            val m = Marker(mapa)
+            m.position = GeoPoint(d.lat, d.lon)
+            m.icon = IconosMapa.olaSenamhi(res, d.estado.color, escalaHidro)
+            m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+            m.infoWindow = null
+            m.title = d.etiqueta
+            m.setOnMarkerClickListener { _, _ -> alTocar(Seleccion.EstacionHidro(d)); true }
+            nuevos.getOrPut(CarpetaMapa.deHidroSenamhi(d)) { ArrayList() } += m
+            hidroDibujadas += m to d
+        }
+        poner(capaHidroAbajo, nuevos[CarpetaMapa.HIDRO_SENAMHI_ABAJO].orEmpty())
+        poner(capaHidroMarcadas, nuevos[CarpetaMapa.HIDRO_SENAMHI_MARCADAS].orEmpty())
+        mapa.invalidate()
+    }
+
+    /** Al cruzar una banda de zoom (vista pais, region, de cerca), el disco de cada estacion de SENAMHI con su tamano. */
+    private fun escalarHidro(zoom: Double) {
+        val escala = HidroSenamhi.escalaDisco(zoom)
+        if (escala == escalaHidro) return
+        escalaHidro = escala
+        for ((m, d) in hidroDibujadas) m.icon = IconosMapa.olaSenamhi(res, d.estado.color, escala)
     }
 
     // ---- zonas ----

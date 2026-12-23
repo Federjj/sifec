@@ -198,6 +198,7 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
     LaunchedEffect(estado.rios, estado.mashcon) { gestor.mostrarRios(estado.rios, estado.mashcon) }
     LaunchedEffect(estado.cauceFino) { gestor.mostrarFinos(estado.cauceFino) }
     LaunchedEffect(estado.estacionesRio) { gestor.mostrarEstacionesRio(estado.estacionesRio) }
+    LaunchedEffect(estado.hidroSenamhi) { gestor.mostrarHidroSenamhi(estado.hidroSenamhi) }
     LaunchedEffect(estado.zonas) { gestor.mostrarZonas(estado.zonas) }
     LaunchedEffect(estado.franjas) { gestor.mostrarFranjas(estado.franjas) }
     LaunchedEffect(estado.estaciones) { gestor.mostrarEstaciones(estado.estaciones) }

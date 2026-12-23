@@ -40,6 +40,13 @@ data class EstadoNuevo(
 ) {
     /** La posicion ya sirve pero podria mejorar (peor que 30 m o sin dato de precision): se ofrece "Mejorar precision". */
     val puedeMejorar: Boolean get() = gps == EstadoGps.LISTA && !afinando && !soloAproximada && (precisionM == null || precisionM > Ubicacion.PRECISION_REPORTE_M)
+
+    /**
+     * El consejo bajo la precision (Ubicacion.avisoPrecision: "Prueba Mejorar precisión..."), solo con su boton a la vista
+     * (puedeMejorar): con permiso aproximado lo que sirve es cambiar el permiso (su texto ya lo dice) y mientras afina no hay
+     * boton (la web lo deja deshabilitado). Asi el consejo nunca apunta a algo que no esta en pantalla.
+     */
+    val consejoPrecision: String? get() = if (puedeMejorar) Ubicacion.avisoPrecision(precisionM) else null
 }
 
 /**

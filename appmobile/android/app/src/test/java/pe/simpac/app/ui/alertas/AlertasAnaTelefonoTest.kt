@@ -31,11 +31,16 @@ class AlertasAnaTelefonoTest {
     /** caudal_actual vacia (asi esta desde el 19 dic), leida a la hora de la carga. */
     private fun vacia(ahora: Long) = Resultado(emptyList<CaudalActual>(), ahora, false)
 
-    /** Lo que publica AlertasViewModel.cargar con `ana` (null: aun no llega o no se pidio). */
-    private fun estado(departamento: String, servidor: List<AlertaActual> = emptyList(), ana: CaudalesAna? = NOCHE, ahora: Long = AHORA): EstadoAlertas {
+    /**
+     * Lo que publica AlertasViewModel.cargar con `ana` (null: no se pidio o fallo; con `enCamino`, aun no llega y no hay una
+     * lectura anterior).
+     */
+    private fun estado(
+        departamento: String, servidor: List<AlertaActual> = emptyList(), ana: CaudalesAna? = NOCHE, ahora: Long = AHORA, enCamino: Boolean = false,
+        antes: EstadoAlertas = EstadoAlertas(departamento = departamento, zonaLeida = true),
+    ): EstadoAlertas {
         val f = AlertasViewModel.fuentesRios(vacia(ahora), null, ana, null, respaldoPaisLeido = false)
-        val antes = EstadoAlertas(departamento = departamento, zonaLeida = true)
-        return AlertasViewModel.conCarga(antes, Resultado(servidor, ahora, false), f, null, ana, null, null, ahora)
+        return AlertasViewModel.conCarga(antes, Resultado(servidor, ahora, false), f, null, ana, null, null, ahora, enCamino)
     }
 
     @Test
@@ -80,7 +85,7 @@ class AlertasAnaTelefonoTest {
         val vieja = AlertaActual(tipo = "caudal", referencia = "Sauzal (Huancabamba)", zona = "Cajamarca", nivel = "emergencia", ts = "2026-12-19T00:00:00-05:00")
         val aviso = AlertaActual(tipo = "aviso", referencia = "meteorologico-2026-522", zona = "Cajamarca", nivel = "alerta", ts = "2026-12-21T18:00:00-05:00")
         // primero, sin la lectura (aun en camino y sin una anterior): la lista del servidor tal cual, ya sin "cargando"
-        val primero = estado("Cajamarca", listOf(vieja, aviso), ana = null)
+        val primero = estado("Cajamarca", listOf(vieja, aviso), ana = null, enCamino = true)
         assertFalse(primero.cargando)
         assertEquals(listOf(vieja, aviso), primero.todas)
         assertTrue(primero.anaTelefono.isEmpty())
@@ -91,9 +96,17 @@ class AlertasAnaTelefonoTest {
         assertEquals(listOf("Sauzal (Huancabamba)", "Pucallpa (Ucayali)", "Puerto Inca (Pachitea)").sorted(), despues.anaTelefono.mapNotNull { it.referencia }.sorted())
         // con una lectura anterior del telefono, la primera publicacion ya la usa (unida a lo nuevo del servidor): lo mismo
         assertEquals(despues, estado("Cajamarca", listOf(vieja, aviso), ana = AnaDirecta.mientrasLlega(emptyList(), NOCHE)))
-        // la revision de los rios cuenta lo que leyo el telefono: sin su lectura no se pudieron revisar; con ella, si
-        assertFalse(primero.rios!!.revisados)
+        // la revision de los rios cuenta lo que leyo el telefono: mientras llega (sin una anterior) quedan por revisar, en
+        // todo el pais y en "Mi zona" ("Revisando los ríos…", sin la nota del corte de caudal_actual); con ella, si
+        assertNull(primero.rios)
+        assertNull(primero.revision(soloMiZona = true))
+        assertEquals(VacioAlertas.REVISANDO_RIOS, VacioAlertas.textos(true, "Cajamarca", primero.revision(soloMiZona = true), null).first)
         assertTrue(despues.rios!!.revisados)
+        // la de "Mi zona" que habia (de una carga anterior sin lectura del telefono) tampoco se sigue viendo mientras llega
+        val conZona = EstadoAlertas(departamento = "Cajamarca", zonaLeida = true, riosZona = "Cajamarca" to RevisionRios(revisados = false))
+        assertNull(estado("Cajamarca", listOf(vieja, aviso), ana = null, enCamino = true, antes = conZona).riosZona)
+        // si la lectura del telefono fallo, entonces si: sin ella no se pudieron revisar
+        assertFalse(estado("Cajamarca", listOf(vieja, aviso), ana = null).rios!!.revisados)
     }
 
     @Test

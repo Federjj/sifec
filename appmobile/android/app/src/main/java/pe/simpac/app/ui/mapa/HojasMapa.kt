@@ -89,8 +89,10 @@ import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.GeoJson
 import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.Fen
+import pe.simpac.app.dominio.HidroSenamhi
 import pe.simpac.app.dominio.Incidentes
 import pe.simpac.app.dominio.Lluvia
+import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.NivelZona
 import pe.simpac.app.dominio.Nowcast
 import pe.simpac.app.dominio.Paleta
@@ -166,8 +168,9 @@ private fun BotonTextoHoja(texto: String, enabled: Boolean = true, onClick: () -
  * junte distinto), el mismo rio, estacion de ANA, Mashcon, franja o avisos en el estado nuevo, con su texto de ahora; el
  * pie dice la hora de lo que se muestra. null si ya no esta: la hoja se cierra, como el popup de la web al redibujar la
  * capa. Antes la hoja seguia con el texto del toque y la hora del estado nuevo (una calma vieja con una hora reciente).
- * La mancha del nowcasting se vuelve a buscar en la lectura nueva (manchaVigente). Lo que la carga del mapa no arma
- * (estaciones de SENAMHI, pronostico, lluvia, reportes...) queda como se toco.
+ * La mancha del nowcasting se vuelve a buscar en la lectura nueva (manchaVigente) y la estacion de la red hidrometrica de
+ * SENAMHI, en la red recien leida (estacionHidroVigente). Lo que la carga del mapa no arma (estaciones meteorologicas de
+ * SENAMHI, pronostico, lluvia, reportes...) queda como se toco.
  */
 internal fun seleccionVigente(sel: Seleccion, e: EstadoMapa): Seleccion? = when (sel) {
     is Seleccion.Zona -> zonaVigente(sel, e)
@@ -181,7 +184,23 @@ internal fun seleccionVigente(sel: Seleccion, e: EstadoMapa): Seleccion? = when 
         e.avisos.filter { it.aviso.id in ids }.takeIf { it.isNotEmpty() }?.let { Seleccion.Avisos(it) }
     }
     is Seleccion.ManchaNowcast -> manchaVigente(sel, e)
+    is Seleccion.EstacionHidro -> estacionHidroVigente(sel, e)
     else -> sel
+}
+
+/**
+ * La estacion de la red hidrometrica de SENAMHI tocada, en la red de la carga nueva: la del mismo codigo o, sin codigo, la
+ * del mismo nombre en el mismo punto, con su estado de ahora (una lectura que envejecio pasa a gris). null si la red ya no
+ * la trae: la hoja se cierra.
+ */
+private fun estacionHidroVigente(sel: Seleccion.EstacionHidro, e: EstadoMapa): Seleccion.EstacionHidro? {
+    val d = sel.estacion
+    val codigo = d.fila.codigo?.takeIf { it.isNotBlank() }
+    val nueva = (
+        if (codigo != null) e.hidroSenamhi.firstOrNull { it.fila.codigo == codigo }
+        else e.hidroSenamhi.firstOrNull { it.fila.codigo.isNullOrBlank() && it.fila.estacion == d.fila.estacion && it.lat == d.lat && it.lon == d.lon }
+        ) ?: return null
+    return if (nueva === d) sel else Seleccion.EstacionHidro(nueva)
 }
 
 /**
@@ -234,6 +253,7 @@ fun HojaSeleccion(sel: Seleccion, estado: EstadoMapa) {
         is Seleccion.EstacionRio -> HojaEstacionRio(sel.estacion, estado)
         is Seleccion.Zona -> HojaZona(sel.zona, estado.obtenidoEn)
         is Seleccion.Estacion -> HojaEstacion(sel.estacion, estado.obtenidoEstacionesEn)
+        is Seleccion.EstacionHidro -> HojaHidroSenamhi(sel.estacion, estado.obtenidoHidroEn)
         is Seleccion.Acudir -> HojaAcudir(sel.punto, estado.obtenidoAcudirEn)
         is Seleccion.Localidad -> HojaLocalidad(sel, estado.obtenidoPronosticoEn)
         is Seleccion.ManchaNowcast -> HojaNowcast(sel, estado)
@@ -587,6 +607,29 @@ private fun HojaEstacion(e: EstacionSenamhi, obtenidoEn: Long?) {
         e.departamento?.let { Parrafo("Departamento: $it") }
         e.estado?.let { LineaFuente("Tipo según SENAMHI: ${it.lowercase()}") }
         LineaFuente("Código ${e.cod}. Fuente: SENAMHI, red de estaciones; leída el ${Tiempo.horaCorta(obtenidoEn)}.")
+    }
+}
+
+/**
+ * La ficha de una estacion de la red hidrometrica de SENAMHI (map/layers/hidroSenamhi.js, su popup con
+ * hidroSenamhi.js fichaHidroSenamhi): el estado y la ficha con la hora de abrirla, como la web; el color es el que le da
+ * SENAMHI, nunca una alerta de SIFEC. Con cada carga la hoja abierta toma la lectura nueva (seleccionVigente).
+ */
+@Composable
+private fun HojaHidroSenamhi(d: HidroSenamhi.EnMapa, obtenidoEn: Long?) {
+    val contexto = LocalContext.current
+    val ahora = remember(d) { System.currentTimeMillis() }
+    val ficha = remember(d, ahora) { HidroSenamhi.ficha(d.fila, ahora) }
+    // como el popup de la web: titulo, meta, resumen, filas, notas y enlace, sin pastilla (repetia el resumen palabra por
+    // palabra: "Nivel normal según SENAMHI" y, dos renglones abajo, "Nivel normal según SENAMHI.")
+    Hoja {
+        Titulo(ficha.titulo)
+        if (ficha.meta.isNotEmpty()) LineaFuente(ficha.meta.joinToString(" · "))
+        Parrafo(ficha.resumen)
+        for ((etiqueta, valor) in ficha.filas) LineaCifras("$etiqueta: $valor")
+        for (n in ficha.notas) LineaFuente(n)
+        BotonHoja(ficha.enlace.texto, secundario = true) { Intents.abrirNavegador(contexto, ficha.enlace.url) }
+        if (obtenidoEn != null) LineaFuente("Leído el ${Tiempo.horaCorta(obtenidoEn)}.")
     }
 }
 
@@ -1000,6 +1043,18 @@ private fun MuestraZona(borde: Long, relleno: Long?, texto: String, punteada: Bo
     }
 }
 
+/** Muestra de la capa «Estaciones de SENAMHI (ríos)»: el mismo disco con su ola que se ve en el mapa. */
+@Composable
+private fun MuestraOla(nivel: Nivel, texto: String) {
+    val res = LocalContext.current.resources
+    val bmp = remember(nivel) { IconosMapa.olaSenamhi(res, nivel).bitmap.asImageBitmap() }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+        Image(bmp, contentDescription = null, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(texto, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 @Composable
 private fun MuestraGlifo(glifo: String, texto: String, punteado: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
@@ -1064,6 +1119,10 @@ private fun Leyenda(capa: Capa, estado: EstadoMapa) {
                 Muestra(Paleta.rio(EstadoCauce.NORMAL), "Disco: estación de caudal de ANA, con el color de su estado (gris si no tiene medición reciente)")
                 Muestra(Paleta.zona(NivelZona.ATENTOS), "Halo que late: aviso de lluvia o lluvia medida sobre su cuenca, el río puede subir (naranja o rojo si el río pasó un nivel de alerta); el color del cauce sigue siendo el estado de ANA", latido = true)
                 LineaFuente("Nombres de los ríos desde zoom ${Cauces.ROTULOS_DESDE}; trazo fino desde zoom ${Cauces.DETALLE_DESDE}.")
+            }
+            Capa.HIDRO_SENAMHI -> {
+                for ((nivel, texto) in HidroSenamhi.LEYENDA) MuestraOla(nivel, texto)
+                LineaFuente(HidroSenamhi.FUENTE_CAPA)
             }
             Capa.ZONAS -> {
                 // las muestras de forma solo con borde (sin relleno: no se confunden con el gris de "no sabemos")

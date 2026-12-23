@@ -33,6 +33,7 @@ import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.data.FilaQuebrada
 import pe.simpac.app.data.Latido
 import pe.simpac.app.data.Resultado
+import pe.simpac.app.data.RioCauceZonaMapa
 import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.CaudalesAna
 import pe.simpac.app.dominio.Coord
@@ -98,6 +99,15 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
         val ana: Deferred<CaudalesAna?>? = null,
     )
 
+    /** Las zonas pedidas de un rio del pais (`id`, su rio_ana) y su consulta en camino (completarCon). */
+    internal class ZonasEnCamino(val id: String, val consulta: Deferred<Consulta<List<RioCauceZonaMapa>>>)
+
+    /**
+     * La ultima lectura del historial pedida para el medidor (`clave`, la de su PedidoUltima) y su consulta en camino
+     * (completarCon): una fila de su estacion o la ultima de cada estacion de su rio.
+     */
+    internal class UltimaEnCamino(val clave: String, val consulta: Deferred<Consulta<List<CaudalActual>>>)
+
     /** Lo que dio el GPS en esta carga: el estado, la posicion (solo en memoria) y su departamento. */
     private data class ZonaGps(val estado: EstadoGps, val posicion: Posicion? = null, val departamento: String? = null)
 
@@ -124,6 +134,9 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
     // lo publicado, para volver a armarlo con la hora de ahora (sin red) cuando vence una lectura que lo sostiene; null
     // mientras no hay datos de la zona en pantalla (el esqueleto, la explicacion del GPS)
     private val publicado = MutableStateFlow<Publicado?>(null)
+    // la ultima lectura de ANA del telefono que se publico, de cualquier zona (el reporte es del pais): al cambiar a una zona
+    // sin copia, lo publicado queda en null y la recarga la toma de aqui mientras llega la nueva (conAnaPublicada)
+    @Volatile private var ultimaAna: CaudalesAna? = null
     // con Inicio a la vista, la vuelta de la red (registerDefaultNetworkCallback) y cuando se registro
     private var escuchaRed: ConnectivityManager.NetworkCallback? = null
     @Volatile private var escuchaDesdeMs = 0L
@@ -206,9 +219,14 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             // estaciones: mientras faltan, la zona dice que los consulta (sin afirmar calma) y se vuelve a armar al llegar
             val yaLlego = tQuebrada?.takeIf { it.isCompleted }?.await()
             val conQuebrada = if (yaLlego != null) leidos.copy(quebrada = yaLlego) else leidos.copy(quebradaPendiente = tQuebrada != null)
-            // con la lectura de ANA aun en camino, la que ya estaba en pantalla (la de la carga anterior o la de la copia)
-            // unida a lo nuevo del servidor: la union no desaparece unos segundos en cada recarga (conAnaPublicada)
-            val datos = conAnaPublicada(conLlegados(conQuebrada, enCamino), publicado.value?.datos)
+            // con la lectura de ANA aun en camino, la que ya estaba en pantalla (la de la carga anterior o la de la copia; en
+            // una zona sin copia, la ultima que se publico) unida a lo nuevo del servidor: la union no desaparece unos
+            // segundos en cada recarga (conAnaPublicada). Las zonas del rio cercano que ya se veian siguen mientras se
+            // vuelven a pedir (conZonasPublicadas), y la ultima lectura del historial del medidor (conUltimaPublicada)
+            val enPantalla = publicado.value?.datos
+            val datos = conUltimaPublicada(
+                conZonasPublicadas(conAnaPublicada(conLlegados(conQuebrada, enCamino), enPantalla, ultimaAna), enPantalla), enPantalla,
+            )
             // solo hace falta saberlo si el resumen o las alertas no llegaron de la red (copia en disco o error)
             val sinRed = listOf(datos.titular, datos.alertas).any { it.deCache || it is Consulta.Fallo }
             val hayInternet = if (sinRed) RedTelefono.hayInternet(app) else null
@@ -222,12 +240,21 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             _estado.value = publicar(antes, nuevo, hayInternet)
             // si quedo lo de antes (la recarga no pudo leer nada), lo publicado sigue siendo lo de antes
             val p = if (publicaNuevo(antes, nuevo)) Publicado(datos, hayInternet, copia = false, armadoEn = armadoEn, bordes = bordes) else null
-            if (p != null) publicado.value = p
+            if (p != null) {
+                publicado.value = p
+                datos.anaDirecta?.let { ultimaAna = it }
+            }
             ultimaCargaMs = System.currentTimeMillis()
             ultimaSinRed = sinRed
             coroutineScope {
                 if (tQuebrada != null && yaLlego == null) launch { aplicarQuebrada(datos, tQuebrada.await()) }
-                if (p != null && (datos.trazosPendientes || datos.estacionesPendientes || datos.anaPendiente)) launch { completar(p, enCamino) }
+                // lo que sigue en camino y, en un segundo paso, las zonas del rio del pais mas cercano y la ultima lectura del
+                // historial del medidor (sin frenar lo de arriba)
+                if (p != null && (quedaPendiente(datos) || ArmadoInicio.zonasPorPedir(datos, nuevo, armadoEn) != null ||
+                        ArmadoInicio.ultimaPorPedir(datos, nuevo, armadoEn) != null)
+                ) {
+                    launch { completar(p, enCamino, nuevo) }
+                }
             }
         }
     }
@@ -238,22 +265,69 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Los trazos, la tabla de estaciones y la lectura de ANA de una carga ya publicada, a medida que llegan (completarCon:
      * cada uno apenas llega, sin esperar a los otros): cada uno vuelve a armar lo publicado (fuera del hilo principal) si
-     * sigue siendo lo que esta en pantalla; si otra carga lo reemplazo, nada.
+     * sigue siendo lo que esta en pantalla; si otra carga lo reemplazo, nada. Cuando lo armado ya sabe cual es el rio del
+     * pais mas cercano (`armado0` o un armado de aqui, con los trazos), se piden sus zonas (ArmadoInicio.zonasPorPedir) y
+     * se aplican igual al llegar; si otra carga u otra zona reemplazo la pantalla, la respuesta se descarta. Lo mismo la
+     * ultima lectura del historial del rio del medidor sin lectura (ArmadoInicio.ultimaPorPedir).
      */
-    private suspend fun completar(p0: Publicado, e: EnCamino) {
+    private suspend fun completar(p0: Publicado, e: EnCamino, armado0: EstadoInicio): Unit = coroutineScope {
         var p = p0
-        completarCon(p0.datos, e.trazos, e.estaciones, e.ana) { datos ->
+        var armado = armado0
+        var pedidas: Deferred<Consulta<List<RioCauceZonaMapa>>>? = null
+        val yaPedidas = mutableSetOf<String>()
+        var ultimaPedida: Deferred<Consulta<List<CaudalActual>>>? = null
+        val yaPedidasUltima = mutableSetOf<String>()
+        // las zonas del rio del pais mas cercano de lo armado, si hacen falta: una vez por rio en esta carga (si fallan, se
+        // vuelven a pedir en la siguiente, no aqui en vuelta); las de otro rio que siguen en camino se cancelan
+        fun pedir(d: DatosInicio): ZonasEnCamino? {
+            val id = ArmadoInicio.zonasPorPedir(d, armado, System.currentTimeMillis()) ?: return null
+            if (!yaPedidas.add(id)) return null
+            pedidas?.cancel()
+            val c = async(Dispatchers.Default) { consulta { repo.zonasCauces(listOf(id)) } }
+            pedidas = c
+            return ZonasEnCamino(id, c)
+        }
+        // la ultima lectura del historial del rio del medidor, si hace falta: una vez por pedido en esta carga (si falla, se
+        // vuelve a pedir en la siguiente); la de otro rio que sigue en camino se cancela
+        fun pedirUltima(d: DatosInicio): UltimaEnCamino? {
+            val pedido = ArmadoInicio.ultimaPorPedir(d, armado, System.currentTimeMillis()) ?: return null
+            if (!yaPedidasUltima.add(pedido.clave)) return null
+            ultimaPedida?.cancel()
+            val c = async(Dispatchers.Default) { consulta { ultimaDelHistorial(pedido) } }
+            ultimaPedida = c
+            return UltimaEnCamino(pedido.clave, c)
+        }
+        completarCon(
+            p0.datos, e.trazos, e.estaciones, e.ana, pedir(p0.datos), { d -> pedir(d) }, pedirUltima(p0.datos), { d -> pedirUltima(d) },
+        ) { datos ->
             val armadoEn = System.currentTimeMillis()
             var siguio = false
             aplicarSiSigue(p, publicado, Dispatchers.Default, { ArmadoInicio.armar(datos, armadoEn, p.hayInternet) to ArmadoInicio.vencimientos(datos) }) { (nuevo, bordes) ->
                 _estado.update { actual -> aplicarRearmado(actual, nuevo, comoCopia = false) }
                 val siguiente = Publicado(datos, p.hayInternet, copia = false, armadoEn = armadoEn, bordes = bordes)
                 publicado.value = siguiente
+                datos.anaDirecta?.let { ultimaAna = it }
                 p = siguiente
+                armado = nuevo
                 siguio = true
             }
             siguio
         }
+        // la pantalla ya es otra (o no quedo nada en camino): unas zonas o una ultima lectura que siguen en camino ya no se usan
+        pedidas?.cancel()
+        ultimaPedida?.cancel()
+        Unit
+    }
+
+    /**
+     * La ultima lectura del historial de `p` (solo lectura): de un rio con trazo, la ultima de cada una de sus estaciones
+     * (Repositorio.ultimasLecturasRio); de una estacion, su fila (Repositorio.ultimaLecturaDeEstacion; ninguna si nunca midio).
+     */
+    private suspend fun ultimaDelHistorial(p: PedidoUltima): Resultado<List<CaudalActual>> {
+        val rio = p.rio
+        if (p.estacion == null && rio != null) return repo.ultimasLecturasRio(rio, p.estaciones)
+        val r = repo.ultimaLecturaDeEstacion(p.estacion.orEmpty(), rio)
+        return Resultado(listOfNotNull(r.dato), r.obtenidoEn, r.deCache, r.motivoCopia)
     }
 
     /**
@@ -289,6 +363,7 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
         }
         currentCoroutineContext().ensureActive()
         publicado.value = leida?.let { Publicado(it.first, null, copia = true, armadoEn = armadoEn, bordes = it.third) }
+        leida?.first?.anaDirecta?.let { ultimaAna = it }
         _estado.value = leida?.second
             ?: EstadoInicio(cargando = true, departamento = departamento, porGps = porGps, centroLat = centro.lat, centroLon = centro.lon)
     }
@@ -585,47 +660,152 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
 
         /**
          * `d` (una carga con la lectura de ANA aun en camino) con la lectura del telefono que esta en pantalla (`publicado`:
-         * la de la carga anterior o la de la copia del arranque; el reporte es del pais, vale para cualquier zona) unida a
-         * los caudales nuevos del servidor (AnaDirecta.mientrasLlega): lo que se ve no pasa por unos segundos a solo lo del
-         * servidor (los caudales que no llegan, su resumen, sin las alertas que ve el telefono) antes de volver a la union.
-         * Sigue pendiente: al llegar la nueva, conAnaLlegada la reemplaza. Sin ANA en camino o sin lectura en pantalla, `d`.
+         * la de la carga anterior o la de la copia del arranque) o, si la pantalla no tiene ninguna (se eligio una zona sin
+         * copia y lo publicado quedo en null), la ultima que se publico en cualquier zona (`ultima`: el reporte es del pais,
+         * vale para todas), unida a los caudales nuevos del servidor (AnaDirecta.mientrasLlega): lo que se ve no pasa por
+         * unos segundos a solo lo del servidor (los caudales que no llegan, su resumen, sin las alertas que ve el telefono)
+         * antes de volver a la union. Sigue pendiente: al llegar la nueva, conAnaLlegada la reemplaza. Sin ANA en camino o
+         * sin ninguna lectura anterior, `d`.
          */
-        internal fun conAnaPublicada(d: DatosInicio, publicado: DatosInicio?): DatosInicio {
+        internal fun conAnaPublicada(d: DatosInicio, publicado: DatosInicio?, ultima: CaudalesAna? = null): DatosInicio {
             if (!d.anaPendiente || d.anaDirecta != null) return d
             val servidor = (d.caudales as? Consulta.Bien)?.resultado?.dato ?: return d
-            val previa = AnaDirecta.mientrasLlega(servidor, publicado?.anaDirecta) ?: return d
+            val previa = AnaDirecta.mientrasLlega(servidor, publicado?.anaDirecta ?: ultima) ?: return d
             return d.copy(caudales = conUnion(d.caudales, previa), anaDirecta = previa)
         }
 
         /**
-         * Espera lo primero que llegue de lo que `d` aun espera (los trazos, la tabla de estaciones, la lectura de ANA); si
-         * algo ya llego, o lo pendiente no se pidio, vuelve enseguida.
+         * Lo que una carga publicada aun espera: los trazos, la tabla de estaciones, la lectura de ANA, las zonas del rio
+         * del pais mas cercano o la ultima lectura del historial del medidor. Con algo de eso, la carga sigue (completar) y
+         * vuelve a armar al llegar cada uno.
          */
-        internal suspend fun esperarLoPrimero(d: DatosInicio, trazos: Deferred<Any?>, estaciones: Deferred<Any?>?, ana: Deferred<Any?>?) {
-            val pendientes = listOfNotNull(trazos.takeIf { d.trazosPendientes }, estaciones?.takeIf { d.estacionesPendientes }, ana?.takeIf { d.anaPendiente })
+        internal fun quedaPendiente(d: DatosInicio): Boolean =
+            d.trazosPendientes || d.estacionesPendientes || d.anaPendiente || d.zonasCercanoPendiente || d.ultimaPendiente
+
+        /**
+         * `d` esperando la ultima lectura del historial de `u`: la que ya traia de ese mismo pedido se sigue viendo mientras
+         * tanto (la de otro pedido no se usa: ArmadoInicio.armar la compara con el suyo). Sin `u`, tal cual.
+         */
+        internal fun conUltimaPedida(d: DatosInicio, u: UltimaEnCamino?): DatosInicio {
+            if (u == null) return d
+            val misma = d.claveUltima == u.clave
+            return d.copy(ultimaMedidor = if (misma) d.ultimaMedidor else Consulta.NoPedida, claveUltima = u.clave, ultimaPendiente = true)
+        }
+
+        /**
+         * `d` con la ultima lectura de `u` si ya llego y es la que `d` espera (la respuesta de un pedido anterior, de otro
+         * rio, no entra). Si fallo y `d` ya traia la de ese pedido, se queda esa; si no, el fallo: el medidor no dice una
+         * ultima lectura que no se sabe.
+         */
+        internal suspend fun conUltimaLlegada(d: DatosInicio, u: UltimaEnCamino?): DatosInicio {
+            if (!d.ultimaPendiente) return d
+            if (u == null) return d.copy(ultimaPendiente = false)
+            if (d.claveUltima != u.clave || !u.consulta.isCompleted) return d
+            val c = u.consulta.await()
+            val ultima = if (c is Consulta.Fallo && d.ultimaMedidor is Consulta.Bien) d.ultimaMedidor else c
+            return d.copy(ultimaMedidor = ultima, ultimaPendiente = false)
+        }
+
+        /**
+         * `d` (una carga nueva) con la ultima lectura del historial que esta en pantalla (`publicado`), si `d` no trae otra:
+         * no desaparece por unos segundos en cada recarga (se vuelve a pedir solo si ya es vieja: ArmadoInicio.ultimaPorPedir).
+         * Solo la que se leyo; la de otro pedido no se usa.
+         */
+        internal fun conUltimaPublicada(d: DatosInicio, publicado: DatosInicio?): DatosInicio {
+            val clave = publicado?.claveUltima ?: return d
+            if (d.claveUltima != null || publicado.ultimaMedidor !is Consulta.Bien) return d
+            return d.copy(ultimaMedidor = publicado.ultimaMedidor, claveUltima = clave)
+        }
+
+        /**
+         * `d` esperando las zonas de `z`: las que ya traia de ese mismo rio se siguen viendo mientras tanto (las de otro rio
+         * no se usan: ArmadoInicio.zonasDe). Sin `z`, tal cual.
+         */
+        internal fun conZonasPedidas(d: DatosInicio, z: ZonasEnCamino?): DatosInicio {
+            if (z == null) return d
+            val mismas = d.idZonasCercano == z.id
+            return d.copy(zonasCercano = if (mismas) d.zonasCercano else Consulta.NoPedida, idZonasCercano = z.id, zonasCercanoPendiente = true)
+        }
+
+        /**
+         * `d` con las zonas de `z` si ya llegaron y son las que `d` espera (las de un pedido anterior, de otro rio, no
+         * entran). Si fallaron y `d` ya traia las de ese rio, se quedan esas (no se dice que no se pudieron consultar algo
+         * que se ve); si no, el fallo (la nota de la web).
+         */
+        internal suspend fun conZonasLlegadas(d: DatosInicio, z: ZonasEnCamino?): DatosInicio {
+            if (!d.zonasCercanoPendiente) return d
+            // sin pedido no hay nada que esperar
+            if (z == null) return d.copy(zonasCercanoPendiente = false)
+            if (d.idZonasCercano != z.id || !z.consulta.isCompleted) return d
+            val c = z.consulta.await()
+            val zonas = if (c is Consulta.Fallo && d.zonasCercano is Consulta.Bien) d.zonasCercano else c
+            return d.copy(zonasCercano = zonas, zonasCercanoPendiente = false)
+        }
+
+        /**
+         * `d` (una carga nueva) con las zonas del rio del pais mas cercano que estan en pantalla (`publicado`), si `d` no
+         * trae otras: no desaparecen por unos segundos en cada recarga (se vuelven a pedir solo si ya son viejas:
+         * ArmadoInicio.zonasPorPedir). Solo las que se leyeron; las de otro rio no se usan.
+         */
+        internal fun conZonasPublicadas(d: DatosInicio, publicado: DatosInicio?): DatosInicio {
+            val id = publicado?.idZonasCercano ?: return d
+            if (d.idZonasCercano != null || publicado.zonasCercano !is Consulta.Bien) return d
+            return d.copy(zonasCercano = publicado.zonasCercano, idZonasCercano = id)
+        }
+
+        /**
+         * Espera lo primero que llegue de lo que `d` aun espera (los trazos, la tabla de estaciones, la lectura de ANA, las
+         * zonas del rio cercano, la ultima lectura del historial); si algo ya llego, o lo pendiente no se pidio, vuelve
+         * enseguida.
+         */
+        internal suspend fun esperarLoPrimero(
+            d: DatosInicio, trazos: Deferred<Any?>, estaciones: Deferred<Any?>?, ana: Deferred<Any?>?, zonas: Deferred<Any?>? = null,
+            ultima: Deferred<Any?>? = null,
+        ) {
+            val pendientes = listOfNotNull(
+                trazos.takeIf { d.trazosPendientes }, estaciones?.takeIf { d.estacionesPendientes }, ana?.takeIf { d.anaPendiente },
+                zonas?.takeIf { d.zonasCercanoPendiente }, ultima?.takeIf { d.ultimaPendiente },
+            )
             if (pendientes.isEmpty() || pendientes.any { it.isCompleted }) return
             select<Unit> { for (t in pendientes) t.onAwait { } }
         }
 
         /**
          * Lo que completar hace con lo que sigue en camino de una carga publicada (`d0`): cada vez que llega algo (lo primero
-         * que llegue: esperarLoPrimero), arma `d` con todo lo llegado (conLlegados y conAnaLlegada) y lo aplica (`aplicar`;
-         * false: la pantalla ya es otra y termina). Asi ANA se aplica apenas llega, sin esperar los trazos. Cada vuelta
-         * aplica al menos uno: a lo mas tres vueltas.
+         * que llegue: esperarLoPrimero), arma `d` con todo lo llegado (conLlegados, conAnaLlegada y conZonasLlegadas) y lo
+         * aplica (`aplicar`; false: la pantalla ya es otra y termina, y lo que siga en camino se descarta). Asi ANA se aplica
+         * apenas llega, sin esperar los trazos. `zonas`: las del rio cercano ya pedidas; despues de cada vuelta,
+         * `pedirZonas` pide las del rio cercano si con lo aplicado hacen falta (los trazos que llegaron dicen cual es). Lo
+         * mismo `ultima` y `pedirUltima` con la ultima lectura del historial del rio del medidor (el rio puede cambiar con
+         * lo que llega: la respuesta del pedido anterior ya no entra). Cada vuelta aplica al menos uno.
          */
         internal suspend fun completarCon(
             d0: DatosInicio,
             trazos: Deferred<Consulta<Map<String, TrazoRio>>>,
             estaciones: Deferred<Consulta<TablaEstaciones>>?,
             ana: Deferred<CaudalesAna?>?,
+            zonas: ZonasEnCamino? = null,
+            pedirZonas: (DatosInicio) -> ZonasEnCamino? = { null },
+            ultima: UltimaEnCamino? = null,
+            pedirUltima: (DatosInicio) -> UltimaEnCamino? = { null },
             aplicar: suspend (DatosInicio) -> Boolean,
         ) {
-            var d = d0
-            while (d.trazosPendientes || d.estacionesPendientes || d.anaPendiente) {
-                esperarLoPrimero(d, trazos, estaciones, ana)
-                val siguiente = conAnaLlegada(conLlegados(d, trazos, estaciones), ana)
+            var z = zonas
+            var u = ultima
+            var d = conUltimaPedida(conZonasPedidas(d0, z), u)
+            while (quedaPendiente(d)) {
+                esperarLoPrimero(d, trazos, estaciones, ana, z?.consulta, u?.consulta)
+                val siguiente = conUltimaLlegada(conZonasLlegadas(conAnaLlegada(conLlegados(d, trazos, estaciones), ana), z), u)
                 if (!aplicar(siguiente)) return
                 d = siguiente
+                pedirZonas(d)?.let { nuevas ->
+                    z = nuevas
+                    d = conZonasPedidas(d, nuevas)
+                }
+                pedirUltima(d)?.let { nueva ->
+                    u = nueva
+                    d = conUltimaPedida(d, nueva)
+                }
             }
         }
 

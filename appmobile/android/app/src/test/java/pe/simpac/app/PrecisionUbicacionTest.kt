@@ -5,6 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import pe.simpac.app.ubicacion.Posicion
 import pe.simpac.app.ubicacion.Ubicacion
+import pe.simpac.app.ui.comunidad.EstadoGps
+import pe.simpac.app.ui.comunidad.EstadoNuevo
 
 /**
  * La precision del GPS como la web (frontend/src/lib/geolocalizacion.js textoMetrosPrecision, calidadPrecision y
@@ -70,5 +72,26 @@ class PrecisionUbicacionTest {
         assertEquals("unos 2,0 km", Posicion(-7.16, -78.51, precisionM = 2000f).textoPrecision())
         assertNull(Posicion(-7.16, -78.51, precisionM = -3f).textoPrecision())
         assertNull(Posicion(-7.16, -78.51, precisionM = Float.POSITIVE_INFINITY).textoPrecision())
+    }
+
+    @Test
+    fun el_consejo_de_la_precision_sale_solo_con_el_boton_para_mejorarla() {
+        // con permiso aproximado (unos 2 km, baja) no hay boton "Mejorar precisión": lo que sirve es cambiar el permiso
+        // (su texto lo dice), asi que el consejo no sale
+        val aproximada = EstadoNuevo(gps = EstadoGps.LISTA, precisionM = 2000f, soloAproximada = true)
+        assertNull(aproximada.consejoPrecision)
+        // mientras afina tampoco hay boton (va "Afinando la posición...")
+        assertNull(EstadoNuevo(gps = EstadoGps.LISTA, precisionM = 2000f, afinando = true).consejoPrecision)
+        // con el boton a la vista, el consejo de la web
+        val baja = EstadoNuevo(gps = EstadoGps.LISTA, precisionM = 2000f)
+        assertEquals(true, baja.puedeMejorar)
+        assertEquals("Con esta precisión el reporte podría marcarse lejos de donde estás. Prueba Mejorar precisión o sal a cielo abierto.", baja.consejoPrecision)
+        assertEquals(
+            "El teléfono no informó la precisión: el punto puede quedar lejos de donde estás. Prueba Mejorar precisión.",
+            EstadoNuevo(gps = EstadoGps.LISTA, precisionM = null).consejoPrecision,
+        )
+        // buena o regular, sin consejo
+        assertNull(EstadoNuevo(gps = EstadoGps.LISTA, precisionM = 20f).consejoPrecision)
+        assertNull(EstadoNuevo(gps = EstadoGps.LISTA, precisionM = 150f).consejoPrecision)
     }
 }

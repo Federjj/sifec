@@ -33,8 +33,9 @@ data class EscalaMedidor(
     val marcas: List<MarcaMedidor>,
 ) {
     companion object {
-        fun de(c: CaudalActual): EscalaMedidor {
-            val valor = c.valor ?: return EscalaMedidor(ModoMedidor.SIN_MEDICION, null, 0.0, emptyList(), emptyList())
+        /** `c` null: el medidor sin una lectura que valga (la web: escalaMedidor(vigente ? c : null)), vacio. */
+        fun de(c: CaudalActual?): EscalaMedidor {
+            val valor = c?.valor ?: return EscalaMedidor(ModoMedidor.SIN_MEDICION, null, 0.0, emptyList(), emptyList())
             val ua = c.umbral_alerta
             val ue = c.umbral_emergencia
             if (ua == null) {

@@ -70,7 +70,27 @@ internal data class LecturasMapa(
      * linea de Fuentes. null: no se leyo.
      */
     val anaDirecta: CaudalesAna? = null,
+    /**
+     * Los latidos de la nota de la capa «Estaciones de SENAMHI (ríos)» (HidroSenamhi.LATIDOS: 'hidrometria' y los del
+     * worker), de la misma consulta de latidos de la carga (LATIDOS_CARGA); `latidos` trae solo los de la zona, como Inicio.
+     * null: no se pidieron (sin ellos la nota no afirma nada de la red).
+     */
+    val latidosHidro: Result<Resultado<List<Latido>>>? = null,
 )
+
+/**
+ * Los latidos que lee la carga del mapa en una sola consulta: los de la zona (Salud.SERVICIOS, los mismos de Inicio) y los
+ * de la nota de la capa de SENAMHI (HidroSenamhi.LATIDOS). Antes la capa hacia su propia consulta en cada carga y al
+ * prenderla.
+ */
+internal val LATIDOS_CARGA: List<String> = (Salud.SERVICIOS + HidroSenamhi.LATIDOS).distinct()
+
+/**
+ * De la consulta de latidos de la carga, solo los de `servicios`, con su hora y su origen (un fallo sigue siendo un fallo):
+ * la zona no ve latidos que Inicio no lee (su chip y el disco de Inicio salen de lo mismo).
+ */
+internal fun latidosDe(r: Result<Resultado<List<Latido>>>, servicios: List<String>): Result<Resultado<List<Latido>>> =
+    r.map { res -> res.copy(dato = res.dato.filter { it.servicio in servicios }) }
 
 /**
  * Lo leido con lo que el telefono leyo de ANA (Repositorio.caudalesConAna; null: no llego o no se pidio): los caudales pasan
@@ -314,6 +334,8 @@ internal suspend fun armarMapa(l: LecturasMapa, ahora: Long, ultimaMashcon: susp
     if (mashcon != null) fuentes += "Trazo del Mashcón: colaboradores de OpenStreetMap (ODbL)"
     val copias = listOfNotNull(l.avisos.getOrNull(), l.caudales.getOrNull(), l.cauces.getOrNull()).filter { it.deCache }
     val deCache = copias.isNotEmpty()
+    // la red de SENAMHI de la copia en disco (su refresco fallo): la nota de la capa lo dice, como la web (estadoCapas.js)
+    val hidroDeCopia = l.hidro.getOrNull()?.deCache == true
 
     val estadoMapa = EstadoMapa(
         cargando = false, chip = chip, avisosTodos = avisosTodos, avisos = avisos, rios = rios, mashcon = mashcon, estacionesRio = estacionesRio,
@@ -324,6 +346,13 @@ internal suspend fun armarMapa(l: LecturasMapa, ahora: Long, ultimaMashcon: susp
         obtenidoAvisosEn = l.avisos.getOrNull()?.obtenidoEn,
         riosVigiladosNombres = vigilados.associate { it.id to (it.nombre ?: it.id) },
         franjas = emptyList(), notaVigilados = notaVigilados,
+        // la capa «Estaciones de SENAMHI (ríos)» con la misma lectura de la red que las zonas: solo dibuja lo que marca
+        // SENAMHI, no entra en el chip, los rios ni sus zonas
+        hidroSenamhi = HidroSenamhi.paraDibujar(hidro.orEmpty(), ahora),
+        notaHidro = hidro?.let { n -> listOfNotNull(HidroSenamhi.ATRASADA.takeIf { hidroDeCopia }, HidroSenamhi.nota(n, ahora)).joinToString(" ") },
+        obtenidoHidroEn = l.hidro.getOrNull()?.obtenidoEn,
+        // lo que dice el latido de la red, de la consulta de latidos de esta carga (medido a la hora en que se leyo)
+        fallasHidro = l.latidosHidro?.getOrNull().let { r -> HidroSenamhi.fallasDeLatidos(r?.dato, r?.obtenidoEn, ahora) },
     )
     return ArmadoMapa(estadoMapa, riosZonas, red, CtxZonas(zona.corteLargo, zona.anaUltimaPaisMs.takeIf { zona.corteLargo }, ahora))
 }

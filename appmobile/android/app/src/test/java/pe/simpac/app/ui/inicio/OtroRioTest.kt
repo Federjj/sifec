@@ -67,40 +67,21 @@ class OtroRioTest {
     }
 
     @Test
-    fun sin_un_nivel_mas_alto_no_se_dice_el_nivel_mas_alto() {
-        // el Mashcon sin datos (su ultima lectura tiene mas de 30 h) a 1,4 km y el Crisnejas en normal a 24 km: los dos
-        // cuentan como normal. La web deja al Mashcon en el medidor; la app mide el Crisnejas y no dice "el nivel más alto"
-        // (queda la linea de su estacion de siempre)
-        val mashcon = RioLinea("mashcon", "Río Mashcón", 1_400.0)
-        val crisnejas = RioLinea("crisnejas", "Río Crisnejas", 24_000.0, trazado = true, nivel = Nivel.NORMAL)
-        assertNull(OtroRio.linea(mashcon, crisnejas, listOf(mashcon.copy(nivel = Nivel.SIN_DATO), crisnejas), "San Marcos", 24.0, fresca = true))
-        // uno mas cerca con el mismo nivel (aviso) o con uno mas alto, tampoco
-        val enAviso = crisnejas.copy(nivel = Nivel.AVISO)
-        assertNull(OtroRio.linea(mashcon, enAviso, listOf(mashcon.copy(nivel = Nivel.AVISO), enAviso), "San Marcos", 24.0))
-        assertNull(OtroRio.linea(mashcon, crisnejas, listOf(mashcon.copy(nivel = Nivel.ALERTA), crisnejas), "San Marcos", 24.0))
-    }
-
-    @Test
-    fun un_rio_mas_alto_sin_estacion_de_ana_no_deja_decir_el_nivel_mas_alto() {
-        // Cajamarca a 1 km del Mashcon: el medidor es del Crisnejas en alerta (San Marcos, a 24 km), el Chonta (a 10 km)
-        // esta en normal y el Namora, sin estacion de ANA, tiene un aviso hidrologico rojo de crecida. El Namora no entra
-        // entre los candidatos (no tiene medicion de ANA ni distancia), pero esta mas alto: la frase no seria cierta
-        val mashcon = RioLinea("mashcon", "Río Mashcón", 1_000.0)
-        val chonta = RioLinea("chonta", "Río Chonta", 10_000.0, trazado = true, nivel = Nivel.NORMAL, conEstacion = true)
+    fun el_medidor_es_del_rio_de_nivel_mas_alto_y_la_linea_no_calla() {
+        // como la web (zonaAhora.js lineaOtroRio): el medidor ya es del rio de nivel mas alto de los candidatos
+        // (PrincipalZona.elegir), asi que la linea no tiene casos en que callar. El Mashcon a 1,4 km sin datos (cuenta como
+        // normal) y el Crisnejas en alerta a 24 km: el del medidor es el Crisnejas
+        val mashcon = RioLinea("mashcon", "Río Mashcón", 1_400.0, nivel = Nivel.SIN_DATO)
         val crisnejas = RioLinea("crisnejas", "Río Crisnejas", 24_000.0, trazado = true, nivel = Nivel.ALERTA, conEstacion = true)
-        val namora = RioLinea("namora", "Río Namora", null, trazado = true, nivel = Nivel.EMERGENCIA, conAviso = true)
         assertEquals(
             "El río cercano con el nivel más alto: el Crisnejas, estación San Marcos de ANA, a 24 km.",
-            OtroRio.linea(mashcon, crisnejas, listOf(chonta, crisnejas), "San Marcos", 24.0, otros = listOf(mashcon, chonta, crisnejas)),
+            OtroRio.linea(mashcon, crisnejas, listOf(mashcon, crisnejas), "San Marcos", 24.0, fresca = true),
         )
-        assertNull(OtroRio.linea(mashcon, crisnejas, listOf(chonta, crisnejas), "San Marcos", 24.0, otros = listOf(mashcon, chonta, crisnejas, namora)))
-        // el vigilado mas alto que el del medidor, aunque no tenga lectura, tampoco
-        assertNull(OtroRio.linea(mashcon, crisnejas, listOf(chonta, crisnejas), "San Marcos", 24.0, otros = listOf(mashcon.copy(nivel = Nivel.EMERGENCIA), chonta, crisnejas)))
-        // uno al mismo nivel que el del medidor (y mas lejos) no lo cambia
-        assertEquals(
-            "El río cercano con el nivel más alto: el Crisnejas, estación San Marcos de ANA, a 24 km.",
-            OtroRio.linea(mashcon, crisnejas, listOf(chonta, crisnejas), "San Marcos", 24.0, otros = listOf(chonta, crisnejas, namora.copy(nivel = Nivel.ALERTA))),
-        )
+        // el Namora, sin estacion de ANA y con un aviso rojo de crecida de su tramo a 25 km, esta mas alto: el medidor es el
+        // suyo, sin estacion ni distancia que decir
+        val chonta = RioLinea("chonta", "Río Chonta", 10_000.0, trazado = true, nivel = Nivel.NORMAL, conEstacion = true)
+        val namora = RioLinea("namora", "Río Namora", 25_000.0, trazado = true, nivel = Nivel.EMERGENCIA, conAviso = true)
+        assertEquals("El río cercano con el nivel más alto: el Namora.", OtroRio.linea(mashcon, namora, listOf(mashcon, chonta, crisnejas, namora)))
     }
 
     @Test

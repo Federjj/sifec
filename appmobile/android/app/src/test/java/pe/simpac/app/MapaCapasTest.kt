@@ -246,4 +246,34 @@ class MapaCapasTest {
         // grupos en el orden de la web
         assertEquals(listOf("Alertas y avisos", "Pronóstico", "Lluvia", "Ríos y estaciones", "El Niño", "Comunidad", "A dónde acudir"), pe.simpac.app.ui.mapa.GruposCapa.ORDEN)
     }
+
+    // ---- la capa «Estaciones de SENAMHI (ríos)»: apagada de fabrica, nada guardado la prende sola y prendida a mano se recuerda ----
+    @Test
+    fun la_capa_de_estaciones_de_rio_de_senamhi_no_se_prende_sola() {
+        val c = Capa.HIDRO_SENAMHI
+        assertEquals("hidro_senamhi", c.clave)
+        assertEquals("Estaciones de SENAMHI (ríos)", c.etiqueta)
+        assertEquals(pe.simpac.app.ui.mapa.GruposCapa.RIOS, c.grupo)
+        assertFalse(c.deFabrica)
+        assertFalse(c.nuevaV2)
+        assertEquals(0.0, c.desdeZoom, 0.0)
+        // en su grupo, despues de RIOS, como en la web (map/layers/index.js: rios, hidroSenamhi, desbordes, estaciones)
+        assertEquals(
+            listOf(Capa.RIOS, Capa.HIDRO_SENAMHI, Capa.DESBORDES, Capa.ESTACIONES),
+            Capa.entries.filter { it.grupo == pe.simpac.app.ui.mapa.GruposCapa.RIOS },
+        )
+        // ni las capas de fabrica de Ajustes, ni una lista vieja sin la marca v2, ni una con ella la prenden
+        val guardadas = listOf(
+            pe.simpac.app.data.Ajustes.CAPAS_POR_DEFECTO, pe.simpac.app.data.AjustesApp().capasMapa, setOf("avisos", "rios"),
+            setOf("avisos", "zonas", "rios", "estaciones"), setOf("avisos", "v2"), setOf("v2"), emptySet(),
+        )
+        for (g in guardadas) assertFalse(g.toString(), c in Capa.desdeClaves(g))
+        // prendida a mano se guarda y vuelve, sin comas (Ajustes separa por coma)
+        val claves = Capa.aClaves(setOf(Capa.AVISOS, c), emptyMap())
+        assertEquals(setOf("avisos", "hidro_senamhi", "v2"), claves)
+        assertEquals(setOf(Capa.AVISOS, c), Capa.desdeClaves(claves))
+        assertTrue(claves.none { it.contains(",") })
+        // y "Restablecer" (las de fabrica) la apaga
+        assertFalse(c in Capa.entries.filter { it.deFabrica })
+    }
 }
