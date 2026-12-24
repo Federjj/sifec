@@ -554,7 +554,7 @@ object Cauces {
         //    alerta se sigue diciendo, en pasado y con su hora: es lo ultimo que se sabe del rio (la web: zonaRio.js `lleva`,
         //    "Su última medición de ANA (08:00) marcaba 120 m³/s; ...", con la fecha si no es de hoy). La que confirmaron
         //    telefonos con la app lo dice en el titulo y, vieja, en su hora.
-        if (t != null && !t.bajo && caudal != null) {
+        if (t != null && !t.bajo) {
             val medida = caudal.valor?.let { "${num(it)} $unidad".trim() }
             val vieja = !alDia && lecturaMs != null
             val tel = FuenteTelefonos.es(caudal)

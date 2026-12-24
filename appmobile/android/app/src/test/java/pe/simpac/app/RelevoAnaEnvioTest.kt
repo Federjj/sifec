@@ -208,7 +208,9 @@ class RelevoAnaEnvioTest {
             val repo = repositorio(ana = ana.base)
             runBlocking {
                 cache.guardar(AnaDirecta.clave(hoy), CopiasAna.texto(CopiasAna.HOY), ahora - 5 * 60_000L)
-                cache.guardar(AnaDirecta.clave(ayer), CopiasAna.texto(CopiasAna.AYER), ahora - 3 * 60 * 60_000L)
+                // la de ayer, guardada con ese dia ya terminado (AnaDirecta.plazoCopia)
+                val hoyEmpezo = hoy.atStartOfDay(Tiempo.ZONA_PERU).toInstant().toEpochMilli()
+                cache.guardar(AnaDirecta.clave(ayer), CopiasAna.texto(CopiasAna.AYER), maxOf(ahora - 3 * 60 * 60_000L, hoyEmpezo))
                 val relevo = async(Dispatchers.Default) { repo.reporteRelevo(ayer) }
                 while (ana.peticiones.isEmpty()) delay(10)
                 // ANA todavia no responde al relevo: la pantalla sigue con sus copias

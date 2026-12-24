@@ -292,20 +292,24 @@ class RelevoAnaCicloTest {
     }
 
     @Test
-    fun sin_poder_leer_ana_no_manda_nada_ni_vuelve_a_pedirla_en_esa_hora() = runTest {
+    fun sin_poder_leer_ana_no_manda_nada_y_la_vuelve_a_pedir_a_los_12_minutos() = runTest {
         val fallas = listOf<suspend (LocalDate) -> ReporteAna?>({ null }, { throw IOException("ANA no responde") })
         for (falla in fallas) {
             val b = Banco(this)
             b.reporte = falla
             var pantalla = b.abrir()
-            pasan(30)
+            // ni con la app abierta ni al volver a abrirla se pide otra vez enseguida
+            pasan(6)
             pantalla.cancel()
             pantalla = b.abrir()
-            pasan(29)
+            pasan(5)
             assertEquals(listOf(D22), b.leidos.map { it.second })
-            assertTrue(b.mandados.isEmpty())
-            b.reporte = { f -> b.con(f, 3) }
             pasan(1)
+            assertEquals(listOf(D22, D22), b.leidos.map { it.second })
+            assertTrue(b.mandados.isEmpty())
+            // vuelve la senal: en el siguiente intento van los dos, sin esperar a la hora
+            b.reporte = { f -> b.con(f, 3) }
+            pasan(12)
             assertEquals(listOf(D21, D22), b.mandados.map { it.fecha })
             pantalla.cancel()
         }

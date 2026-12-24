@@ -243,8 +243,8 @@ object ArmadoInicio {
         // de tu rio, salvo que sea la del rio lejano que la frase ya dice con su estacion
         val fraseDetalle = when {
             calmaVieja -> null
-            rioManda -> peorRio?.let { Semaforo.detalleAlertas(z, it) }
-            else -> fraseRio?.takeUnless { misma(Semaforo.rioLejos(z.riosLejanos)?.estacion, peorRio?.estacion) }
+            rioManda -> Semaforo.detalleAlertas(z, peorRio)
+            else -> fraseRio?.takeUnless { misma(Semaforo.rioLejos(z.riosLejanos)?.estacion, peorRio.estacion) }
         }
         // la linea "Cuenca:" del medidor dice lo de la zona de su rio, con su enlace (zonaRio.js notaCuenca con conHidro): su
         // aviso hidrologico vigente, los avisos por lluvias y la lluvia medida sobre su cuenca y lo que todavia no rige
@@ -434,7 +434,7 @@ object ArmadoInicio {
         val hidroTuRio = principal?.let { chipHidro(it, z, ahoraMs, dichos, oraciones) }
         val lejana = Semaforo.rioLejos(z.riosLejanos + z.hidrosLejanos)
         val lejanaDicha = lejana != null && diceLejana(dichos, oraciones, lejana)
-        val otra = otraEstacion?.takeUnless { o -> lejanaDicha && misma(o.estacion, lejana?.estacion) }
+        val otra = otraEstacion?.takeUnless { o -> lejanaDicha && misma(o.estacion, lejana.estacion) }
         val rioLejos = lejana?.takeUnless { lejanaDicha || misma(otra?.estacion, it.estacion) }
             ?.let { ChipRioZona(Semaforo.textoRioLejos(it).replaceFirstChar { c -> c.uppercase() }, Nivel.AVISO) }
         // la nota del corte largo de ANA (o del de un solo departamento), una sola vez: no si el texto ya lo dice

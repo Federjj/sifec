@@ -45,6 +45,12 @@ object RelevoAna {
     /** Con la app en pantalla, el reporte de hoy va cada hora; uno que no llego se repite recien a la hora. */
     const val CADA_MS = 60 * MIN_MS
 
+    /**
+     * Si no se pudo leer ANA (la app abierta sin senal), cuando se vuelve a intentar: sin reporte no hubo envio, no hay que
+     * esperar a la hora. Un poco mas que la pausa que deja una falla en las pantallas (Repositorio.PAUSA_ANA_MS).
+     */
+    const val RELEE_MS = 12 * MIN_MS
+
     /** Al abrir la app no se vuelve a mandar una fecha antes de esto desde su ultimo envio. */
     const val MINIMO_MS = 50 * MIN_MS
 

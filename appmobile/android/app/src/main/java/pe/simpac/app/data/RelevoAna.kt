@@ -73,7 +73,7 @@ class EnvioRelevoAna(
     /** Los intentos de las ultimas horas; null: todavia no se leyeron del disco. */
     private var intentos: List<EnvioAna>? = null
 
-    /** Cuando fallo la ultima lectura de ANA para el relevo: tampoco se repite en esa hora. null si la ultima salio bien. */
+    /** Cuando fallo la ultima lectura de ANA para el relevo: no se repite antes de RelevoAna.RELEE_MS. null si salio bien. */
     private var sinLeerEn: Long? = null
 
     /** Cuantas pantallas de la app estan a la vista (al rotar puede haber dos por un momento). */
@@ -126,7 +126,7 @@ class EnvioRelevoAna(
         if (RelevoAna.anaDirectaAlDia(latidosSinFallar(), reloj())) return RelevoAna.REVISA_MS
         if (!puede()) return RelevoAna.CADA_MS
         // sin poder leer el de hoy no se manda nada: no se sabe si viene vacio (y el de ayer iria sin el de hoy detras)
-        val deHoy = leerReporte(hoy) ?: return RelevoAna.CADA_MS
+        val deHoy = leerReporte(hoy) ?: return RelevoAna.RELEE_MS
         val ayer = hoy.minusDays(1)
         if (puede() && RelevoAna.tocaAyer(registro(), ayer, hoyVacio = deHoy.crudas.isEmpty(), ahoraMs = reloj())) {
             leerReporte(ayer)?.let { enviar(it) }
@@ -137,7 +137,7 @@ class EnvioRelevoAna(
 
     private suspend fun faltaParaHoy(hoy: LocalDate): Long = RelevoAna.faltaParaHoy(registro(), hoy, reloj())
 
-    private fun faltaParaLeer(): Long = sinLeerEn?.let { RelevoAna.CADA_MS - (reloj() - it) }?.takeIf { it in 1..RelevoAna.CADA_MS } ?: 0L
+    private fun faltaParaLeer(): Long = sinLeerEn?.let { RelevoAna.RELEE_MS - (reloj() - it) }?.takeIf { it in 1..RelevoAna.RELEE_MS } ?: 0L
 
     private suspend fun latidosSinFallar(): List<Latido>? = try {
         latidos()

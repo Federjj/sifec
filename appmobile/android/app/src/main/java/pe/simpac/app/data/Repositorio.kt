@@ -537,10 +537,13 @@ class Repositorio(
         }
     }
 
-    /** La copia en disco del reporte de `fecha` si tiene menos de `plazoMs` (y su hora no es futura) y se entiende. */
+    /**
+     * La copia en disco del reporte de `fecha` si tiene menos de `plazoMs` (menos aun si se guardo antes de que terminara ese
+     * dia: AnaDirecta.plazoCopia), su hora no es futura y se entiende.
+     */
     private suspend fun copiaAna(fecha: LocalDate, plazoMs: Long): ReporteAna? {
         val (cuerpo, guardada) = cache.leer(AnaDirecta.clave(fecha)) ?: return null
-        if (System.currentTimeMillis() - guardada !in 0 until plazoMs) return null
+        if (System.currentTimeMillis() - guardada !in 0 until AnaDirecta.plazoCopia(fecha, guardada, plazoMs)) return null
         return try {
             AnaDirecta.reporte(fecha, AnaDirecta.filas(cuerpo), guardada)
         } catch (_: IllegalArgumentException) {

@@ -96,6 +96,14 @@ object AnaDirecta {
     const val PLAZO_HOY_MS = 15 * 60_000L
     const val PLAZO_AYER_MS = 6 * 60 * 60_000L
 
+    /**
+     * Cuanto vale la copia del reporte de `fecha` guardada en `guardadaMs`, si su plazo es `plazoMs`: una guardada antes de que
+     * terminara ese dia en el Peru no trae sus ultimas horas (la de las 20:00, leida como la de ayer a las 00:30) y vale lo que
+     * la de hoy.
+     */
+    fun plazoCopia(fecha: LocalDate, guardadaMs: Long, plazoMs: Long): Long =
+        if (guardadaMs < fecha.plusDays(1).atStartOfDay(Tiempo.ZONA_PERU).toInstant().toEpochMilli()) minOf(plazoMs, PLAZO_HOY_MS) else plazoMs
+
     /** El latido con que el telefono hace de relevo de ANA en su pantalla (latidosCon), el del relevo del servidor. */
     const val SERVICIO = "ana"
 

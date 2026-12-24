@@ -186,9 +186,10 @@ class RepositorioAnaTest {
     fun la_copia_de_hoy_dura_15_minutos_y_la_de_ayer_6_horas() {
         Servidor(::copias).use { s ->
             runBlocking {
-                // las dos copias dentro de su plazo: no se pide nada
+                // las dos copias dentro de su plazo: no se pide nada (la de ayer, guardada con ese dia ya terminado)
+                val hoyEmpezo = hoy.atStartOfDay(Tiempo.ZONA_PERU).toInstant().toEpochMilli()
                 cache.guardar(AnaDirecta.clave(hoy), CopiasAna.texto(CopiasAna.HOY), ahora - 10 * 60_000L)
-                cache.guardar(AnaDirecta.clave(ayer), CopiasAna.texto(CopiasAna.AYER), ahora - 5 * 60 * 60_000L)
+                cache.guardar(AnaDirecta.clave(ayer), CopiasAna.texto(CopiasAna.AYER), maxOf(ahora - 5 * 60 * 60_000L, hoyEmpezo))
                 val l = repositorio(s.url).anaDirecto(ahora)
                 assertEquals(0, s.pedidos.size)
                 assertTrue(l.respondio)
@@ -207,6 +208,21 @@ class RepositorioAnaTest {
                 assertEquals(1, pedidosDe(s, ayer))
             }
         }
+    }
+
+    @Test
+    fun la_copia_de_ayer_guardada_antes_de_medianoche_vale_lo_que_la_de_hoy() {
+        val dia = LocalDate.of(2026, 12, 22)
+        fun ms(t: String) = Tiempo.parsearMs(t)!!
+        val seisHoras = AnaDirecta.PLAZO_AYER_MS
+        // guardada a las 20:00, cuando el 22 era hoy: le faltan las ultimas horas del dia
+        assertEquals(AnaDirecta.PLAZO_HOY_MS, AnaDirecta.plazoCopia(dia, ms("2026-12-22T20:00:00-05:00"), seisHoras))
+        assertEquals(AnaDirecta.PLAZO_HOY_MS, AnaDirecta.plazoCopia(dia, ms("2026-12-22T23:59:59-05:00"), seisHoras))
+        // con el dia ya terminado, su plazo entero
+        assertEquals(seisHoras, AnaDirecta.plazoCopia(dia, ms("2026-12-23T00:00:00-05:00"), seisHoras))
+        assertEquals(seisHoras, AnaDirecta.plazoCopia(dia, ms("2026-12-23T04:00:00-05:00"), seisHoras))
+        // y la de hoy no cambia
+        assertEquals(AnaDirecta.PLAZO_HOY_MS, AnaDirecta.plazoCopia(dia, ms("2026-12-22T10:00:00-05:00"), AnaDirecta.PLAZO_HOY_MS))
     }
 
     @Test
