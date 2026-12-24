@@ -541,6 +541,13 @@ private fun AjustesYAcerca(vm: AjustesViewModel) {
             }
         }
         LineaFuente(if (c.usarGps) "Con tu ubicación activa, la zona se detecta sola; al elegir aquí se usa este departamento." else "Zona para el inicio, las alertas y las notificaciones.")
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        FilaInterruptor(
+            titulo = MensajesAjustes.ETIQUETA_COMPARTIR_ANA,
+            detalle = MensajesAjustes.DETALLE_COMPARTIR_ANA,
+            activo = c.compartirAna,
+            onCambio = { Haptica.toque(vista); vm.cambiarCompartirAna(it) },
+        )
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, c.webUrl.trimEnd('/') + "/cuenta") }) { Text("Abrir mi cuenta en la web") }
     }

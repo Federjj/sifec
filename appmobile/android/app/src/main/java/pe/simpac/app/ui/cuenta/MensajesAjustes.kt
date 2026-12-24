@@ -40,6 +40,12 @@ object MensajesAjustes {
     /** Con las notificaciones de la zona apagadas, el del pais no hace nada (TemasPush.plan): se dice por que esta gris. */
     const val PAIS_SIN_ZONA = "Se activa junto con los avisos de tu zona."
 
+    const val ETIQUETA_COMPARTIR_ANA = "Compartir los caudales de ANA que lee tu teléfono"
+
+    /** Que hace el interruptor y que va en el envio (dominio/RelevoAna.kt): solo el reporte nacional de ANA. */
+    const val DETALLE_COMPARTIR_ANA = "Cuando SIFEC no recibe los caudales de ANA, tu teléfono los lee de ANA y se los manda a SIFEC para que lleguen a todos. " +
+        "Solo van los caudales del reporte nacional de ANA, nunca tu ubicación ni datos tuyos."
+
     /** Bajo el interruptor de la zona mientras FCM confirma el "prender" (hasta 20 s). */
     const val ACTIVANDO = "Activando…"
 

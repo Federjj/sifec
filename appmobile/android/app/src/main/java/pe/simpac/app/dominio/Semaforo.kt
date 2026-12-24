@@ -305,6 +305,12 @@ data class ZonaAhora(
      * y en la frase cuentan como dice Alertas.nivelEnZona.
      */
     val hidrosLejanos: List<FilaRioUbicada> = emptyList(),
+    /**
+     * Con sifecDetenido, se detuvo el relevo comunitario y su tarea dice que faltan telefonos (Salud.faltanTelefonos): los
+     * textos dicen "ningún teléfono con la app SIFEC confirma los caudales de ANA" en vez de "SIFEC no actualiza los ríos de
+     * ANA" (zonaAhora.js rz.sinTelefonos).
+     */
+    val sinTelefonos: Boolean = false,
 ) {
     /**
      * Lo que una alerta del departamento pone en tu zona (Semaforo.nivelEnZona): una fila de ANA ubicada, con su nivel a
@@ -487,7 +493,7 @@ object Semaforo {
         val relevoParado = Salud.relevoDetenido(salud, llegoAna)
         val ingesta = salud?.get("ingesta")
         val parada = when {
-            relevoParado -> salud?.get("ana")?.tsMs
+            relevoParado -> Salud.tsRelevo(salud)
             ingesta?.viejo == true && !Salud.relevoAlDia(salud) -> ingesta.tsMs
             else -> null
         }
@@ -724,6 +730,7 @@ object Semaforo {
             filasRio = filasRio,
             rioSinMedir = rioSinMedir,
             hidrosLejanos = hidrosLejanos,
+            sinTelefonos = sifecDetenido && relevoParado && Salud.faltanTelefonos(salud),
         )
     }
 
@@ -1144,10 +1151,11 @@ object Semaforo {
      */
     private fun fraseVigilado(nombre: String, zona: EstadoZona, cuenta: EstadoZona, estacion: String?, km: Double?): String? {
         val s = cuenta.senales.firstOrNull() ?: return null
-        val real = zona.senales.firstOrNull { it.clave == "ana" }?.nivel
+        val deAna = zona.senales.firstOrNull { it.clave == "ana" }
+        val real = deAna?.nivel
         if (km != null && km > RADIO_LOCAL_KM && s.clave == "ana" && estacion != null && (real == NivelZona.ALERTA || real == NivelZona.EMERGENCIA)) {
             val que = if (real == NivelZona.EMERGENCIA) "emergencia" else "alerta"
-            return "${nombreRio(nombre)}: está en $que en $estacion (a ${Geo.distanciaTexto(km)}), según ANA."
+            return "${nombreRio(nombre)}: está en $que en $estacion (a ${Geo.distanciaTexto(km)}), ${FuenteTelefonos.segun(FuenteTelefonos.es(deAna))}."
         }
         return "${nombreRio(nombre)}: ${s.titulo.replaceFirstChar { it.lowercase() }}."
     }
@@ -1213,8 +1221,9 @@ object Semaforo {
                 else -> return null
             }
             if (!cerca()) return null
+            val segun = FuenteTelefonos.segun(FuenteTelefonos.es(cercana.lectura))
             return AporteRio(
-                Nivel.AVISO, "$nombre: está en $real en ${cercana.lectura.estacion} (a ${Geo.distanciaTexto(cercana.km)}), según ANA.",
+                Nivel.AVISO, "$nombre: está en $real en ${cercana.lectura.estacion} (a ${Geo.distanciaTexto(cercana.km)}), $segun.",
                 estacion = cercana.lectura.estacion,
             )
         }
@@ -1498,7 +1507,7 @@ object Semaforo {
             RiosZona.SIN_LEER -> "No se pudieron leer los ríos de ANA de $d: no se puede decir que los ríos estén normales."
             RiosZona.PENDIENTES -> "Aún se están leyendo los ríos de ANA de $d."
             RiosZona.ANA_SIN_DATOS -> when {
-                z.sifecDetenido -> "En $d: SIFEC no actualiza los ríos de ANA${desdeSifec(z)}."
+                z.sifecDetenido -> "En $d: ${sinActualizar(z)}."
                 z.corteLargo || z.deptoSinDatos -> "No sabemos cómo están los ríos de $d: ${Salud.caudalesNoLlegan(fechaCorte(z), z.ahoraMs)}."
                 else -> "En $d: ${sinMediciones(z)}${desde(z)}."
             }
@@ -1532,7 +1541,7 @@ object Semaforo {
             RiosZona.SIN_LEER -> "no se pudieron leer los ríos de ANA"
             RiosZona.PENDIENTES -> "aún se están leyendo los ríos de ANA"
             RiosZona.ANA_SIN_DATOS -> when {
-                z.sifecDetenido -> "SIFEC no actualiza los ríos de ANA${desdeSifec(z)}"
+                z.sifecDetenido -> sinActualizar(z)
                 z.corteLargo || z.deptoSinDatos -> Salud.caudalesNoLlegan(fechaCorte(z), z.ahoraMs)
                 else -> "${sinMediciones(z)}${desde(z)}"
             }
@@ -1557,6 +1566,10 @@ object Semaforo {
 
     /** Desde cuando SIFEC no actualiza los rios de ANA (lo ultimo que llego, o la ultima vuelta de la ingesta). */
     private fun desdeSifec(z: ZonaAhora): String = z.sifecDesdeMs?.let { " ${Tiempo.desdeCuando(it, z.ahoraMs)}" } ?: ""
+
+    /** Por que no se actualizan los rios de ANA con sifecDetenido, con desde cuando (zonaAhora.js sinActualizar). */
+    private fun sinActualizar(z: ZonaAhora): String =
+        (if (z.sinTelefonos) Salud.SIN_TELEFONOS else "SIFEC no actualiza los ríos de ANA") + desdeSifec(z)
 
     /**
      * La fecha del corte: la del pais en un corte largo (una sola en todas partes); en el de la zona sola, la de las
@@ -1600,7 +1613,8 @@ object Semaforo {
             RiosZona.SIN_LEER -> "ríos de ANA sin leer"
             RiosZona.PENDIENTES -> "leyendo los ríos de ANA"
             RiosZona.ANA_SIN_DATOS -> when {
-                z.sifecDetenido -> "ríos de ANA sin actualizar${desdeSifec(z)}"
+                // el corto de la web (lineaEstado.js): "ningún teléfono confirma los caudales de ANA"
+                z.sifecDetenido -> (if (z.sinTelefonos) Salud.SIN_TELEFONOS_CORTO else "ríos de ANA sin actualizar") + desdeSifec(z)
                 // el corto del servidor (titular.py _falta_larga): "ríos sin datos de ANA desde el 19 dic"
                 z.corteLargo || z.deptoSinDatos -> "ríos sin datos de ANA${Salud.desdeElDia(fechaCorte(z), z.ahoraMs)}"
                 // sin que quien lee ANA lo haya anotado, sin culpar a nadie (zonaAhora.js SIN_LECTOR.rio)

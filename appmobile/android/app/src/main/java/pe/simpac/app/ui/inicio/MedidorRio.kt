@@ -29,6 +29,7 @@ import java.time.LocalDate
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.EstadoCauce
+import pe.simpac.app.dominio.FuenteTelefonos
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ui.Intents
@@ -61,10 +62,11 @@ internal fun textoUmbrales(m: MedidorInicio): String? {
 
 /**
  * "Estación Mashcón (ANA) · medido hoy 18:00 · a 2,3 km" (la distancia como la escribe la web: DistanciasRio.textoMetros);
- * sin estacion conocida, "Medición de ANA" (MedidorCaudal.jsx).
+ * sin estacion conocida, "Medición de ANA" (MedidorCaudal.jsx). La lectura que confirmaron telefonos con la app lo dice:
+ * "Estación Mashcón (ANA, desde teléfonos con la app SIFEC) · ...".
  */
 internal fun textoEstacion(m: MedidorInicio): String = listOfNotNull(
-    m.estacion?.let { "Estación $it (ANA)" } ?: "Medición de ANA",
+    FuenteTelefonos.fuente(m.lectura).let { f -> m.estacion?.let { "Estación $it ($f)" } ?: "Medición de $f" },
     m.cuando?.let { "medido $it" },
     m.km?.let { "a ${DistanciasRio.textoMetros(it * 1000)}" },
 ).joinToString(" · ")

@@ -123,7 +123,7 @@ class RepositorioUltimaTest {
             assertEquals("eq.Mashcon", p.params["rio"])
             assertEquals("fecha.desc,hora.desc", p.params["order"])
             assertEquals("1", p.params["limit"])
-            assertEquals("estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon", p.params["select"])
+            assertEquals("estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,origen", p.params["select"])
             // una estacion que nunca midio: null
             assertNull(runBlocking { repo.ultimaLecturaDeEstacion("Otra") }.dato)
             assertNull(s.pedidos.last().params["rio"])

@@ -347,7 +347,8 @@ object ArmadoInicio {
                     // en un corte largo (del pais, o de las estaciones del departamento hace mas de 30 h), sin fecha ni
                     // culpa: la fecha la dice una sola vez la frase o la nota del corte
                     z.corteLargo || z.deptoSinDatos -> "sin caudales de ANA"
-                    z.sifecDetenido -> "SIFEC no actualiza los ríos de ANA${z.sifecDesdeMs?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: ""}"
+                    z.sifecDetenido -> (if (z.sinTelefonos) Salud.SIN_TELEFONOS_CORTO else "SIFEC no actualiza los ríos de ANA") +
+                        (z.sifecDesdeMs?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: "")
                     // sin que quien lee ANA anotara que no respondio, sin culparla (Semaforo: sinLector); sin "de sus ríos",
                     // como las otras ramas: el rotulo "Ríos (ANA)" ya dice de que rios habla
                     ultima == null -> if (z.sinLector) "no llegan mediciones de ANA" else "ANA no envía mediciones"
@@ -367,6 +368,9 @@ object ArmadoInicio {
         if (d.titular is Consulta.Fallo && d.alertas.leida) avisos += ErrorConsulta.paraPersona(d.titular.error, "No se pudo leer el resumen de SIFEC para $depto")
         if (d.alertas is Consulta.Fallo && d.titular.leida) avisos += ErrorConsulta.paraPersona(d.alertas.error, "No se pudieron leer las alertas oficiales")
         d.lluvia.fallo?.let { avisos += ErrorConsulta.paraPersona(it, "No se pudo leer la lluvia de SENAMHI") }
+        // estaciones sin dato en SIFEC porque les llegan otros niveles de alerta (salud.js 'umbrales'); con los caudales que
+        // leyo el telefono en uso, no: esos si las traen
+        if (ana?.enUso != true) Salud.umbralesPorRevisar(z.salud).takeIf { it.isNotEmpty() }?.let { avisos += Salud.textoUmbrales(it) }
         // lo que deja el medidor y los chips de distancia a medias, con el texto y las condiciones de la web (zonaAhora.js
         // notas): la medicion del rio del medidor (con estacion de ANA y sin una lectura que valga), las zonas estimadas del
         // rio del pais mas cercano (las de un vigilado que fallan no tienen nota en la web: el chip solo da la distancia) y,
@@ -525,6 +529,7 @@ object ArmadoInicio {
             anaTelefono = ana?.let { a ->
                 AnaDirecta.lineaFuente(a, Salud.ultimaLecturaPais(a.servidor, d.ultimaPais.dato?.let { f -> Tiempo.fechaHoraMs(f.fecha, f.hora) }), ahoraMs)
             },
+            notaComunidad = Salud.notaCaudalesComunidad(z.salud, Salud.capturaMasNueva(caudales) ?: z.anaUltimaPaisMs, z.anaAtrasada),
             obtenidoEn = guardado ?: listOfNotNull(d.titular.obtenidoEn, d.alertas.obtenidoEn).minOrNull(),
             deCache = principales.isNotEmpty(),
             banner = banner,

@@ -24,7 +24,11 @@ object ResumenSifec {
     private val FIN_DE_ORACION = Regex("([.!?])[$ESPACIO]+(?=[^a-záéíóúñü$ESPACIO])")
     private val ESPACIOS = Regex("\\s+")
     private val PUNTO_FINAL = Regex("[.!?]+$")
-    private val FUENTE_AL_FINAL = Regex(",?\\s+(?:según (?:ana|senamhi)(?: y (?:ana|senamhi))?|\\((?:ana|senamhi)\\))$")
+    // la lectura de ANA que confirmaron telefonos con la app, tambien ("según lo que teléfonos leyeron de ANA", el corto)
+    private val FUENTE_AL_FINAL = Regex(
+        ",?\\s+(?:según (?:ana|senamhi)(?: y (?:ana|senamhi))?|\\((?:ana|senamhi)\\)|" +
+            "según lo que teléfonos(?: con la app sifec)? leyeron de ana|\\(ana, desde teléfonos con la app sifec\\))$",
+    )
 
     /** Las oraciones de un texto: corta tras ". " (o "! ", "? ") cuando sigue algo que no es minuscula (lenguaje.js). */
     fun oraciones(texto: String?): List<String> =

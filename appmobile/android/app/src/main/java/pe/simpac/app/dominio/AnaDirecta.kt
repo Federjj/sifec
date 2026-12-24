@@ -26,7 +26,8 @@ enum class EstadoReporte { COMPLETO, VACIO, ERROR }
 /**
  * El reporte nacional de caudales de ANA de una fecha, leido desde el telefono (o su copia en disco): sus filas ya como
  * caudal_actual (tambien las que no tienen coordenadas: sus alertas cuentan), cuando se obtuvo y si es una copia de
- * respaldo. ERROR: no se pudo leer ni habia copia.
+ * respaldo. ERROR: no se pudo leer ni habia copia. `crudas`: las mismas filas tal como las mando ANA, para el relevo
+ * (RelevoAna.cuerpo); las lecturas de las pantallas no las cargan (AnaDirecta.lectura).
  */
 data class ReporteAna(
     val fecha: LocalDate,
@@ -34,6 +35,7 @@ data class ReporteAna(
     val caudales: List<CaudalActual> = emptyList(),
     val obtenidoEn: Long? = null,
     val deCache: Boolean = false,
+    val crudas: List<JsonObject> = emptyList(),
 )
 
 /**
@@ -73,9 +75,9 @@ data class CaudalesAna(
  * Los caudales de ANA leidos directo desde el telefono, para cuando el servidor de SIFEC no los tiene (desde el 19 dic ANA
  * solo atiende pedidos desde el Peru y el servidor corre afuera). Es el mismo reporte que lee el servidor
  * (backend/connectors/ana.py reporte_caudal), con sus mismas reglas: como se pide, que respuesta vale (filas), como queda
- * cada fila (convertir, estado), como se juntan ayer y hoy (lectura) y cuando cuenta (necesita, unir). Solo se lee para
- * la pantalla del telefono: nada de esto se manda al servidor ni a la base. Modulo puro (las pruebas JVM lo usan con las
- * copias reales del reporte).
+ * cada fila (convertir, estado), como se juntan ayer y hoy (lectura) y cuando cuenta (necesita, unir). Lo de aca es para
+ * la pantalla del telefono; el mismo reporte, tal como vino, lo manda aparte el relevo (RelevoAna) si la persona no lo apago
+ * en Cuenta. Modulo puro (las pruebas JVM lo usan con las copias reales del reporte).
  */
 object AnaDirecta {
     const val URL = "https://snirh.ana.gob.pe/onrh/ServicioReportes.asmx/ReporteNacionalCaudal"
@@ -224,7 +226,7 @@ object AnaDirecta {
     fun reporte(fecha: LocalDate, filas: List<JsonObject>, obtenidoEn: Long, deCache: Boolean = false): ReporteAna {
         val conDato = filas.count { num(it["VALOR"]) != null }
         val estado = if (conDato >= MIN_ESTACIONES) EstadoReporte.COMPLETO else EstadoReporte.VACIO
-        return ReporteAna(fecha, estado, convertir(filas, fecha, obtenidoEn), obtenidoEn, deCache)
+        return ReporteAna(fecha, estado, convertir(filas, fecha, obtenidoEn), obtenidoEn, deCache, filas)
     }
 
     /** El reporte de `fecha` que no se pudo leer y no tiene copia. */
@@ -233,18 +235,21 @@ object AnaDirecta {
     /**
      * Los dos reportes juntos como recolectar.py _caudal: con alguno completo y el de hoy sin error, la ultima lectura de
      * cada estacion (por estacion y rio), ayer primero y hoy despues; una fila sin valor no pisa una con valor. Con el de
-     * hoy caido no alcanza el de ayer: las estaciones que hoy ya midieron se verian con su lectura de ayer.
+     * hoy caido no alcanza el de ayer: las estaciones que hoy ya midieron se verian con su lectura de ayer. Los reportes
+     * quedan sin sus filas crudas: las pantallas guardan esta lectura y solo las usa el relevo.
      */
     fun lectura(ayer: ReporteAna, hoy: ReporteAna): LecturaAna {
         val respondio = (ayer.estado == EstadoReporte.COMPLETO || hoy.estado == EstadoReporte.COMPLETO) && hoy.estado != EstadoReporte.ERROR
-        if (!respondio) return LecturaAna(ayer, hoy, false, emptyList())
+        if (!respondio) return LecturaAna(sinCrudas(ayer), sinCrudas(hoy), false, emptyList())
         val ultimas = LinkedHashMap<Pair<String, String>, CaudalActual>()
         for (c in ayer.caudales + hoy.caudales) {
             val k = claveEstacion(c)
             if (c.valor != null || k !in ultimas) ultimas[k] = c
         }
-        return LecturaAna(ayer, hoy, true, ultimas.values.toList())
+        return LecturaAna(sinCrudas(ayer), sinCrudas(hoy), true, ultimas.values.toList())
     }
+
+    private fun sinCrudas(r: ReporteAna): ReporteAna = if (r.crudas.isEmpty()) r else r.copy(crudas = emptyList())
 
     private fun claveEstacion(c: CaudalActual): Pair<String, String> = c.estacion.trim() to c.rio.orEmpty().trim()
 

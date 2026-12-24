@@ -4,6 +4,7 @@ import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.EstadoCauce
+import pe.simpac.app.dominio.FuenteTelefonos
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.TextoRio
 import pe.simpac.app.dominio.Tiempo
@@ -159,7 +160,8 @@ object HojaRioDatos {
     /**
      * "En Pucallpa (a 126 km de donde tocaste) el río Ucayali está en alerta (ANA). El color del trazo es el de esa
      * estación." La segunda frase no va si el color lo pone un aviso hidrologico de SENAMHI. Si esa medicion tiene
-     * mas de 30 h no se dice "está": "estaba en alerta en su última medición de ANA (1 dic, 18:00)".
+     * mas de 30 h no se dice "está": "estaba en alerta en su última medición de ANA (1 dic, 18:00)". La que confirmaron
+     * telefonos con la app lo dice: "(ANA, desde teléfonos con la app SIFEC)".
      */
     fun textoPeor(p: EstacionEnHoja, r: RioDibujo, ahoraMs: Long = System.currentTimeMillis()): String {
         val nombre = r.nombre.trim().replace(PREFIJO_RIO, "")
@@ -169,8 +171,8 @@ object HojaRioDatos {
         val trazo = if (r.estado.cauce.porAviso) "" else " El color del trazo es el de esa estación."
         val ms = Cauces.lecturaMs(p.lectura)
         val como = when {
-            Cauces.medicionAlDia(p.lectura, ahoraMs) -> "está en $estado (ANA)"
-            ms != null -> "estaba en $estado en su última medición de ANA (${Tiempo.horaCorta(ms)})"
+            Cauces.medicionAlDia(p.lectura, ahoraMs) -> "está en $estado (${FuenteTelefonos.fuente(p.lectura)})"
+            ms != null -> "estaba en $estado en su última medición de ANA (${Tiempo.horaCorta(ms)}${FuenteTelefonos.yDesde(FuenteTelefonos.es(p.lectura))})"
             else -> "estaba en $estado en su última medición de ANA, sin fecha"
         }
         return "En ${p.lectura.estacion}$donde $rio $como.$trazo"

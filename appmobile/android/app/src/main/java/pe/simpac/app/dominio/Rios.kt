@@ -133,10 +133,11 @@ object Rios {
 
     /**
      * "Estación Mashcón (ANA): tranquila (0,13 m³/s)": la medicion con su estacion, para el chip de Inicio. Sin `valor`
-     * queda "Estación Mashcón (ANA): tranquila": las hojas del mapa, cuyo titulo ya dice el valor.
+     * queda "Estación Mashcón (ANA): tranquila": las hojas del mapa, cuyo titulo ya dice el valor. `fuente`: de donde llego
+     * esa lectura (FuenteTelefonos.fuente): "Estación Mashcón (ANA, desde teléfonos con la app SIFEC): en alerta".
      */
-    fun medicion(estacion: String?, etiqueta: String, valor: String? = null): String =
-        "Estación ${estacion?.takeIf { it.isNotBlank() } ?: "de ANA"} (ANA): ${etiquetaEstacion(etiqueta)}" +
+    fun medicion(estacion: String?, etiqueta: String, valor: String? = null, fuente: String = FuenteTelefonos.ANA): String =
+        "Estación ${estacion?.takeIf { it.isNotBlank() } ?: "de ANA"} ($fuente): ${etiquetaEstacion(etiqueta)}" +
             (valor?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
 
     /**
@@ -242,7 +243,7 @@ object Rios {
                 nivel == Nivel.SIN_DATO -> "sin estado"
                 else -> "en ${nivel.etiqueta.lowercase()}"
             }
-            medicion = medicion(l.estacion, etiqueta, valor)
+            medicion = medicion(l.estacion, etiqueta, valor, FuenteTelefonos.fuente(FuenteTelefonos.es(l)))
             if (origen != null) {
                 otra = Cauces.otraEnAlerta(vigentes.mapNotNull { filas[it] }, filas[l], origen.lat, origen.lon, ahoraMs)
                     ?.let { Cauces.textoOtraEnAlerta(it, nombre) }
@@ -260,7 +261,8 @@ object Rios {
                 lecturaMs = lecturaMs(peor)
                 val cuando = lecturaMs?.let { " (${Tiempo.horaCorta(it)})" } ?: ""
                 texto = "${nivelPeor.etiqueta.lowercase()} en ${peor.estacion} en su última medición$cuando"
-                medicion = medicion(peor.estacion, "en ${nivelPeor.etiqueta.lowercase()}") + ", última medición$cuando"
+                medicion = medicion(peor.estacion, "en ${nivelPeor.etiqueta.lowercase()}", fuente = FuenteTelefonos.fuente(FuenteTelefonos.es(peor))) +
+                    ", última medición$cuando"
             } else {
                 lecturaMs = ultimaMs
                 val estacion = ultima.estacion?.takeIf { it.isNotBlank() }
@@ -386,7 +388,7 @@ object Rios {
     private fun lecturaDe(c: CaudalActual): LecturaRio =
         LecturaRio(estacion = c.estacion, departamento = c.departamento, valor = c.valor, unidad = c.unidad,
             umbral_alerta = c.umbral_alerta, umbral_emergencia = c.umbral_emergencia, estado = c.estado,
-            tendencia = c.tendencia, fecha = c.fecha, hora = c.hora, ts_captura = c.ts_captura)
+            tendencia = c.tendencia, fecha = c.fecha, hora = c.hora, ts_captura = c.ts_captura, origen = c.origen)
 
     /**
      * Los rios de la zona para Inicio: primero los vigilados del departamento (con las senales de su cuenca) y

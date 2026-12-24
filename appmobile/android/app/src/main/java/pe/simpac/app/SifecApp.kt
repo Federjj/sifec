@@ -21,6 +21,7 @@ import pe.simpac.app.data.CacheDisco
 import pe.simpac.app.data.ClienteApi
 import pe.simpac.app.data.ClienteSupabase
 import pe.simpac.app.data.ComunidadSupabase
+import pe.simpac.app.data.EnvioRelevoAna
 import pe.simpac.app.data.Repositorio
 import pe.simpac.app.data.ErrorConsulta
 import pe.simpac.app.data.Sesion
@@ -37,14 +38,21 @@ class Contenedor(app: Application) {
     private val alcance = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /** Sesion de Supabase Auth (correo y contrasena), guardada solo en el almacen cifrado. */
     val sesion = Sesion(almacenSeguro, AuthSupabase(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY), alcance)
+    // El directorio "simpac_cache" conserva su nombre: cambiarlo perderia lo guardado por quien ya tiene la app.
+    private val cache = CacheDisco(File(app.filesDir, "simpac_cache"))
     val repositorio = Repositorio(
         supabase = ClienteSupabase(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY),
         api = ClienteApi(),
-        // El directorio "simpac_cache" conserva su nombre: cambiarlo perderia lo guardado por quien ya tiene la app.
-        cache = CacheDisco(File(app.filesDir, "simpac_cache")),
+        cache = cache,
     ).apply {
         comunidad = ComunidadSupabase(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY, token = { sesion.token() })
     }
+
+    /**
+     * Los caudales de ANA que lee este telefono, para SIFEC (dominio/RelevoAna.kt): MainActivity lo sigue mientras esta en
+     * pantalla y se apaga en Cuenta. En el alcance de la app: un envio que ya empezo no se corta al salir de una pantalla.
+     */
+    val relevoAna = EnvioRelevoAna.de(repositorio, cache, ajustes.flujo.map { it.compartirAna }, BuildConfig.VERSION_NAME, alcance)
 
     /** La unica puerta a las suscripciones de FCM (temas de zona y "pais"). */
     val push = SuscripcionPush(AlmacenPushAjustes(ajustes), PushSifec, disponible = { PushSifec.disponible(app) })

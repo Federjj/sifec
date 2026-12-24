@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import pe.simpac.app.ui.AppSifec
 import pe.simpac.app.ui.Pestana
 import pe.simpac.app.ui.theme.SifecTheme
@@ -32,6 +34,9 @@ class MainActivity : ComponentActivity() {
         // Al recrearse (rotar, volver despues de que Android cerro el proceso) la navegacion ya restauro la
         // pantalla donde estaba la persona: seguir otra vez la ruta del intent la sacaria de ahi.
         seguirRuta(intent, restaurada = savedInstanceState != null)
+        // mientras la app esta en pantalla (STARTED), los caudales de ANA que lee este telefono tambien van a SIFEC
+        // (data/RelevoAna.kt); en segundo plano o cerrada, nada
+        lifecycleScope.launch { (application as SifecApp).contenedor.relevoAna.seguir(lifecycle) }
         setContent {
             SifecTheme {
                 AppSifec(pestanaInicial = pestanaPedida, vecesPedida = vecesPedida)

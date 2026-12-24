@@ -515,6 +515,8 @@ data class EstadoInicio(
      * (última lectura hoy 20:05)."); null si no.
      */
     val anaTelefono: String? = null,
+    /** Si los caudales de ANA que tiene SIFEC llegan desde telefonos con la app, la linea de Fuentes que lo dice (Salud.NOTA_COMUNIDAD). */
+    val notaComunidad: String? = null,
     val obtenidoEn: Long? = null,
     val deCache: Boolean = false,               // el resumen o las alertas salieron de la copia en disco
     /** "Sin conexión: datos guardados el 18 dic a las 14:05." / "SIFEC no responde: ..." / la copia mientras se actualiza. */

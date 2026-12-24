@@ -956,12 +956,14 @@ private fun TarjetaComunidad(irReportar: () -> Unit) {
 
 @Composable
 private fun Fuentes(estado: EstadoInicio) {
-    if (estado.fuentes.isEmpty() && estado.avisos.isEmpty() && estado.anaTelefono == null) return
+    if (estado.fuentes.isEmpty() && estado.avisos.isEmpty() && estado.anaTelefono == null && estado.notaComunidad == null) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Fuentes y hora", style = MaterialTheme.typography.labelLarge)
         estado.fuentes.forEach { LineaFuente("${it.nombre}: ${it.hora}") }
         // los caudales de ANA que leyo el telefono (el servidor no los recibe): de donde salen los rios de arriba
         estado.anaTelefono?.let { LineaFuente(it, Modifier.testTag("fuente_ana_telefono")) }
+        // y los que SIFEC recibe desde telefonos con la app: de donde llegan
+        estado.notaComunidad?.let { LineaFuente(it, Modifier.testTag("fuente_ana_comunidad")) }
         estado.avisos.forEach { LineaFuente(it) }
     }
 }

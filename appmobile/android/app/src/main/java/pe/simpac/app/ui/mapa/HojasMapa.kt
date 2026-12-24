@@ -89,6 +89,7 @@ import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.GeoJson
 import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.Fen
+import pe.simpac.app.dominio.FuenteTelefonos
 import pe.simpac.app.dominio.HidroSenamhi
 import pe.simpac.app.dominio.Incidentes
 import pe.simpac.app.dominio.Lluvia
@@ -338,20 +339,20 @@ private fun HojaEstacionRio(e: EstacionRioDibujo, estado: EstadoMapa) {
             else Cauces.resumenEstacion(e.nombreRio, e.caudal, e.t, cauceAviso),
         )
         Pastilla(if (cauceAviso != null) Cauces.etiquetaAviso(cauceAviso) else if (sinMedicion) "Sin medición reciente" else e.t.etiqueta, Paleta.rio(e.estado))
-        LineaFuente("Estación ${e.caudal.estacion} (ANA)${e.caudal.departamento?.let { ", $it" } ?: ""}")
+        LineaFuente("Estación ${e.caudal.estacion} (${FuenteTelefonos.fuente(e.caudal)})${e.caudal.departamento?.let { ", $it" } ?: ""}")
         val nota = cauceAviso?.let { Cauces.notaAviso(it) }
         if (nota != null) {
             // la fecha como la web (map/layers/rios.js notaAviso, lib/zonaRio.js diaHora): "15 oct 23:59", sin coma
             Parrafo(nota)
             vieja?.let { Parrafo(it) }
-            Parrafo("Última medición de ANA: ${e.t.frase}")
+            Parrafo("Última medición de ANA${FuenteTelefonos.entreParentesis(e.caudal)}: ${e.t.frase}")
         } else if (vieja != null) {
             Parrafo(vieja)
             if (e.caudal.valor != null) Parrafo("Su última medición: ${e.t.frase}")
         } else {
             // con una senal en la cuenca, la medicion va con su estacion: lo que mide ANA y lo que puede pasar son dos
             // cosas; el valor no se repite porque el titulo ya lo dice
-            if (cuenca != null) Text(Rios.medicion(e.caudal.estacion, e.t.etiqueta), style = MaterialTheme.typography.titleMedium)
+            if (cuenca != null) Text(Rios.medicion(e.caudal.estacion, e.t.etiqueta, fuente = FuenteTelefonos.fuente(e.caudal)), style = MaterialTheme.typography.titleMedium)
             Parrafo(e.t.frase)
         }
         e.t.accion?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
@@ -413,7 +414,7 @@ private fun HojaRio(sel: Seleccion.Rio, estado: EstadoMapa) {
             Parrafo(Cauces.trazoDelAviso(est.cauce))
             v.sinLectura?.let { Parrafo(it) }
             vieja?.let { Parrafo(it) }
-            if (c != null && t != null) Parrafo("Última medición de ANA en ${c.estacion}: ${t.frase}")
+            if (c != null && t != null) Parrafo("Última medición de ANA en ${c.estacion}${FuenteTelefonos.entreParentesis(c)}: ${t.frase}")
         } else {
             senalHidro?.let { s ->
                 Text(s.titulo, style = MaterialTheme.typography.titleMedium)
@@ -428,7 +429,9 @@ private fun HojaRio(sel: Seleccion.Rio, estado: EstadoMapa) {
                 else -> {
                     // con una senal en la cuenca, la medicion va con su estacion: lo que mide ANA y lo que puede pasar son
                     // dos cosas; el valor no se repite porque el titulo ya lo dice
-                    if (cuenca != null || senalHidro != null) Text(Rios.medicion(c.estacion, t.etiqueta), style = MaterialTheme.typography.titleMedium)
+                    if (cuenca != null || senalHidro != null) {
+                        Text(Rios.medicion(c.estacion, t.etiqueta, fuente = FuenteTelefonos.fuente(c)), style = MaterialTheme.typography.titleMedium)
+                    }
                     Parrafo(t.frase)
                 }
             }
@@ -437,7 +440,7 @@ private fun HojaRio(sel: Seleccion.Rio, estado: EstadoMapa) {
         if (cuenca != null) LineaCuenca(cuenca)
         datos.peorEnAlerta?.let { p -> Text(HojaRioDatos.textoPeor(p, r, ahora), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
         if (mostrada != null && c != null && t != null) {
-            LineaFuente(listOfNotNull("Estación ${c.estacion} (ANA)", mostrada.distancia).joinToString(", "))
+            LineaFuente(listOfNotNull("Estación ${c.estacion} (${FuenteTelefonos.fuente(c)})", mostrada.distancia).joinToString(", "))
             FilasAna(t, c.unidad)
             LineaCifras("Medido: ${Cauces.lecturaRio(c) ?: "sin fecha"}")
         }
@@ -485,7 +488,9 @@ private fun HojaMashcon(m: MashconDibujo, obtenidoEn: Long?) {
         val yaDichas = setOf("ana", cuenca?.clave)
         if (c != null && t != null) {
             if (alDia) {
-                if (m.estado.senales.isNotEmpty()) Text(Rios.medicion(c.estacion, t.etiqueta), style = MaterialTheme.typography.titleMedium)
+                if (m.estado.senales.isNotEmpty()) {
+                    Text(Rios.medicion(c.estacion, t.etiqueta, fuente = FuenteTelefonos.fuente(c)), style = MaterialTheme.typography.titleMedium)
+                }
                 Parrafo(t.frase)
             } else if (c.valor != null) {
                 Parrafo("Su última medición: ${t.frase}")
@@ -824,7 +829,10 @@ private fun HojaFranja(f: FranjaDibujo, obtenidoEn: Long?) {
     val principal = est.zona.senales.firstOrNull()
     Hoja {
         Titulo("Franja de atención · ${r.nombre.replaceFirstChar { it.lowercase() }}")
-        Pastilla(if (aviso != null) Cauces.etiquetaAviso(est.cauce) else "${est.t?.etiqueta ?: "Sin estación de ANA"} (ANA)", Paleta.cauce(est.cauce.estado))
+        Pastilla(
+            if (aviso != null) Cauces.etiquetaAviso(est.cauce) else "${est.t?.etiqueta ?: "Sin estación de ANA"} (${FuenteTelefonos.fuente(est.peor)})",
+            Paleta.cauce(est.cauce.estado),
+        )
         LineaFuente(listOfNotNull(est.peor?.let { "Estación ${it.estacion}" }, r.departamento).joinToString(" · "))
         if (principal != null) Parrafo("${principal.titulo}. ${principal.texto}")
         when (est.zona.nivel) {

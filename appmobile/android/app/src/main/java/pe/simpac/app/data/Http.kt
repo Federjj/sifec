@@ -24,7 +24,8 @@ import kotlin.coroutines.resumeWithException
  * carga reemplazada por otra, CargaUnica) se corta la llamada con Call.cancel() y no queda un hilo esperando la
  * respuesta hasta 30 s. Si la conexion falla o el servicio responde 5xx se intenta una vez mas tras una espera
  * corta (una lectura es idempotente); un 4xx o un tiempo agotado no se repiten. Los errores son ErrorConsulta con un
- * mensaje sin host ni codigo; lo tecnico queda en ErrorConsulta.detalle para el registro.
+ * mensaje sin host ni codigo; lo tecnico queda en ErrorConsulta.detalle para el registro. Lo unico que escribe por aca,
+ * el relevo de los caudales de ANA, va con postUnaVez: un solo intento.
  */
 object Http {
     /** Espera antes del segundo intento: alcanza para un corte breve y casi no se nota en la pantalla. */
@@ -66,14 +67,23 @@ object Http {
         post(cliente, url, cuerpoJson, cabeceras, ESPERA_REINTENTO_MS)
 
     /** El mismo POST con otro cliente y otra espera (pruebas JVM). */
-    internal suspend fun post(cliente: OkHttpClient, url: HttpUrl, cuerpoJson: String, cabeceras: Map<String, String>, esperaMs: Long): String {
-        val peticion = Request.Builder().url(url).post(cuerpoJson.toRequestBody(TIPO_JSON)).apply {
+    internal suspend fun post(cliente: OkHttpClient, url: HttpUrl, cuerpoJson: String, cabeceras: Map<String, String>, esperaMs: Long): String =
+        conReintento(cliente, conCuerpo(url, cuerpoJson, cabeceras), esperaMs)
+
+    /**
+     * POST a una funcion que si escribe (Repositorio.enviarRelevo): un solo intento, tambien con un 5xx o sin conexion. Si
+     * fallo la respuesta el envio pudo haber llegado, y el servidor cuenta cada uno: cuando se vuelve a mandar lo decide
+     * quien llama.
+     */
+    suspend fun postUnaVez(url: HttpUrl, cuerpoJson: String, cabeceras: Map<String, String> = emptyMap()): String =
+        intentar(cliente, conCuerpo(url, cuerpoJson, cabeceras))
+
+    private fun conCuerpo(url: HttpUrl, cuerpoJson: String, cabeceras: Map<String, String>): Request =
+        Request.Builder().url(url).post(cuerpoJson.toRequestBody(TIPO_JSON)).apply {
             cabeceras.forEach { (k, v) -> header(k, v) }
             header("Accept", "application/json")
             header("User-Agent", "SIFEC-Android")
         }.build()
-        return conReintento(cliente, peticion, esperaMs)
-    }
 
     /** Un intento y, si el fallo es de conexion o un 5xx, otro tras `esperaMs` (cancelable). */
     private suspend fun conReintento(cliente: OkHttpClient, peticion: Request, esperaMs: Long): String =
@@ -152,7 +162,8 @@ object Http {
 
 /**
  * API REST de Supabase (PostgREST) con la publishable key: solo lectura de las tablas y vistas
- * publicas (la RLS decide que se ve). Los filtros son los de PostgREST: "eq.Cajamarca", "gte.-7.5".
+ * publicas (la RLS decide que se ve). Los filtros son los de PostgREST: "eq.Cajamarca", "gte.-7.5". La unica funcion que
+ * escribe es la del relevo de ANA (rpcUnaVez): recibe el reporte nacional de caudales, nada de la persona.
  */
 class ClienteSupabase(private val urlBase: String, private val clave: String) {
     val configurado: Boolean get() = urlBase.isNotBlank() && clave.isNotBlank()
@@ -177,6 +188,12 @@ class ClienteSupabase(private val urlBase: String, private val clave: String) {
     suspend fun rpc(funcion: String, argumentosJson: String): String {
         if (!configurado) throw ErrorConsulta.sinConfigurar("falta la dirección o la llave pública de Supabase")
         return Http.post(url("rpc/$funcion", emptyMap()), argumentosJson, mapOf("apikey" to clave, "Authorization" to "Bearer $clave"))
+    }
+
+    /** Como rpc, para una funcion que escribe: un solo intento (Http.postUnaVez). */
+    suspend fun rpcUnaVez(funcion: String, argumentosJson: String): String {
+        if (!configurado) throw ErrorConsulta.sinConfigurar("falta la dirección o la llave pública de Supabase")
+        return Http.postUnaVez(url("rpc/$funcion", emptyMap()), argumentosJson, mapOf("apikey" to clave, "Authorization" to "Bearer $clave"))
     }
 }
 

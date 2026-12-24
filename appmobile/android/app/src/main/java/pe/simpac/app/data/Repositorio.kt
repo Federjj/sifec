@@ -19,11 +19,13 @@ import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.Caja
 import pe.simpac.app.dominio.CaudalesAna
 import pe.simpac.app.dominio.Departamentos
+import pe.simpac.app.dominio.EstadoReporte
 import pe.simpac.app.dominio.LecturaAna
 import pe.simpac.app.dominio.ReporteAna
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.Proximas
 import pe.simpac.app.dominio.Quebrada
+import pe.simpac.app.dominio.RelevoAna
 import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Senamhi
@@ -34,6 +36,7 @@ import pe.simpac.app.dominio.UltimasLecturas
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Todas las consultas de la app en un solo lugar. Cada una pide a la red y guarda la respuesta en
@@ -97,6 +100,9 @@ class Repositorio(
 
         /** El "code" de PostgREST de una columna que la base no tiene (lib/queries.js faltaColumna). */
         const val FALTA_COLUMNA = "42703"
+
+        /** De donde llego una lectura de ANA (FuenteTelefonos.ORIGEN): se pide aparte, una base sin la columna no la tiene. */
+        private const val COLUMNA_ORIGEN = "origen"
 
         /** Lo que alertasProximas guarda en vez de las filas si la base no tiene sus columnas. */
         private const val SIN_COLUMNA = "null"
@@ -418,35 +424,66 @@ class Repositorio(
         { lista<AvisoVigente>(it).map(Senamhi::conUrlActual) },
     )
 
-    /** Ultima lectura de cada estacion de rio de ANA (caudal_actual; 10 min). */
+    /** Ultima lectura de cada estacion de rio de ANA (caudal_actual; 10 min), con de donde llego (origen). */
     suspend fun caudales(): Resultado<List<CaudalActual>> = consultarConPlazo(
         "caudales", TTL_RIOS_MS,
-        { supabase.get("caudal_actual", mapOf(
-            "select" to "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,ts_captura",
-            "order" to "estacion", "limit" to "1000")) },
+        { conOrigen(
+            "caudal_actual", "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon,ts_captura",
+            mapOf("order" to "estacion", "limit" to "1000")) },
         { lista<CaudalActual>(it) },
     )
+
+    /**
+     * Las lecturas de ANA de `tabla` con sus `columnas` y de donde llego cada una (origen). Si la base no tiene esa columna
+     * (42703), las mismas sin ella: son de ANA directo (lib/queries.js getCaudales y lib/consultasRio.js).
+     */
+    private suspend fun conOrigen(tabla: String, columnas: String, filtros: Map<String, String>): String = try {
+        supabase.get(tabla, mapOf("select" to "$columnas,$COLUMNA_ORIGEN") + filtros)
+    } catch (e: ErrorConsulta) {
+        if (e.codigoBd != FALTA_COLUMNA) throw e
+        supabase.get(tabla, mapOf("select" to columnas) + filtros)
+    }
 
     /** Hasta cuando no se vuelve a pedir el reporte de ANA tras una falla (PAUSA_ANA_MS); 0: se puede pedir. */
     @Volatile private var anaPausaHasta = 0L
 
-    /** Si Inicio, el mapa y Alertas leen ANA a la vez, el segundo espera al primero y usa sus copias (un solo pedido). */
-    private val anaCandado = Mutex()
+    /** El turno para leer el reporte de una fecha. `falloEn`: cuando fallo el ultimo pedido (System.nanoTime; con el candado). */
+    private class TurnoAna {
+        val candado = Mutex()
+        var falloEn: Long? = null
+    }
+
+    /**
+     * Si Inicio, el mapa, Alertas y el relevo leen el mismo reporte de ANA a la vez, el segundo espera al primero y usa su
+     * copia (un solo pedido por fecha).
+     */
+    private val turnosAna = ConcurrentHashMap<LocalDate, TurnoAna>()
 
     /**
      * Los caudales de ANA leidos directo desde el telefono (dominio/AnaDirecta.kt): el reporte nacional de ayer y el de hoy
      * (fecha del Peru, `ahoraMs`), en paralelo, cada uno con su copia en disco y su plazo (hoy 15 min, ayer 6 h), leidos y
      * convertidos en `calculo`. Un reporte que no se pudo pedir ni tiene copia queda en error (LecturaAna.respondio lo
-     * toma en cuenta). No escribe nada en el servidor ni en la base: es solo para la pantalla del telefono.
+     * toma en cuenta). Es para la pantalla del telefono: lo que se le manda a SIFEC sale de reporteRelevo.
      */
-    suspend fun anaDirecto(ahoraMs: Long = System.currentTimeMillis()): LecturaAna = anaCandado.withLock {
-        coroutineScope {
-            val hoy = Tiempo.hoyPeru(ahoraMs)
-            val ayer = async { reporteAna(hoy.minusDays(1), AnaDirecta.PLAZO_AYER_MS) }
-            val deHoy = async { reporteAna(hoy, AnaDirecta.PLAZO_HOY_MS, podar = true) }
-            AnaDirecta.lectura(ayer.await(), deHoy.await())
-        }
+    suspend fun anaDirecto(ahoraMs: Long = System.currentTimeMillis()): LecturaAna = coroutineScope {
+        val hoy = Tiempo.hoyPeru(ahoraMs)
+        val ayer = async { reporteAna(hoy.minusDays(1), AnaDirecta.PLAZO_AYER_MS) }
+        val deHoy = async { reporteAna(hoy, AnaDirecta.PLAZO_HOY_MS, podar = true) }
+        AnaDirecta.lectura(ayer.await(), deHoy.await())
     }
+
+    /**
+     * El reporte de ANA de `fecha` para el relevo (data/RelevoAna.kt), con sus filas crudas: el que leyo la pantalla si tiene
+     * PLAZO_HOY_MS o menos (el plazo con que la pantalla lo da por fresco) o uno recien leido, que queda en disco y le sirve
+     * a la pantalla. null si no se pudo leer: una copia de respaldo no se manda, el servidor la tomaria por lo que ANA dice
+     * ahora. Una falla del relevo no deja a las pantallas en pausa.
+     */
+    suspend fun reporteRelevo(fecha: LocalDate): ReporteAna? =
+        reporteAna(fecha, AnaDirecta.PLAZO_HOY_MS, podar = fecha == Tiempo.hoyPeru(), pausar = false)
+            .takeIf { it.estado != EstadoReporte.ERROR && !it.deCache }
+
+    /** Le manda a SIFEC un reporte de ANA (RelevoAna.cuerpo), una sola vez, y devuelve lo que respondio. Lanza ErrorConsulta. */
+    suspend fun enviarRelevo(cuerpo: String): String = supabase.rpcUnaVez(RelevoAna.FUNCION, cuerpo)
 
     /**
      * Cada dia con lectura deja su copia ("ana_directo:<fecha>", ~75 kB) y solo se usan la de hoy y la de ayer: al guardar
@@ -460,29 +497,54 @@ class Repositorio(
      * El reporte de ANA de `fecha`: su copia si es mas nueva que `plazoMs`; si no, de la red (y se guarda) o, si la red
      * falla, la copia de antes (deCache). Tras una falla no se vuelve a pedir durante PAUSA_ANA_MS: Inicio no espera otra vez
      * los plazos de red con ANA inalcanzable. `podar` (el de hoy): si se leyo de la red y se guardo, se borran las copias de
-     * los dias de antes de ayer (podarAna).
+     * los dias de antes de ayer (podarAna). Un pedido a la vez por fecha (turnosAna): quien espero a otro que fallo no lo
+     * repite, y con una copia dentro de su plazo no se espera a nadie (el relevo puede estar releyendo el de ayer, que a la
+     * pantalla le sirve 6 h). `pausar`: si una falla de este pedido pone la pausa (la del relevo, no).
      */
-    private suspend fun reporteAna(fecha: LocalDate, plazoMs: Long, podar: Boolean = false): ReporteAna = withContext(calculo) {
-        val enPausa = System.currentTimeMillis() < anaPausaHasta
-        try {
-            var deRed = false
-            val r = consultarConPlazo(
-                AnaDirecta.clave(fecha), plazoMs,
-                {
-                    if (enPausa) throw ErrorConsulta.sinConexion(IOException("ANA no respondio hace poco"), "ana_directo")
-                    ana.reporte(fecha).also { deRed = true }
-                },
-                { AnaDirecta.filas(it) },
-            )
-            if (r.deCache && !enPausa) anaPausaHasta = System.currentTimeMillis() + PAUSA_ANA_MS
-            // de la red y entendido (si no, se habria usado la copia): ya se guardo
-            if (podar && deRed && !r.deCache) podarAna(fecha)
-            AnaDirecta.reporte(fecha, r.dato, r.obtenidoEn, r.deCache)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            if (!enPausa) anaPausaHasta = System.currentTimeMillis() + PAUSA_ANA_MS
-            AnaDirecta.sinReporte(fecha)
+    private suspend fun reporteAna(fecha: LocalDate, plazoMs: Long, podar: Boolean = false, pausar: Boolean = true): ReporteAna = withContext(calculo) {
+        copiaAna(fecha, plazoMs)?.let { return@withContext it }
+        val pidio = System.nanoTime()
+        val turno = turnosAna.getOrPut(fecha) { TurnoAna() }
+        turno.candado.withLock {
+            // otro pudo leerlo mientras se esperaba el turno
+            copiaAna(fecha, plazoMs)?.let { return@withLock it }
+            val falloMientras = turno.falloEn?.let { it - pidio >= 0 } == true
+            val enPausa = falloMientras || System.currentTimeMillis() < anaPausaHasta
+            val fallo = {
+                turno.falloEn = System.nanoTime()
+                if (pausar) anaPausaHasta = System.currentTimeMillis() + PAUSA_ANA_MS
+            }
+            try {
+                var deRed = false
+                val r = consultar(
+                    AnaDirecta.clave(fecha),
+                    {
+                        if (enPausa) throw ErrorConsulta.sinConexion(IOException("ANA no respondio hace poco"), "ana_directo")
+                        ana.reporte(fecha).also { deRed = true }
+                    },
+                    { AnaDirecta.filas(it) },
+                )
+                if (r.deCache && !enPausa) fallo()
+                // de la red y entendido (si no, se habria usado la copia): ya se guardo
+                if (podar && deRed && !r.deCache) podarAna(fecha)
+                AnaDirecta.reporte(fecha, r.dato, r.obtenidoEn, r.deCache)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!enPausa) fallo()
+                AnaDirecta.sinReporte(fecha)
+            }
+        }
+    }
+
+    /** La copia en disco del reporte de `fecha` si tiene menos de `plazoMs` (y su hora no es futura) y se entiende. */
+    private suspend fun copiaAna(fecha: LocalDate, plazoMs: Long): ReporteAna? {
+        val (cuerpo, guardada) = cache.leer(AnaDirecta.clave(fecha)) ?: return null
+        if (System.currentTimeMillis() - guardada !in 0 until plazoMs) return null
+        return try {
+            AnaDirecta.reporte(fecha, AnaDirecta.filas(cuerpo), guardada)
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 
@@ -636,7 +698,6 @@ class Repositorio(
      */
     suspend fun ultimaLecturaDeEstacion(estacion: String, rio: String? = null): Resultado<CaudalActual?> {
         val filtros = buildMap {
-            put("select", COLUMNAS_LECTURA)
             put("estacion", "eq.$estacion")
             if (!rio.isNullOrBlank()) put("rio", "eq.$rio")
             put("order", "fecha.desc,hora.desc")
@@ -644,7 +705,7 @@ class Repositorio(
         }
         return consultarConPlazo(
             "ultima_lectura:$estacion:${rio ?: ""}", TTL_ULTIMA_MS,
-            { supabase.get("lectura_caudal", filtros) },
+            { conOrigen("lectura_caudal", COLUMNAS_LECTURA, filtros) },
             { lista<CaudalActual>(it).firstOrNull() },
         )
     }
@@ -663,8 +724,8 @@ class Repositorio(
         val desde = Tiempo.hoyPeru(ahoraMs).minusDays(DIAS_RIO).toString()
         val delRio = consultarConPlazo(
             "ultimas_lecturas_rio:$rio${if (lista.isNotEmpty()) ":" + lista.joinToString("|") else ""}", TTL_ULTIMA_MS,
-            { supabase.get("lectura_caudal", mapOf(
-                "select" to COLUMNAS_LECTURA, "rio" to "eq.$rio", "fecha" to "gte.$desde", "order" to "fecha.desc,hora.desc", "limit" to "500")) },
+            { conOrigen("lectura_caudal", COLUMNAS_LECTURA, mapOf(
+                "rio" to "eq.$rio", "fecha" to "gte.$desde", "order" to "fecha.desc,hora.desc", "limit" to "500")) },
             { UltimasLecturas.deCadaEstacion(lista<CaudalActual>(it)) },
         )
         val faltan = UltimasLecturas.queFaltan(delRio.dato, lista)

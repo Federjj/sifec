@@ -72,5 +72,10 @@ class AjustesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Mandar o no a SIFEC los caudales de ANA que lee este telefono: el relevo sigue el ajuste (Contenedor.relevoAna). */
+    fun cambiarCompartirAna(activar: Boolean) {
+        viewModelScope.launch { ajustes.guardarCompartirAna(activar) }
+    }
+
     fun limpiarMensaje() { _mensaje.value = null }
 }

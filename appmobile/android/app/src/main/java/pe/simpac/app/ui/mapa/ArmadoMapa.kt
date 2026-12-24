@@ -363,6 +363,8 @@ internal suspend fun armarMapa(l: LecturasMapa, ahora: Long, ultimaMashcon: susp
     l.caudales.getOrNull()?.let { fuentes += TextosMapa.fuenteRios(it.dato, ahora, zona.corteLargo) }
     // los caudales de ANA que leyo el telefono (el servidor no los recibe), con la fecha del servidor (o de su historial)
     l.anaDirecta?.let { a -> AnaDirecta.lineaFuente(a, Salud.ultimaLecturaPais(a.servidor, l.respaldoPais.ms), ahora)?.let { fuentes += it } }
+    // los que SIFEC recibe desde telefonos con la app: de donde llegan (la web: LayersPanel.jsx notaRios)
+    Salud.notaCaudalesComunidad(zona.salud, Salud.capturaMasNueva(caudalesLeidos) ?: zona.anaUltimaPaisMs, zona.anaAtrasada)?.let { fuentes += it }
     l.cauces.getOrNull()?.let { fuentes += "Trazo de los ríos del país: ANA - GeoSNIRH; zonas: estimación de SIFEC con el relieve (Copernicus GLO-30), no es un mapa oficial" }
     if (mashcon != null) fuentes += "Trazo del Mashcón: colaboradores de OpenStreetMap (ODbL)"
     val copias = listOfNotNull(l.avisos.getOrNull(), l.caudales.getOrNull(), l.cauces.getOrNull()).filter { it.deCache }

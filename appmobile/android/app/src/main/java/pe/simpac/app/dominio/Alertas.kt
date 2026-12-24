@@ -315,7 +315,9 @@ object Alertas {
      * Los rios de ANA en crecida (nivel.js textosRios; titular.py _textos_rios): por nivel, "2 ríos en emergencia según
      * ANA" si llegan enteros, y los lejanos aparte (cuentan como aviso): "río Ucayali en alerta según ANA en Requena, a
      * 412 km de Pucallpa" o "3 ríos en alerta según ANA en otras partes de Ucayali". Llega entero el que cuenta con su nivel
-     * para `enZona`.
+     * para `enZona`. Los que confirmaron telefonos con la app, "1 río en alerta según lo que teléfonos con la app SIFEC
+     * leyeron de ANA"; los lejanos, con la fuente al final ("río Ucayali en alerta en Requena, a 412 km de Pucallpa, según lo
+     * que teléfonos ..."): delante de la estacion se leeria que los telefonos estaban ahi.
      */
     private fun textosRios(alertas: List<AlertaActual>, departamento: String?, enZona: (AlertaActual) -> Nivel): List<String> {
         val rios = alertas.filter { it.tipo == "caudal" }
@@ -323,20 +325,29 @@ object Alertas {
         for (nivel in listOf("emergencia", "alerta")) {
             val delNivel = rios.filter { it.nivel == nivel }
             val (lejanos, enteros) = delNivel.partition { nivelTexto(enZona(it)) != nivel }
-            if (enteros.isNotEmpty()) partes += "${n(enteros.size, "río", "ríos")} en $nivel según ANA"
+            if (enteros.isNotEmpty()) partes += "${n(enteros.size, "río", "ríos")} en $nivel ${segun(enteros)}"
             val d = donde(departamento, lejanos.mapNotNull { it.zona?.takeIf { z -> z.isNotBlank() } }.distinct())
+            val fuente = segun(lejanos)
+            val deAna = fuente == FuenteTelefonos.SEGUN_ANA
             if (lejanos.size == 1) {
                 val r = lejanos.first()
                 val m = ESTACION_RIO.find(r.referencia.orEmpty())
                 val estacion = m?.groupValues?.get(1) ?: r.referencia.orEmpty().trim()
                 val rio = m?.groupValues?.get(2)?.trim()?.let { "río $it" } ?: "un río"
-                partes += "$rio en $nivel según ANA en ${estacion.ifBlank { r.referencia.orEmpty() }}, ${lejos(r, d)}"
+                val enEstacion = "en ${estacion.ifBlank { r.referencia.orEmpty() }}, ${lejos(r, d)}"
+                partes += if (deAna) "$rio en $nivel $fuente $enEstacion" else "$rio en $nivel $enEstacion, $fuente"
             } else if (lejanos.isNotEmpty()) {
-                partes += "${lejanos.size} ríos en $nivel según ANA en otras partes de $d"
+                partes += if (deAna) "${lejanos.size} ríos en $nivel $fuente en otras partes de $d" else "${lejanos.size} ríos en $nivel en otras partes de $d, $fuente"
             }
         }
         return partes
     }
+
+    /**
+     * "según ANA" o, si alguna de las filas la confirmaron telefonos con la app, quien leyo la lectura (nivel.js segun;
+     * titular.py _segun): en la duda no se dice que SIFEC la leyo de ANA.
+     */
+    private fun segun(filas: List<AlertaActual>): String = FuenteTelefonos.segun(filas.any { FuenteTelefonos.es(it) })
 
     /**
      * Lo que dicen las alertas de `departamento` en una frase (nivel.js describir; titular.py _describir): "aviso amarillo
@@ -354,8 +365,8 @@ object Alertas {
         val hidro = agruparAvisos(alertas, "aviso_hidro")
         if (hidro.isNotEmpty()) partes += textoHidro(hidro, departamento)
         partes += textosRios(alertas, departamento, enZona)
-        val bajos = alertas.count { it.tipo == "nivel_bajo" }
-        if (bajos > 0) partes += "${n(bajos, "río muy bajo", "ríos muy bajos")} según ANA"
+        val bajos = alertas.filter { it.tipo == "nivel_bajo" }
+        if (bajos.isNotEmpty()) partes += "${n(bajos.size, "río muy bajo", "ríos muy bajos")} ${segun(bajos)}"
         val lluvia = alertas.filter { it.tipo == "lluvia" }.map { it.referencia }.toSet().size
         if (lluvia > 0) partes += "lluvia por encima de la referencia de SENAMHI en ${n(lluvia, "estación", "estaciones")}"
         val otras = alertas.count { it.tipo !in TIPOS_CONOCIDOS }
@@ -367,20 +378,23 @@ object Alertas {
         }
     }
 
-    /** Que tipo de cosa es, en lenguaje claro (un tipo nuevo del backend nunca se muestra con su nombre interno). */
+    /**
+     * Que tipo de cosa es, en lenguaje claro (un tipo nuevo del backend nunca se muestra con su nombre interno). La alerta de
+     * rio que confirmaron telefonos con la app no dice "(ANA)" a secas: de donde llego lo dicen su detalle y su fuente.
+     */
     fun tipoTexto(a: AlertaActual): String = when (a.tipo) {
         "aviso" -> "Aviso de SENAMHI"
         "aviso_hidro" -> "Aviso hidrológico de SENAMHI"
-        "caudal" -> "Río sobre su nivel (ANA)"
-        "nivel_bajo" -> "Río muy bajo (ANA)"
+        "caudal" -> if (FuenteTelefonos.es(a)) "Río sobre su nivel" else "Río sobre su nivel (ANA)"
+        "nivel_bajo" -> if (FuenteTelefonos.es(a)) "Río muy bajo" else "Río muy bajo (ANA)"
         "lluvia" -> "Lluvia medida (no es un aviso oficial)"
         else -> "Alerta oficial"
     }
 
-    /** De donde sale el dato. */
+    /** De donde sale el dato: de un rio, "ANA" o "ANA, desde teléfonos con la app SIFEC" (lib/alertas.js fuenteAlerta). */
     fun fuenteTexto(a: AlertaActual): String = when (a.tipo) {
         "aviso", "aviso_hidro" -> "SENAMHI"
-        "caudal", "nivel_bajo" -> "ANA"
+        "caudal", "nivel_bajo" -> FuenteTelefonos.fuente(FuenteTelefonos.es(a))
         "lluvia" -> "estación de SENAMHI, comparada con su referencia por SIFEC"
         else -> "fuente oficial"
     }

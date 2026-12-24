@@ -14,6 +14,13 @@ import pe.simpac.app.data.Resultado
  *  - `ok`: sin fallas y con el latido al dia.
  *  - `viejo`: el latido tiene mas de VUELTAS vueltas sin llegar (la tarea dejo de correr) o no dice cuando corrio.
  *  - `desdeMs`: desde cuando falla, si se sabe (resumen.fallando_desde; con el latido viejo, su ultima vuelta).
+ *  - `fuente`: resumen.fuente; FUENTE_COMUNIDAD en el latido 'ana' del relevo comunitario (Salud.relevoComunidad).
+ *  - `alDiaMs`: en ese latido, resumen.al_dia_en: lo ultimo que mandaron dos redes distintas. Desde ahi se mide si esta
+ *    viejo, no desde su corrida (Salud.tsRelevo).
+ * Y, solo en el latido de la tarea de los telefonos ('ana_comunidad'):
+ *  - `sinTelefonos`: hoy no bastan los telefonos que mandan el reporte (Salud.faltanTelefonos).
+ *  - `hoyVacio`: el reporte de hoy mas reciente vino vacio (Salud.hoyVacio).
+ *  - `umbrales`: las estaciones ("Biavo (Biavo)") a las que les llegan otros niveles de alerta (Salud.umbralesPorRevisar).
  */
 data class SaludServicio(
     val servicio: String,
@@ -22,13 +29,21 @@ data class SaludServicio(
     val fallas: List<String>,
     val desdeMs: Long?,
     val viejo: Boolean,
+    val fuente: String? = null,
+    val alDiaMs: Long? = null,
+    val sinTelefonos: Boolean = false,
+    val hoyVacio: Boolean = false,
+    val umbrales: List<String> = emptyList(),
 )
 
 /** Lo que se sabe del lector de una fuente: leyo lo principal (OK), fallo o dejo de correr (FALLA), o no se sabe. */
 enum class EstadoLector { OK, FALLA, DESCONOCIDO }
 
-/** Una falla de una fuente en palabras (salud.js fallasDeSalud): `codigo` dice de quien es ('ana', 'relevo', 'sifec'...). */
-data class FallaFuente(val servicio: String, val codigo: String, val texto: String, val larga: Boolean = false)
+/**
+ * Una falla de una fuente en palabras (salud.js fallasDeSalud): `codigo` dice de quien es ('ana', 'relevo', 'sifec'...).
+ * `comunidad`: la 'relevo' de cuando los telefonos dejaron de confirmar los caudales (Salud.faltanTelefonos).
+ */
+data class FallaFuente(val servicio: String, val codigo: String, val texto: String, val larga: Boolean = false, val comunidad: Boolean = false)
 
 /**
  * Salud de las fuentes (puerto de frontend/src/lib/salud.js). El latido de cada tarea dice si SIFEC pudo leer la
@@ -37,13 +52,29 @@ data class FallaFuente(val servicio: String, val codigo: String, val texto: Stri
  */
 object Salud {
     /**
-     * Cada cuanto corre cada tarea (backend/celery_app.py), en minutos. 'ana' es el relevo de ANA: un equipo en el Peru
-     * que la lee cada hora (el worker de Railway, fuera del Peru, no llega a ANA).
+     * Cada cuanto corre cada tarea (backend/celery_app.py), en minutos. 'ana' es el relevo de ANA (el worker de Railway,
+     * fuera del Peru, no llega a ANA): un equipo en el Peru que la lee cada hora o, con fuente 'comunidad', los telefonos
+     * con la app (RelevoAna), que confirma la tarea 'ana_comunidad'.
      */
     val CADENCIA_MIN: Map<String, Int> = mapOf(
         "ingesta" to 60, "avisos" to 60, "pronostico" to 60, "rios" to 60, "hidrometria" to 60,
         "lluvia_nacional" to 30, "titular" to 30, "nowcast" to 5, "push" to 5, "enfen" to 360, "ana" to 60,
+        "ana_comunidad" to 10,
     )
+
+    /** resumen.fuente del latido 'ana' que escribe la tarea de los telefonos (relevo_comunidad.py FUENTE). */
+    const val FUENTE_COMUNIDAD = "comunidad"
+
+    /**
+     * El relevo comunitario detenido porque faltan telefonos (salud.js SIN_TELEFONOS; titular.py SIN_TELEFONOS), en minuscula:
+     * va despues de dos puntos o con la hora detras. El corto, para un chip (la web: lineaEstado.js).
+     */
+    const val SIN_TELEFONOS = "ningún teléfono con la app SIFEC confirma los caudales de ANA"
+    const val SIN_TELEFONOS_CORTO = "ningún teléfono confirma los caudales de ANA"
+
+    /** De donde llegan los caudales de ANA con el relevo comunitario: la nota de las fuentes (notaCaudalesComunidad). */
+    const val NOTA_COMUNIDAD = "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo " +
+        "si llega igual desde al menos dos redes de internet distintas."
 
     /** Un latido con mas de 3 vueltas sin llegar esta viejo: la tarea se cayo (el del relevo de ANA, con mas de RELEVO_VIEJO_H). */
     const val VUELTAS = 3
@@ -79,10 +110,11 @@ object Salud {
 
     /**
      * Los latidos con que Inicio, el mapa y Alertas deciden lo que pueden afirmar de la zona: los avisos de SENAMHI, la
-     * ingesta y el relevo de ANA ('ana'), el pronostico (Inicio no culpa a SENAMHI de un pronostico viejo si el que fallo
-     * fue el lector de SIFEC) y los avisos hidrologicos. Salen de la consulta de todos (LATIDOS) con latidosDe.
+     * ingesta, el relevo de ANA ('ana') y la tarea de los telefonos ('ana_comunidad': si faltan, si el reporte de hoy vino
+     * vacio), el pronostico (Inicio no culpa a SENAMHI de un pronostico viejo si el que fallo fue el lector de SIFEC) y los
+     * avisos hidrologicos. Salen de la consulta de todos (LATIDOS) con latidosDe.
      */
-    val SERVICIOS: List<String> = listOf("ana", "avisos", "ingesta", "pronostico", "rios")
+    val SERVICIOS: List<String> = listOf("ana", "ana_comunidad", "avisos", "ingesta", "pronostico", "rios")
 
     /**
      * Todos los latidos que lee la app, en una sola consulta y con una sola clave de copia (Repositorio.latidos y
@@ -110,6 +142,9 @@ object Salud {
 
     private const val HORA_MS = 60 * 60_000L
 
+    /** El final de un ISO con zona horaria (Z o +hh:mm): sin ella no se sabe a que hora se refiere (salud.js conZona). */
+    private val CON_ZONA = Regex("(?:Z|[+-]\\d{2}:?\\d{2})$", RegexOption.IGNORE_CASE)
+
     /** La salud de cada tarea a partir de las filas de latido, medida en `ahoraMs` (la hora en que se leyeron). */
     fun deLatidos(latidos: List<Latido>?, ahoraMs: Long): Map<String, SaludServicio> {
         val salud = LinkedHashMap<String, SaludServicio>()
@@ -117,12 +152,23 @@ object Salud {
             if (l.servicio.isBlank()) continue
             val resumen = l.resumen as? JsonObject
             val fallas = (resumen?.get("fallas") as? JsonArray)?.mapNotNull { texto(it) } ?: emptyList()
-            val t = Tiempo.parsearMs(l.ts)
+            val fuente = cadena(resumen?.get("fuente"))?.takeIf { it.isNotEmpty() }
+            val alDia = if (l.servicio == "ana" && fuente == FUENTE_COMUNIDAD) {
+                cadena(resumen?.get("al_dia_en"))?.trim()?.takeIf { CON_ZONA.containsMatchIn(it) }?.let { Tiempo.parsearMs(it) }
+            } else null
+            val ts = Tiempo.parsearMs(l.ts)
+            val t = alDia ?: ts
             val limite = if (l.servicio == "ana") RELEVO_VIEJO_H * HORA_MS else VUELTAS * (CADENCIA_MIN[l.servicio] ?: 60) * 60_000L
             val viejo = t == null || ahoraMs - t > limite
             val ok = fallas.isEmpty() && !viejo
             val desde = if (ok) null else fechaMinima(resumen?.get("fallando_desde")) ?: (if (viejo) t else null)
-            salud[l.servicio] = SaludServicio(l.servicio, t, ok, fallas, desde, viejo)
+            val telefonos = resumen?.takeIf { l.servicio == "ana_comunidad" }
+            salud[l.servicio] = SaludServicio(
+                l.servicio, ts, ok, fallas, desde, viejo, fuente, alDia,
+                sinTelefonos = esVerdadero(telefonos?.get("sin_telefonos")),
+                hoyVacio = esVerdadero(telefonos?.get("hoy_vacio")),
+                umbrales = (telefonos?.get("umbrales") as? JsonArray)?.mapNotNull { cadena(it) } ?: emptyList(),
+            )
         }
         return salud
     }
@@ -158,13 +204,15 @@ object Salud {
     /**
      * Quien anoto que ANA no respondio en su ultima vuelta (el relevo al dia o la ingesta al dia, con una falla "ana:..."),
      * o null; tambien null si el relevo al dia la leyo sin fallas (la ingesta de Railway que la consulta igual no llega a
-     * ANA) o si no hay latidos (salud.js lectorSinAna). Es el "ANA no responde" de titular.py _motivo_ana: sin esa
-     * anotacion los textos de ANA atrasada no la culpan ("no llegan datos nuevos de ANA").
+     * ANA), con el relevo comunitario al dia, con fallas o sin ellas (las suyas son fechas que no mandaron bastantes
+     * telefonos), con el reporte de hoy vacio (hoyVacio) o si no hay latidos (salud.js lectorSinAna). Es el "ANA no
+     * responde" de titular.py _motivo_ana: sin esa anotacion los textos de ANA atrasada no la culpan ("no llegan datos
+     * nuevos de ANA").
      */
     fun lectorSinAna(salud: Map<String, SaludServicio>?): SaludServicio? {
-        if (salud == null) return null
+        if (salud == null || hoyVacio(salud)) return null
         val relevo = salud["ana"]?.takeIf { relevoAlDia(salud) }
-        if (relevo != null && relevo.fallas.isEmpty()) return null
+        if (relevo != null && (relevoComunidad(salud) || relevo.fallas.isEmpty())) return null
         return listOfNotNull(relevo, salud["ingesta"]?.takeIf { !it.viejo }).firstOrNull { l -> l.fallas.any { it.startsWith("ana:") } }
     }
 
@@ -218,20 +266,82 @@ object Salud {
     fun capturaMasNueva(caudales: List<CaudalActual>?): Long? =
         caudales.orEmpty().filter { it.valor != null && it.umbral_alerta != null }.mapNotNull { Tiempo.parsearMs(it.ts_captura) }.maxOrNull()
 
-    /** El relevo de ANA (latido 'ana') la lee mientras esta al dia: la ingesta de Railway no la consulta. */
+    /**
+     * El relevo de ANA (latido 'ana', el de un equipo en el Peru o el de los telefonos) la lee mientras esta al dia: la
+     * ingesta de Railway no la consulta.
+     */
     fun relevoAlDia(salud: Map<String, SaludServicio>?): Boolean = salud?.get("ana")?.viejo == false
+
+    /** El latido 'ana' es del relevo comunitario: sus caudales los confirmaron telefonos con la app (salud.js relevoComunidad). */
+    fun relevoComunidad(salud: Map<String, SaludServicio>?): Boolean = salud?.get("ana")?.fuente == FUENTE_COMUNIDAD
+
+    /**
+     * Desde cuando vale el latido 'ana': con el relevo comunitario, lo ultimo que mandaron dos redes distintas (alDiaMs); si
+     * no, su corrida (salud.js tsRelevo; titular.py _ts_relevo). null sin latido 'ana'.
+     */
+    fun tsRelevo(salud: Map<String, SaludServicio>?): Long? = salud?.get("ana")?.let { it.alDiaMs ?: it.tsMs }
+
+    /**
+     * El relevo comunitario se detuvo porque hoy no bastan los telefonos que mandan el reporte: lo dice su tarea en un latido
+     * al dia (salud.js faltanTelefonos). Solo entonces se dice SIN_TELEFONOS; parado por otra cosa (la tarea no corre, los
+     * telefonos no coinciden) la falla es nuestra: "SIFEC no actualiza los ríos de ANA".
+     */
+    fun faltanTelefonos(salud: Map<String, SaludServicio>?): Boolean = relevoComunidad(salud) && tareaTelefonos(salud)?.sinTelefonos == true
+
+    /**
+     * El reporte de hoy mas reciente que mandaron los telefonos vino vacio (de madrugada ANA todavia no trae nada de hoy) y su
+     * tarea lo dijo en un latido al dia: que el relevo comunitario no este al dia no es una falla de nadie (salud.js
+     * hoyVacio). No es un relevo detenido ni ANA que no respondio.
+     */
+    fun hoyVacio(salud: Map<String, SaludServicio>?): Boolean = relevoComunidad(salud) && tareaTelefonos(salud)?.hoyVacio == true
+
+    /**
+     * Las estaciones a las que les llegan otros niveles de alerta que los que SIFEC conoce: la tarea de los telefonos las
+     * deja sin dato hasta revisarlas (salud.js umbralesPorRevisar). Ninguna sin ese latido o con el viejo.
+     */
+    fun umbralesPorRevisar(salud: Map<String, SaludServicio>?): List<String> = tareaTelefonos(salud)?.umbrales ?: emptyList()
+
+    /** El latido de la tarea que junta lo que mandan los telefonos, si esta al dia. */
+    private fun tareaTelefonos(salud: Map<String, SaludServicio>?): SaludServicio? = salud?.get("ana_comunidad")?.takeIf { !it.viejo }
+
+    /** "Biavo (Biavo)" -> ("Biavo", "Biavo"): la estacion y su rio en una referencia de la base. */
+    private val ESTACION_RIO = Regex("^\\s*(.+?)\\s*\\(([^()]+)\\)\\s*$")
+
+    /**
+     * "No sabemos cómo está la estación Biavo (río Biavo): llegan otros niveles de alerta que los que SIFEC conoce y hay que
+     * revisarlos." (salud.js textoUmbrales; titular.py _falta_umbrales). No dice que ANA los cambio: SIFEC no lo comprobo.
+     */
+    fun textoUmbrales(referencias: List<String>): String {
+        val nombres = referencias.map { r ->
+            ESTACION_RIO.find(r)?.let { "${it.groupValues[1]} (río ${it.groupValues[2].trim()})" } ?: r.trim()
+        }
+        val que = if (nombres.size == 1) "está la estación ${nombres[0]}" else "están las estaciones ${Cauces.lista(nombres)}"
+        return "No sabemos cómo $que: llegan otros niveles de alerta que los que SIFEC conoce y hay que revisarlos."
+    }
 
     /**
      * El relevo de ANA dejo de escribir cuando todavia era el que la leia: su latido esta viejo y su ultima vuelta no es
      * mas de RELEVO_VIEJO_H anterior a lo ultimo que llego de ANA (`ultimaPaisMs`: la captura mas nueva, o la lectura mas
      * nueva; sin ninguna, tambien). La falla es de SIFEC, no de ANA (titular.py _motivo_ana). Un relevo que se dejo de
-     * usar hace tiempo no cuenta.
+     * usar hace tiempo no cuenta. Con el relevo comunitario, la misma regla desde lo ultimo que mandaron los telefonos
+     * (tsRelevo); con el reporte de hoy vacio (hoyVacio) no esta detenido.
      */
     fun relevoDetenido(salud: Map<String, SaludServicio>?, ultimaPaisMs: Long?): Boolean {
         val r = salud?.get("ana") ?: return false
-        val t = r.tsMs
-        if (!r.viejo || t == null) return false
+        val t = tsRelevo(salud)
+        if (!r.viejo || t == null || hoyVacio(salud)) return false
         return ultimaPaisMs == null || t >= ultimaPaisMs - RELEVO_VIEJO_H * HORA_MS
+    }
+
+    /**
+     * La nota de las fuentes con el relevo comunitario (salud.js notaCaudalesComunidad): NOTA_COMUNIDAD mientras esta al dia
+     * o, con ANA atrasada, si se detuvo cuando todavia traia los caudales (`llegoAnaMs`: la captura o la lectura mas nueva
+     * del pais). null sin su latido o si ya no es el que los trae: entonces las notas dicen lo de siempre.
+     */
+    fun notaCaudalesComunidad(salud: Map<String, SaludServicio>?, llegoAnaMs: Long?, atrasada: Boolean): String? = when {
+        !relevoComunidad(salud) -> null
+        relevoAlDia(salud) || (atrasada && relevoDetenido(salud, llegoAnaMs)) -> NOTA_COMUNIDAD
+        else -> null
     }
 
     /** " desde el 19 dic" (o "" sin fecha): desde cuando no llegan los caudales de ANA (salud.js desdeElDia). */
@@ -263,13 +373,15 @@ object Salud {
      *  - 'lluvia24h': la ingesta detenida con el relevo leyendo ANA: lo que deja de llegar es la lluvia de 24 h;
      *  - 'viejo': la ingesta detenida sin relevo: "SIFEC no actualiza los ríos de ANA desde ...";
      *  - 'relevo': el relevo de ANA se detuvo cuando la leia: "SIFEC no actualiza los ríos de ANA desde <lo ultimo que llego>.";
-     *  - 'ana': ANA no respondio a quien la leyo (el relevo al dia o la ingesta): en un corte largo, textoCorteLargo.
+     *    si era el comunitario y faltan telefonos (`comunidad`), "Ningún teléfono con la app SIFEC confirma los caudales de ANA
+     *    desde ...";
+     *  - 'ana': ANA no respondio a quien la leyo (el relevo al dia o la ingesta): en un corte largo, textoCorteLargo;
+     *  - 'umbrales': las estaciones a las que les llegan otros niveles de alerta (textoUmbrales).
      * `anaUltimaMs`: la lectura de ANA mas nueva del pais; `anaCapturaMs`: cuando llego (capturaMasNueva).
      */
     fun fallasAna(salud: Map<String, SaludServicio>?, anaUltimaMs: Long?, anaCapturaMs: Long?, atrasada: Boolean, ahoraMs: Long): List<FallaFuente> {
         if (salud == null) return emptyList()
         val out = mutableListOf<FallaFuente>()
-        val relevo = salud["ana"]
         val llegoAna = anaCapturaMs ?: anaUltimaMs
         val relevoParado = relevoDetenido(salud, llegoAna)
         val conRelevo = relevoAlDia(salud) || relevoParado
@@ -289,8 +401,10 @@ object Salud {
         }
         val lectorAna = lectorSinAna(salud)
         if (atrasada && relevoParado) {
-            val desde = llegoAna ?: relevo?.tsMs
-            out += FallaFuente("ingesta", "relevo", "SIFEC no actualiza los ríos de ANA${desde?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: ""}.")
+            val desde = llegoAna ?: tsRelevo(salud)
+            val comunidad = faltanTelefonos(salud)
+            val quien = if (comunidad) SIN_TELEFONOS.replaceFirstChar { it.uppercase() } else "SIFEC no actualiza los ríos de ANA"
+            out += FallaFuente("ingesta", "relevo", "$quien${desde?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: ""}.", comunidad = comunidad)
         } else if (atrasada && lectorAna != null) {
             val larga = anaCorteLargo(anaUltimaMs, ahoraMs)
             out += FallaFuente(
@@ -303,6 +417,8 @@ object Salud {
                 larga,
             )
         }
+        // las estaciones de ANA a las que les llegan otros niveles de alerta: sin dato hasta revisarlas
+        umbralesPorRevisar(salud).takeIf { it.isNotEmpty() }?.let { out += FallaFuente("ana_comunidad", "umbrales", textoUmbrales(it)) }
         return out
     }
 
@@ -405,6 +521,10 @@ object Salud {
     }
 
     private fun texto(e: JsonElement): String? = (e as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+
+    /** Solo un texto JSON (ni un numero ni un objeto) y solo un `true` JSON: lo que no viene como se espera no cuenta. */
+    private fun cadena(e: JsonElement?): String? = (e as? JsonPrimitive)?.takeIf { it.isString }?.content
+    private fun esVerdadero(e: JsonElement?): Boolean = (e as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
 
     /** fallando_desde: un ISO o, si el worker lo guarda por parte, un objeto de ISO (se toma el mas viejo). */
     private fun fechaMinima(e: JsonElement?): Long? = when (e) {

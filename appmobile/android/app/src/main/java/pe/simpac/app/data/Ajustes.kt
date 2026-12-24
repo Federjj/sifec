@@ -45,6 +45,8 @@ data class AjustesApp(
      * version anterior suscribia "pais" a toda instalacion y sin tema guardado no se sabia que quitar (TemasPush.plan).
      */
     val paisLimpiado: Boolean = false,
+    /** Mandarle a SIFEC el reporte de caudales de ANA que lee este telefono (data/RelevoAna.kt); encendido por defecto. */
+    val compartirAna: Boolean = true,
 ) {
     /**
      * La zona que sigue todo lo que es "mi zona": el departamento del GPS si la persona eligio "Usar mi ubicacion" y
@@ -96,6 +98,7 @@ class Ajustes(private val contexto: Context) {
         private val CAPAS_MAPA = stringPreferencesKey("capas_mapa")
         private val AVISOS_PAIS = booleanPreferencesKey("avisos_pais")
         private val PAIS_LIMPIADO = booleanPreferencesKey("pais_limpiado")
+        private val COMPARTIR_ANA = booleanPreferencesKey("compartir_ana")
         private val DEPARTAMENTO_GPS = stringPreferencesKey("departamento_gps")   // en simpac_dispositivo
 
         /** Capas encendidas al abrir el mapa por primera vez (igual que la web): avisos, zonas y rios. */
@@ -115,6 +118,7 @@ class Ajustes(private val contexto: Context) {
             departamentoGps = d[DEPARTAMENTO_GPS],
             avisosPais = p[AVISOS_PAIS] ?: false,
             paisLimpiado = p[PAIS_LIMPIADO] ?: false,
+            compartirAna = p[COMPARTIR_ANA] ?: true,
         )
     }
 
@@ -169,6 +173,8 @@ class Ajustes(private val contexto: Context) {
     suspend fun guardarTemaZona(tema: String?) = contexto.almacenAjustes.edit {
         if (tema == null) it.remove(TEMA_ZONA) else it[TEMA_ZONA] = tema
     }
+    /** "Compartir los caudales de ANA que lee tu teléfono" (Cuenta): apagado, la app los sigue leyendo solo para su pantalla. */
+    suspend fun guardarCompartirAna(valor: Boolean) = contexto.almacenAjustes.edit { it[COMPARTIR_ANA] = valor }
     /** Se guarda siempre como texto (aunque sea vacio): asi "todas apagadas" no vuelve a las de fabrica. */
     suspend fun guardarCapasMapa(capas: Set<String>) = contexto.almacenAjustes.edit { it[CAPAS_MAPA] = capas.joinToString(",") }
 }

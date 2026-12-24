@@ -43,6 +43,7 @@ data class TextoRio(
  * Una senal de la zona de un rio con su nivel y su explicacion. `color`: el del aviso de SENAMHI que la da ("naranja"), en
  * las senales de un aviso (la frase corta de la nota de la capa Zonas lo nombra); null en las demas. `indeterminado`: la
  * senal "hidro" de un aviso que no dice si es crecida o descenso (zonaRio.js estadoZona: la frase corta lo dice).
+ * `telefonos`: la senal "ana" de una lectura que confirmaron telefonos con la app (FuenteTelefonos).
  */
 data class SenalZona(
     val clave: String,
@@ -52,6 +53,7 @@ data class SenalZona(
     val url: String? = null,
     val color: String? = null,
     val indeterminado: Boolean = false,
+    val telefonos: Boolean = false,
 )
 
 /**
@@ -343,8 +345,8 @@ object Cauces {
         )
     }
 
-    /** "hoy 20:00 (ANA)" / "4 nov 20:00 (ANA)": cuando se midio. */
-    fun lecturaRio(c: CaudalActual, hoy: java.time.LocalDate = Tiempo.hoyPeru()): String? {
+    /** "hoy 20:00" / "4 nov 20:00": cuando se midio, sin la fuente (lenguaje.js cuandoLectura); null sin fecha. */
+    fun cuandoLectura(c: CaudalActual, hoy: java.time.LocalDate = Tiempo.hoyPeru()): String? {
         val fecha = c.fecha ?: return null
         val dia = try {
             val f = java.time.LocalDate.parse(fecha.take(10))
@@ -354,8 +356,12 @@ object Cauces {
                 else -> Tiempo.fechaLarga(fecha).substringBeforeLast(' ')
             }
         } catch (_: Exception) { fecha }
-        return "$dia ${c.hora ?: ""} (ANA)".replace("  ", " ")
+        return "$dia ${c.hora ?: ""}".trim()
     }
+
+    /** La misma con su fuente: "hoy 20:00 (ANA)" o "hoy 20:00 (ANA, desde teléfonos con la app SIFEC)" (lenguaje.js lecturaRio). */
+    fun lecturaRio(c: CaudalActual, hoy: java.time.LocalDate = Tiempo.hoyPeru()): String? =
+        cuandoLectura(c, hoy)?.let { "$it (${FuenteTelefonos.fuente(FuenteTelefonos.es(c))})" }
 
     /** Cuando midio ANA esa lectura (fecha + hora de Lima), en ms; null si no lo dice. */
     fun lecturaMs(c: CaudalActual): Long? = Tiempo.fechaHoraMs(c.fecha, c.hora)
@@ -432,7 +438,7 @@ object Cauces {
             ?.replace(Regex("^r[ií]o\\s+", RegexOption.IGNORE_CASE), "")
         val rio = if (nombre != null) "el río $nombre" else "el río"
         val estado = if (estadoCauce(textoRio(o.lectura)).estado == EstadoCauce.EMERGENCIA) "emergencia" else "alerta"
-        return "En ${o.lectura.estacion} (a ${Geo.distanciaTexto(o.km)}) $rio está en $estado (ANA)."
+        return "En ${o.lectura.estacion} (a ${Geo.distanciaTexto(o.km)}) $rio está en $estado (${FuenteTelefonos.fuente(FuenteTelefonos.es(o.lectura))})."
     }
 
     // ---- zona y cauce (lib/zonaRio.js) ----
@@ -546,18 +552,28 @@ object Cauces {
 
         // 1. ANA (crecida; un rio muy bajo no se desborda). Una medicion de mas de 30 h no prueba calma, pero su
         //    alerta se sigue diciendo, en pasado y con su hora: es lo ultimo que se sabe del rio (la web: zonaRio.js `lleva`,
-        //    "Su última medición de ANA (08:00) marcaba 120 m³/s; ...", con la fecha si no es de hoy).
+        //    "Su última medición de ANA (08:00) marcaba 120 m³/s; ...", con la fecha si no es de hoy). La que confirmaron
+        //    telefonos con la app lo dice en el titulo y, vieja, en su hora.
         if (t != null && !t.bajo && caudal != null) {
             val medida = caudal.valor?.let { "${num(it)} $unidad".trim() }
             val vieja = !alDia && lecturaMs != null
-            val lleva = if (vieja) "Su última medición de ANA (${Tiempo.horaPeru(lecturaMs, ahoraMs)}) marcaba $medida" else "Lleva $medida"
+            val tel = FuenteTelefonos.es(caudal)
+            val fuente = FuenteTelefonos.fuente(tel)
+            val lleva = if (vieja) "Su última medición de ANA (${Tiempo.horaPeru(lecturaMs, ahoraMs)}${FuenteTelefonos.yDesde(tel)}) marcaba $medida" else "Lleva $medida"
             val umbral = { v: Double? -> "${num(v)} $unidad".trim() }
             when (t.estado) {
-                EstadoCauce.EMERGENCIA -> senales += SenalZona("ana", NivelZona.EMERGENCIA, "El río pasó su nivel de emergencia (ANA)", conPunto("$lleva; su nivel de emergencia es ${umbral(t.ue)}"))
-                EstadoCauce.ALERTA -> senales += SenalZona("ana", NivelZona.ALERTA, "El río pasó su nivel de alerta (ANA)", conPunto("$lleva; su nivel de alerta es ${umbral(t.ua)}"))
+                EstadoCauce.EMERGENCIA -> senales += SenalZona(
+                    "ana", NivelZona.EMERGENCIA, "El río pasó su nivel de emergencia ($fuente)",
+                    conPunto("$lleva; su nivel de emergencia es ${umbral(t.ue)}"), telefonos = tel,
+                )
+                EstadoCauce.ALERTA -> senales += SenalZona(
+                    "ana", NivelZona.ALERTA, "El río pasó su nivel de alerta ($fuente)",
+                    conPunto("$lleva; su nivel de alerta es ${umbral(t.ua)}"), telefonos = tel,
+                )
                 EstadoCauce.ATENTO -> senales += SenalZona(
-                    "ana", NivelZona.ATENTOS, "El río está cerca de su nivel de alerta",
+                    "ana", NivelZona.ATENTOS, "El río está cerca de su nivel de alerta${if (tel) " ($fuente)" else ""}",
                     "${if (vieja) conPunto("$lleva, cerca de su nivel de alerta") else t.frase} “Cerca” es un criterio de SIFEC, no un aviso de ANA.",
+                    telefonos = tel,
                 )
                 else -> {}
             }
@@ -1019,8 +1035,8 @@ object Cauces {
      */
     fun resumenEstacion(nombreRio: String, c: CaudalActual, t: TextoRio, cauce: EstadoCauceRio?, hoy: java.time.LocalDate = Tiempo.hoyPeru()): String {
         val valor = c.valor?.let { "${num(it)} ${unidadRio(c.unidad)}".trim() }
-        val cuando = lecturaRio(c, hoy)?.removeSuffix(" (ANA)")?.trim()
-        val ana = if (valor != null) "ANA${if (cuando != null) ", $cuando" else ""}" else null
+        val cuando = cuandoLectura(c, hoy)
+        val ana = if (valor != null) "${FuenteTelefonos.fuente(FuenteTelefonos.es(c))}${if (cuando != null) ", $cuando" else ""}" else null
         if (cauce != null && cauce.porAviso) {
             return "$nombreRio - aviso hidrológico ${cauce.color} de SENAMHI" + (if (valor != null) " ($ana: ${t.etiqueta.lowercase()}, $valor)" else "") +
                 (if (cauce.indeterminado) "; $NO_INDICA" else "")
@@ -1353,6 +1369,7 @@ object Cauces {
      * Mashcón: pasó su nivel de alerta (ANA).", de una medicion vieja "Río Mashcón: pasó su nivel de alerta en su última
      * medición de ANA (16 dic 14:00).", "Río Mashcón: aviso hidrológico naranja de SENAMHI." o, por la lluvia, "Río Mashcón:
      * tranquilo, pero hay aviso de SENAMHI por lluvia fuerte sobre su cuenca." ("tranquilo" solo con una medicion al dia).
+     * La lectura que confirmaron telefonos con la app lo dice: "... (ANA, desde teléfonos con la app SIFEC).".
      */
     private fun fraseCortaZona(nombre: String, z: EstadoZona, ahoraMs: Long): String {
         val principal = z.senales.firstOrNull()
@@ -1367,11 +1384,14 @@ object Cauces {
                         NivelZona.ALERTA -> "pasó su nivel de alerta"
                         else -> "estaba cerca de su nivel de alerta"
                     }
-                    "$paso en su última medición de ANA (${Tiempo.horaPeru(desde, ahoraMs)})"
-                } else when (nivel) {
-                    NivelZona.EMERGENCIA -> "pasó su nivel de emergencia (ANA)"
-                    NivelZona.ALERTA -> "pasó su nivel de alerta (ANA)"
-                    else -> "cerca de su nivel de alerta (ANA)"
+                    "$paso en su última medición de ANA (${Tiempo.horaPeru(desde, ahoraMs)})${FuenteTelefonos.yDesde(principal.telefonos)}"
+                } else {
+                    val paso = when (nivel) {
+                        NivelZona.EMERGENCIA -> "pasó su nivel de emergencia"
+                        NivelZona.ALERTA -> "pasó su nivel de alerta"
+                        else -> "cerca de su nivel de alerta"
+                    }
+                    "$paso (${FuenteTelefonos.fuente(principal.telefonos)})"
                 }
             }
             "hidro" -> {
@@ -1616,7 +1636,7 @@ object Cauces {
         val meta = listOfNotNull(
             tituloZona(zona),
             if (aviso != null) "aviso hidrológico ${est?.cauce?.color} (SENAMHI${if (est?.cauce?.indeterminado == true) "; $NO_INDICA" else ""})"
-            else t?.let { "${it.etiqueta} (ANA${peor?.let { p -> ", ${p.estacion}" } ?: ""})" },
+            else t?.let { "${it.etiqueta} (ANA${peor?.let { p -> ", ${p.estacion}" } ?: ""}${FuenteTelefonos.yDesde(FuenteTelefonos.es(peor))})" },
             area,
             depto,
         )
@@ -1679,8 +1699,10 @@ object Cauces {
             porSenamhi -> lineaSenamhiAzul(null, estado, caudal, senamhi)?.let { "${it.texto} $sinLluvia" }
             caudal?.valor != null -> {
                 val t = estado.t
-                val cuando = lecturaRio(caudal, Tiempo.hoyPeru(ahoraMs))?.removeSuffix("(ANA)")?.trim()?.takeIf { it.isNotEmpty() }
-                val medida = "${cifra(caudal.valor, 2)} ${unidadRio(caudal.unidad)}".trim() + (cuando?.let { ", $it" } ?: "")
+                val cuando = cuandoLectura(caudal, Tiempo.hoyPeru(ahoraMs))?.takeIf { it.isNotEmpty() }
+                // la que confirmaron telefonos con la app lo dice: "(2,5 m³/s, hoy 10:00, desde teléfonos con la app SIFEC)"
+                val medida = "${cifra(caudal.valor, 2)} ${unidadRio(caudal.unidad)}".trim() + (cuando?.let { ", $it" } ?: "") +
+                    FuenteTelefonos.yDesde(FuenteTelefonos.es(caudal))
                 if (t != null && !t.bajo && t.estado == EstadoCauce.NORMAL) {
                     "El río estaba tranquilo en la última medición de ANA ($medida) y no rige ningún aviso naranja o rojo por lluvias en su cuenca."
                 } else {

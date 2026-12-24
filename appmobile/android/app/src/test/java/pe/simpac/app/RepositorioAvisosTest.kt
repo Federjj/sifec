@@ -401,8 +401,9 @@ class RepositorioAvisosTest {
             assertEquals(1, s.pedidos.size)
             val p = s.pedidos.single()
             assertEquals("latido", p.tabla)
-            // todos los que la app lee: los de la zona (Salud.SERVICIOS) y los de la nota de la capa de SENAMHI del mapa
-            assertEquals("in.(ana,avisos,hidrometria,ingesta,lluvia_nacional,pronostico,rios)", p.params["servicio"])
+            // todos los que la app lee: los de la zona (Salud.SERVICIOS, con la tarea de los telefonos: ana_comunidad) y los de
+            // la nota de la capa de SENAMHI del mapa
+            assertEquals("in.(ana,ana_comunidad,avisos,hidrometria,ingesta,lluvia_nacional,pronostico,rios)", p.params["servicio"])
             assertEquals(Salud.LATIDOS.toSet(), (Salud.SERVICIOS + HidroSenamhi.LATIDOS).toSet())
             assertNotNull(runBlocking { CacheDisco(carpeta).leer(CopiaInicio.Claves.latidos()) })
         }

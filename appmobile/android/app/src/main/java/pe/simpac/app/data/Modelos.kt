@@ -126,6 +126,8 @@ data class LecturaRio(
     val fecha: String? = null,
     val hora: String? = null,
     val ts_captura: String? = null,
+    /** De donde llego (CaudalActual.origen); la vista no la trae: la ponen las lecturas de caudal_actual (Rios.lecturaDe). */
+    val origen: String? = null,
 )
 
 /**
@@ -274,6 +276,8 @@ data class CaudalActual(
     val lon: Double? = null,
     /** Cuando llego la lectura a SIFEC (no cuando midio ANA): con ella se sabe hasta cuando leyo el relevo de ANA. */
     val ts_captura: String? = null,
+    /** 'comunidad': la confirmaron telefonos con la app (FuenteTelefonos.ORIGEN); null, ANA directo o una base sin la columna. */
+    val origen: String? = null,
 )
 
 /**
