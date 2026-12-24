@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from backend import tareas
 from backend.ingesta import push as tarea
 from backend.ingesta.guardar import SQL_LATIDO
 
@@ -776,6 +777,22 @@ class TestTarea(unittest.TestCase):
         self.assertEqual([m["notification"]["title"] for m in self.red.fcm()], ["SIFEC: vuelve la calma en Cajamarca"])
         self.assertEqual((conn.estado["Cajamarca"]["nivel"], conn.estado["Cajamarca"]["pendiente"]), ("normal", None))
         self.assertEqual(r3["por_confirmar"], [])
+
+    def test_una_corrida_extra_del_titular_no_adelanta_la_calma(self):
+        # un río que sube en otra zona hace correr el titular fuera de su vuelta (celery_app.notificar_ya): la bajada
+        # sigue por confirmar, desde la primera vez que se vio
+        conn = _Conexion(titulares=[_titular("Cajamarca", "normal")], previos=[_previo("Cajamarca", "alerta")])
+        self.correr(conn, credenciales=json.dumps(INFO))
+        for minutos in (3, tarea.SEPARACION_BAJADA_MIN - 1):
+            conn.titulares[0]["revisado_en"] = GENERADO + timedelta(minutes=minutos)
+            _, resumen = self.correr(conn, credenciales=json.dumps(INFO))
+            self.assertEqual((self.red.pedidos, resumen["por_confirmar"], conn.estado["Cajamarca"]["pendiente_desde"]),
+                             ([], ["Cajamarca"], GENERADO), minutos)
+        conn.titulares[0]["revisado_en"] = GENERADO + timedelta(minutes=tarea.SEPARACION_BAJADA_MIN)
+        self.correr(conn, credenciales=json.dumps(INFO))
+        self.assertEqual([m["notification"]["title"] for m in self.red.fcm()], ["SIFEC: vuelve la calma en Cajamarca"])
+        # la vuelta de siempre del titular alcanza para confirmar
+        self.assertLess(tarea.SEPARACION_BAJADA_MIN * 60, tareas.TAREAS["titular"].intervalo_s)
 
     def test_sin_dato_entre_medio_corta_la_confirmacion(self):
         conn = _Conexion(titulares=[_titular("Cajamarca", "normal")], previos=[_previo("Cajamarca", "alerta")])

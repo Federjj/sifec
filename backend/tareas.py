@@ -124,8 +124,9 @@ TAREAS: dict[str, Tarea] = {t.nombre: t for t in (
     # rios.py no pide otro detalle pasados 100 s (PLAZO_S) ni prueba su respaldo pasados 110 s
     # (PLAZO_RESPALDO_S): la escritura empieza antes de ~205 s (~235 s si además cada conexión tarda sus 10 s).
     Tarea("rios", intervalo_s=3600, soft_s=240, hard_s=300, expira_s=3240),
-    # cada 30 min. titular.py deja de pedir al modelo a los 90 s (PLAZO_S); lo que falte sale por reglas o
-    # conserva el titular anterior, y el latido se escribe siempre.
+    # cada 30 min y, además, apenas ana_comunidad ve subir un río (celery_app.notificar_ya, que después corre
+    # push). titular.py deja de pedir al modelo a los 90 s (PLAZO_S); lo que falte sale por reglas o conserva el
+    # titular anterior, y el latido se escribe siempre.
     Tarea("titular", intervalo_s=1800, soft_s=120, hard_s=180, expira_s=1620, arranque_s=300),
     # cada 5 min. push.py deja de enviar en PLAZO_S = LIMITE_S - 2 * TIMEOUT_S, con LIMITE_S = 60, que es
     # este soft (si cambia uno, cambia el otro).

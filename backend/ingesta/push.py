@@ -41,10 +41,12 @@ Reglas de decisión (decidir()):
   worker viejo)          -> nada: la bajada puede ser solo porque la fuente no respondió.
   alerta/emerg. -> aviso  -> baja; -> normal: calma. Las dos solo confirmadas: la primera vez se anota
                             en push_estado.pendiente (con pendiente_desde = revisado_en del titular) y el
-                            mensaje sale cuando un titular revisado DESPUÉS (otra lectura de las fuentes,
-                            al menos otra corrida de la tarea titular) sigue en normal o aviso sin fuentes
-                            que falten; el nivel de ese titular dice si es baja o calma. Cualquier otra
-                            cosa en medio (sin_dato, alerta otra vez, una fuente caída) borra el pendiente.
+                            mensaje sale cuando un titular revisado al menos SEPARACION_BAJADA_MIN minutos
+                            después (otra lectura de las fuentes, la de la vuelta siguiente de la tarea
+                            titular) sigue en normal o aviso sin fuentes que falten; el nivel de ese titular
+                            dice si es baja o calma. Una corrida extra del titular (celery_app.notificar_ya:
+                            subió un río, quizá en otra zona) no la adelanta. Cualquier otra cosa en medio
+                            (sin_dato, alerta otra vez, una fuente caída) borra el pendiente.
   bajada confirmada con una previsión cercana -> se retiene: si la previsión del titular trae alerta o
                             emergencia para un día que empieza (00:00 de Lima) dentro de RETENER_H horas (o
                             que ya empezó), no se envía, push_estado.nivel no baja y el pendiente se queda.
@@ -180,6 +182,9 @@ BAJADAS = ("calma", "baja")
 COLOR = {"aviso": "amarillo", "alerta": "naranja", "emergencia": "rojo"}
 # Titulares revisados hace más que esto no se usan (la tarea titular corre cada 30 min).
 TITULAR_FRESCO_MIN = 90
+# Lo mínimo entre el titular que vio una bajada y el que la confirma: una vuelta de la tarea titular (30 min)
+# con margen para una corrida que esperó en la cola. Así una corrida extra (un río que subió) no la confirma.
+SEPARACION_BAJADA_MIN = 25
 # Una bajada confirmada se retiene si la previsión del titular trae alerta o emergencia para un día que
 # empieza (00:00 de Lima) dentro de estas horas: ese día el nivel vuelve a subir.
 RETENER_H = 24
@@ -340,10 +345,11 @@ def confiable(fila: dict) -> bool:
 
 
 def bajada_confirmada(previo: dict | None, fila: dict) -> bool:
-    """La bajada (a normal o aviso) se vio en una revisión anterior del titular y esta es una posterior."""
+    """La bajada (a normal o aviso) se vio en un titular revisado al menos SEPARACION_BAJADA_MIN minutos antes."""
     previo = previo or {}
     desde, revisado = _fecha(previo.get("pendiente_desde")), _fecha(fila.get("revisado_en"))
-    return previo.get("pendiente") in NIVELES_BAJADA and desde is not None and revisado is not None and revisado > desde
+    return previo.get("pendiente") in NIVELES_BAJADA and desde is not None and revisado is not None \
+        and revisado - desde >= timedelta(minutes=SEPARACION_BAJADA_MIN)
 
 
 def prevision_cercana(fila: dict, ahora: datetime, minimo: str = "alerta") -> dict | None:

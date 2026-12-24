@@ -32,7 +32,8 @@ razones: backend/tareas.py):
   - ana_comunidad: relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py): pasa a
     lectura_caudal los caudales de ANA que mandan los teléfonos con la app SIFEC (basta uno; una
     lectura que dos redes contradicen no se usa y lo que baja o borra una alerta espera a
-    madurar), con el código de la ingesta. No sale a la red (cada 10 min).
+    madurar), con el código de la ingesta. No sale a la red (cada 10 min). Si un río subió a alerta o
+    emergencia, encola en el acto titular y push (notificar_ya, abajo).
   - ana: relevo de ANA (backend/ingesta/relevo_ana.py). ANA no le responde al worker de Railway
     (desde el 02-12-2026), así que la corre solo un worker en el Perú que la pide en SIMPAC_TAREAS
     (cada hora; 'todas' no la incluye).
@@ -57,7 +58,7 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from celery import Celery
+from celery import Celery, chain
 from celery.beat import Scheduler
 
 from backend import tareas
@@ -214,7 +215,23 @@ def quebradas():
 @_tarea("ana_comunidad")
 def ana_comunidad():
     from backend.ingesta.relevo_comunidad import actualizar
-    return actualizar()
+    resumen = actualizar()
+    if (resumen.get("detalle") or {}).get("subidas"):
+        notificar_ya()
+    return resumen
+
+
+def notificar_ya() -> None:
+    """
+    Encola titular y, cuando termina, push, sin esperar sus vueltas (30 y 5 min): la notificación de un río
+    que acaba de subir sale apenas entra el dato. Solo en un worker que programa las dos (con '-push' en
+    SIMPAC_TAREAS no manda nada). Si coincide con las vueltas de siempre no se repite ningún mensaje: cada
+    tarea tiene su candado y push vuelve a mirar push_estado antes de cada envío. Tampoco adelanta la calma de
+    otra zona (push.SEPARACION_BAJADA_MIN).
+    """
+    if {"titular", "push"} <= set(ACTIVAS):
+        chain(titular.si().set(expires=float(tareas.TAREAS["titular"].expira_s)),
+              push.si().set(expires=float(tareas.TAREAS["push"].expira_s))).apply_async()
 
 
 @_tarea("ana")

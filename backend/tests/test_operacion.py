@@ -611,6 +611,41 @@ class TestCeleryApp(unittest.TestCase):
             self.assertEqual(self.ca.ana_comunidad.run(), {"salto": None, "caudal": 131, "fallas": []})
         falso.actualizar.assert_called_once_with()
 
+    def tras_el_relevo(self, detalle, activas=TODAS) -> tuple[list, list]:
+        """Corre ana_comunidad con un relevo que devuelve ese `detalle`: lo que encoló y lo que corrió, en orden."""
+        encoladas, corridas = [], []
+
+        def cadena(*pasos):
+            encoladas.extend((p.task, p.immutable, p.options) for p in pasos)
+            return de_celery(*pasos)
+
+        relevo = types.ModuleType("backend.ingesta.relevo_comunidad")
+        relevo.actualizar = lambda: {"salto": None, "caudal": 131, "fallas": [], "detalle": detalle}
+        de_celery, conf = self.ca.chain, self.ca.celery.conf
+        self.addCleanup(setattr, conf, "task_always_eager", conf.task_always_eager)
+        conf.task_always_eager = True     # sin cola: cada paso corre aquí mismo
+        with _modulo("backend.ingesta.relevo_comunidad", relevo), mock.patch.object(self.ca, "ACTIVAS", activas), \
+                mock.patch.object(self.ca, "chain", cadena), \
+                mock.patch("backend.ingesta.titular.actualizar", lambda: corridas.append("titular")), \
+                mock.patch("backend.ingesta.push.actualizar", lambda: corridas.append("push")):
+            self.assertEqual(self.ca.ana_comunidad.run()["detalle"], detalle)
+        return encoladas, corridas
+
+    def test_un_rio_que_sube_corre_titular_y_push_en_el_acto(self):
+        encoladas, corridas = self.tras_el_relevo({"subidas": 1})
+        self.assertEqual(corridas, ["titular", "push"])
+        # sin argumentos (push no recibe lo que devuelve titular) y con su vencimiento de siempre
+        self.assertEqual(encoladas, [(tareas.TAREAS[n].nombre_celery, True, {"expires": float(tareas.TAREAS[n].expira_s)})
+                                     for n in ("titular", "push")])
+
+    def test_sin_subidas_o_sin_push_en_este_worker_no_encola_nada(self):
+        # nada subió, y un relevo sin sus tablas (detalle null)
+        for detalle in ({"subidas": 0}, None):
+            self.assertEqual(self.tras_el_relevo(detalle), ([], []), detalle)
+        # un worker que no programa titular o push no manda notificaciones por su cuenta
+        for texto in ("todas,-push", "todas,-titular", "ana_comunidad"):
+            self.assertEqual(self.tras_el_relevo({"subidas": 1}, tareas.leer_tareas(texto)[0]), ([], []), texto)
+
     def test_arrancar_beat_no_encola_nada_aparte(self):
         from celery.signals import beat_init, beat_embedded_init
         with mock.patch.object(self.ca.celery.Task, "apply_async") as encolar:

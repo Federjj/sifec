@@ -18,10 +18,10 @@ mandó y cuándo. Nada de eso se muestra tal cual: esta tarea pasa a lectura_cau
 regla.
 
 La regla (todo se cuenta por redes distintas, no por orígenes: dos teléfonos de la misma red son una). Basta
-un teléfono: lo que manda una sola red (CONSENSO_MIN) se usa en la vuelta siguiente, y la notificación de una
-subida sale como las demás. Dos redes (RESPALDO_MIN) hacen falta solo para lo que no debe decidir una sola:
-contradecir lo que mandó otra, ganarle en la misma hora, bajar en el acto la alerta que levantó un solo teléfono
-y dejar una estación sin dato por otros umbrales.
+un teléfono: lo que manda una sola red (CONSENSO_MIN) se usa en la vuelta siguiente, y si con eso sube un río, su
+notificación sale en esa misma vuelta (celery_app.notificar_ya). Dos redes (RESPALDO_MIN) hacen falta solo para
+lo que no debe decidir una sola: contradecir lo que mandó otra, ganarle en la misma hora, bajar en el acto la
+alerta que levantó un solo teléfono y dejar una estación sin dato por otros umbrales.
   - Una lectura es (fecha, estación, río, hora) y una forma de mandarla, su valor y su tendencia. De sus formas
     cuentan (son las fuertes) las que mandaron RESPALDO_MIN redes o más y, si no hay ninguna, las de una sola red
     que no tienen RESPALDO_MIN redes en contra: primero la que deja más alta a la estación y, entre iguales, la
