@@ -1,14 +1,12 @@
 # SIFEC
 
-**Sistema Inteligente de Acceso a Información del Fenómeno El Niño.** Plataforma web (y
-app Android) que centraliza datos hidrometeorológicos oficiales del Perú, con foco en Cajamarca, para
-seguir el fenómeno El Niño y sus efectos: avisos de SENAMHI, estado del sistema de alerta del ENFEN,
-ríos de la ANA (el Mashcón vigilado y los 100 ríos del país con estación, 20 de ellos con la zona que
-podría inundarse estimada con el relieve), lluvia medida y pronosticada, alertas por zona y a dónde
-acudir en una emergencia, explicados en lenguaje claro sobre un mapa. Además del mapa tiene las páginas
-Alertas, Comunidad (reportes ciudadanos con cuenta), Chat por departamento, Cuenta e Histórico por
-estación. La app Android (nativa, Kotlin) recibe una notificación cuando su departamento entra en
-alerta o emergencia oficial.
+**Sistema Inteligente de Acceso a Información del Fenómeno El Niño.** Una web y una app Android que reúnen los datos hidrometeorológicos oficiales del Perú y los explican en lenguaje claro sobre un mapa: si tu zona está en alerta, a qué distancia tienes el río y a dónde acudir.
+
+**[Abrir la web](https://simpac-v7nf.vercel.app)** · [Descargar la app Android](https://simpac-v7nf.vercel.app/app) · [Documentación técnica](docs/README-tecnico.md) · [English summary](#english-summary)
+
+<p align="center">
+  <img src="docs/capturas/mapa-movil.png" alt="SIFEC en un celular: mapa de Cajamarca con el río Mashcón y la alerta vigente de la zona" width="300">
+</p>
 
 > Hasta el 25-11-2026 el proyecto se llamó SIMPAC. Los identificadores técnicos conservan ese nombre a
 > propósito, porque nadie los ve o porque cambiarlos rompería instalaciones, despliegues y sesiones ya
@@ -19,7 +17,59 @@ alerta o emergencia oficial.
 > en el navegador (`simpac.*`) y en el teléfono (`simpac_cache`, `simpac_ajustes`, `simpac_seguro`), las migraciones y los
 > nombres de la base de datos, y los archivos de datos (`backend/prototipo/simpac.db`, los csv `simpac_*`).
 
-## Cómo está armado
+## Qué hace
+
+- **Tu zona ahora.** Un semáforo de cuatro niveles (normal, aviso, alerta, emergencia) con un titular y una instrucción para tu departamento.
+- **Avisos oficiales en un solo lugar.** Avisos de SENAMHI, estado del sistema de alerta del ENFEN e índices de El Niño.
+- **Ríos.** El río Mashcón vigilado y 124 ríos del país con su trazo en el mapa; en 36 de ellos, la zona que podría inundarse, estimada con el relieve.
+- **Lluvia.** Medida por estación y pronosticada por localidad.
+- **A dónde acudir.** Establecimientos de salud, comisarías, bomberos y Defensa Civil cercanos, con los teléfonos de emergencia.
+- **Comunidad.** Reportes ciudadanos con foto y ubicación, votos y un chat por departamento.
+- **Histórico.** Gráfico, tabla y descarga en CSV por estación.
+- **Notificaciones.** La app Android avisa cuando tu departamento entra en alerta o emergencia oficial.
+
+SIFEC no es un canal oficial de SENAMHI, la ANA ni INDECI. El aviso oficial llega por SISMATE, INDECI y Defensa Civil.
+
+## Tecnologías
+
+| Parte | Tecnología |
+|---|---|
+| Web | React, Vite, Tailwind y Leaflet |
+| API | FastAPI (Python), de solo lectura, con caché en Redis |
+| Ingesta | Celery con tareas programadas: descarga las fuentes oficiales, redacta el titular por departamento y envía las notificaciones |
+| Datos | PostgreSQL con PostGIS en Supabase, con seguridad por fila; cuentas, fotos y chat en vivo |
+| App Android | Kotlin y Jetpack Compose, con notificaciones por Firebase Cloud Messaging |
+| Despliegue | Docker Compose en local; Railway (API y worker) y Vercel (web) en producción |
+
+```mermaid
+flowchart LR
+  fuentes["Fuentes oficiales<br/>SENAMHI · ENFEN · IGP · NOAA"] --> worker["Worker<br/>Celery"]
+  worker <--> base[("Supabase<br/>PostgreSQL + PostGIS")]
+  worker <--> redis[("Redis")]
+  base --> api["API<br/>FastAPI"]
+  redis --> api
+  base <--> web["Web<br/>React + Leaflet"]
+  api --> app["App Android<br/>Kotlin + Compose"]
+  ana["ANA<br/>(solo desde Perú)"] --> app
+  base --> app
+  app -->|"caudales de ANA"| base
+  nasa["NASA GIBS<br/>lluvia satelital"] --> web
+  nasa --> app
+  worker --> fcm["Firebase Cloud Messaging"] --> app
+```
+
+En cifras: 1 685 pruebas en el backend, 609 en la web y 744 en la app Android, y 45 migraciones de base de datos.
+
+Un detalle de diseño: la ANA solo atiende conexiones hechas desde el Perú, y los servidores de SIFEC están fuera. Por eso los caudales de la ANA llegan a SIFEC a través de los teléfonos con la app, que los leen y los envían.
+
+## Equipo
+
+Proyecto universitario en equipo (Universidad Privada del Norte, Cajamarca, 2026).
+
+- **Fabricio Obando** ([@Federjj](https://github.com/Federjj)): conectores de datos, base de datos, backend, web, app Android, notificaciones y documentación.
+- **Kevin** ([@kev-developer](https://github.com/kev-developer)): mapas históricos del Fenómeno El Niño, y ajustes de diseño y correcciones en la web.
+
+## Componentes
 
 | Parte | Qué es | Dónde se ve |
 |---|---|---|
@@ -569,3 +619,14 @@ partir del relieve (en el Mashcón, además, del estudio INDECI-PNUD 2005), y la
 ninguna es un mapa oficial. La franja punteada junto a un río en alerta es una banda de ancho fijo de
 referencia, no un mapa de inundación. La app y la web no son un canal oficial de SENAMHI, la ANA ni
 INDECI: el aviso oficial llega por SISMATE, INDECI y Defensa Civil.
+
+## English summary
+
+**SIFEC** is a web app and a native Android app that bring Peru's official hydrometeorological data together on one map and explain it in plain language: whether your area is under alert, how far you are from the river, and where to go in an emergency.
+
+- **Data sources:** SENAMHI, ENFEN, IGP and NOAA, collected on a schedule by a Celery worker; ANA river data arrives through the Android app; NASA satellite rainfall is loaded directly by the web and the app.
+- **Stack:** React, Vite and Leaflet on the web; FastAPI and Redis for the API; PostgreSQL with PostGIS on Supabase; Kotlin and Jetpack Compose on Android; Docker, Railway and Vercel for deployment.
+- **Tests:** 1,685 in the backend, 609 on the web and 744 in the Android app.
+- **Live:** <https://simpac-v7nf.vercel.app>
+
+The sections above are in Spanish and cover installation, configuration and deployment.
