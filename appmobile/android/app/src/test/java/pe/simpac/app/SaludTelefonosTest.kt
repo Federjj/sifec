@@ -29,7 +29,7 @@ class SaludTelefonosTest {
     /** El relevo de un equipo en el Peru (sin fuente) y el de los telefonos, con las fallas que anotaron. */
     private fun relevo(min: Long, fallas: String = "") = latido("ana", min, """{"fallas":[$fallas],"caudal":120}""")
     private fun comunidad(min: Long, fallas: String = "") = latido("ana", min, """{"fallas":[$fallas],"caudal":120,"fuente":"comunidad"}""")
-    /** El de los telefonos con lo ultimo que mandaron dos redes distintas (al_dia_en). */
+    /** El de los telefonos con lo ultimo que mando un telefono (al_dia_en). */
     private fun comunidadAlDia(min: Long, alDiaMin: Long) =
         latido("ana", min, """{"fallas":[],"caudal":120,"fuente":"comunidad","al_dia_en":"${Instant.ofEpochMilli(hace(alDiaMin))}"}""")
     /** El latido de la tarea de los telefonos: si hoy faltan. */
@@ -66,7 +66,7 @@ class SaludTelefonosTest {
 
     @Test
     fun se_mide_desde_lo_ultimo_que_mandaron_dos_redes_y_no_desde_su_corrida() {
-        // escribio hace 10 min, pero lo ultimo que mandaron dos redes es de hace 2 h y 1 min: viejo
+        // escribio hace 10 min, pero lo ultimo que mandaron los telefonos es de hace 2 h y 1 min: viejo
         val s = salud(comunidadAlDia(10, 121))
         val ana = s.getValue("ana")
         assertTrue(ana.viejo)
@@ -148,7 +148,7 @@ class SaludTelefonosTest {
             listOf(Triple("relevo", "$SIN desde las 13:35.", true)),
             fallas(salud(ingesta(18, ANA_CAIDA), comunidad(7 * 60 - 40), telefonos()), hace(7 * 60), hace(7 * 60 - 40)),
         )
-        // escribio hace 10 min, pero lo ultimo de dos redes es de hace 7 h: detenido desde entonces
+        // escribio hace 10 min, pero lo ultimo de los telefonos es de hace 7 h: detenido desde entonces
         assertEquals(
             listOf(Triple("relevo", "$SIN desde las 12:55.", true)),
             fallas(salud(ingesta(18, ANA_CAIDA), comunidadAlDia(10, 7 * 60), telefonos()), null),
@@ -203,7 +203,7 @@ class SaludTelefonosTest {
 
     @Test
     fun la_nota_de_fuentes_dice_de_donde_llegan_los_caudales() {
-        val nota = "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo si llega igual desde al menos dos redes de internet distintas."
+        val nota = "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú. Basta con que uno los mande; si otros dos lo contradicen, esa lectura no se usa."
         assertEquals(nota, Salud.NOTA_COMUNIDAD)
         assertEquals(nota, Salud.notaCaudalesComunidad(salud(comunidad(30)), null, false))
         assertEquals(nota, Salud.notaCaudalesComunidad(salud(comunidad(30, "\"ana:2026-12-17\"")), hace(300), true))

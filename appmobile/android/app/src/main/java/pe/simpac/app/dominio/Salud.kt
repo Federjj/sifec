@@ -15,10 +15,10 @@ import pe.simpac.app.data.Resultado
  *  - `viejo`: el latido tiene mas de VUELTAS vueltas sin llegar (la tarea dejo de correr) o no dice cuando corrio.
  *  - `desdeMs`: desde cuando falla, si se sabe (resumen.fallando_desde; con el latido viejo, su ultima vuelta).
  *  - `fuente`: resumen.fuente; FUENTE_COMUNIDAD en el latido 'ana' del relevo comunitario (Salud.relevoComunidad).
- *  - `alDiaMs`: en ese latido, resumen.al_dia_en: lo ultimo que mandaron dos redes distintas. Desde ahi se mide si esta
+ *  - `alDiaMs`: en ese latido, resumen.al_dia_en: lo ultimo que mando un telefono. Desde ahi se mide si esta
  *    viejo, no desde su corrida (Salud.tsRelevo).
  * Y, solo en el latido de la tarea de los telefonos ('ana_comunidad'):
- *  - `sinTelefonos`: hoy no bastan los telefonos que mandan el reporte (Salud.faltanTelefonos).
+ *  - `sinTelefonos`: hoy ningun telefono manda el reporte (Salud.faltanTelefonos).
  *  - `hoyVacio`: el reporte de hoy mas reciente vino vacio (Salud.hoyVacio).
  *  - `umbrales`: las estaciones ("Biavo (Biavo)") a las que les llegan otros niveles de alerta (Salud.umbralesPorRevisar).
  */
@@ -73,8 +73,8 @@ object Salud {
     const val SIN_TELEFONOS_CORTO = "ningún teléfono confirma los caudales de ANA"
 
     /** De donde llegan los caudales de ANA con el relevo comunitario: la nota de las fuentes (notaCaudalesComunidad). */
-    const val NOTA_COMUNIDAD = "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo " +
-        "si llega igual desde al menos dos redes de internet distintas."
+    const val NOTA_COMUNIDAD = "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú. Basta con que uno los " +
+        "mande; si otros dos lo contradicen, esa lectura no se usa."
 
     /** Un latido con mas de 3 vueltas sin llegar esta viejo: la tarea se cayo (el del relevo de ANA, con mas de RELEVO_VIEJO_H). */
     const val VUELTAS = 3
@@ -272,11 +272,11 @@ object Salud {
      */
     fun relevoAlDia(salud: Map<String, SaludServicio>?): Boolean = salud?.get("ana")?.viejo == false
 
-    /** El latido 'ana' es del relevo comunitario: sus caudales los confirmaron telefonos con la app (salud.js relevoComunidad). */
+    /** El latido 'ana' es del relevo comunitario: sus caudales los mandaron telefonos con la app (salud.js relevoComunidad). */
     fun relevoComunidad(salud: Map<String, SaludServicio>?): Boolean = salud?.get("ana")?.fuente == FUENTE_COMUNIDAD
 
     /**
-     * Desde cuando vale el latido 'ana': con el relevo comunitario, lo ultimo que mandaron dos redes distintas (alDiaMs); si
+     * Desde cuando vale el latido 'ana': con el relevo comunitario, lo ultimo que mando un telefono (alDiaMs); si
      * no, su corrida (salud.js tsRelevo; titular.py _ts_relevo). null sin latido 'ana'.
      */
     fun tsRelevo(salud: Map<String, SaludServicio>?): Long? = salud?.get("ana")?.let { it.alDiaMs ?: it.tsMs }

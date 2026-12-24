@@ -19,9 +19,8 @@ data class EnvioAna(val fecha: String, val ms: Long, val ok: Boolean)
 
 /**
  * El relevo comunitario de ANA del lado del telefono, sus reglas (data/RelevoAna.kt las aplica). ANA solo atiende pedidos
- * desde el Peru y el servidor de SIFEC corre afuera: la app, que si la lee (AnaDirecta), le manda ese reporte tal cual. El
- * servidor no usa lo que manda un telefono solo: cada lectura cuenta cuando llega igual desde dos redes distintas. La app
- * no decide nada, solo manda.
+ * desde el Peru y el servidor de SIFEC corre afuera: la app, que si la lee (AnaDirecta), le manda ese reporte tal cual. Al
+ * servidor le basta con un telefono; lo que otros dos contradicen no lo usa. La app no decide nada, solo manda.
  *
  * El contrato es del servidor (supabase/migrations/20261222220000_relevo_ana_comunidad.sql, su cabecera y su comment on
  * function; backend/ingesta/relevo_comunidad.py). Con la app abierta y en pantalla:

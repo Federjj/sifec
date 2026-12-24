@@ -68,6 +68,10 @@ class FuenteTelefonosTest {
         assertNull(JsonSifec.decodeFromString(CaudalActual.serializer(), "$fila}").origen)
         // la misma marca que pone el servidor en el detalle de la alerta (guardar.py DETALLE_COMUNIDAD)
         assertEquals(MARCA, Semaforo.DETALLE_TELEFONOS)
+        // y la de una alerta que por ahora solo dice un telefono (guardar.py DETALLE_UN_TELEFONO)
+        assertEquals(" (dato de ANA leído por un solo teléfono con la app SIFEC; falta que otro lo confirme)", Semaforo.DETALLE_UN_TELEFONO)
+        for ((marca, llego) in listOf(Semaforo.DETALLE_TELEFONOS to true, Semaforo.DETALLE_UN_TELEFONO to true, "" to false))
+            assertEquals(llego, FuenteTelefonos.es(alerta("caudal", "Mashcón (Mashcon)", "Caudal 15 m³/s, subiendo$marca")))
     }
 
     @Test

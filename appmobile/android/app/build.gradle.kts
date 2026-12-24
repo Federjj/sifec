@@ -90,8 +90,8 @@ android {
         // 5 / 2.3: las zonas de todos los rios con trazo en azul o gris con la regla de la web y el mapa que se vuelve a
         // armar cada 5 min (22-12-2026).
         // Subir siempre el versionCode para que el telefono instale la app nueva como actualizacion.
-        versionCode = 5
-        versionName = "2.3"
+        versionCode = 6
+        versionName = "2.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")

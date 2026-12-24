@@ -358,7 +358,10 @@ object Semaforo {
     /** El final del detalle de una fila de ANA que confirmaron telefonos con la app (guardar.py DETALLE_COMUNIDAD, lenguaje.js). */
     const val DETALLE_TELEFONOS = " (dato de ANA confirmado por teléfonos con la app SIFEC)"
 
-    /** En vez de "según ANA", de lo que confirmaron telefonos con la app (lib/lenguaje.js SEGUN_TELEFONOS). */
+    /** El de una que por ahora solo dice un telefono (guardar.py DETALLE_UN_TELEFONO): cuenta igual y la tarjeta lo dice. */
+    const val DETALLE_UN_TELEFONO = " (dato de ANA leído por un solo teléfono con la app SIFEC; falta que otro lo confirme)"
+
+    /** En vez de "según ANA", de lo que mandaron telefonos con la app (lib/lenguaje.js SEGUN_TELEFONOS). */
     const val SEGUN_TELEFONOS = "según lo que teléfonos con la app SIFEC leyeron de ANA"
 
     /** lluvia_senamhi_actual guarda las ultimas 3 h: una estacion revisada en ese plazo cuenta como cobertura. */
@@ -1471,7 +1474,7 @@ object Semaforo {
             val en = if (r.estacion.isNotEmpty()) " en ${r.estacion}" else ""
             return "aviso hidrológico ${Alertas.colorHidro(r.fila)} de SENAMHI$para$en (a $km)"
         }
-        val segun = if (r.fila.detalle?.contains(DETALLE_TELEFONOS) == true) SEGUN_TELEFONOS else "según ANA"
+        val segun = FuenteTelefonos.segun(FuenteTelefonos.es(r.fila))
         return if (r.rio != null) "${elRio(r.rio)} está en $que en ${r.estacion} (a $km), $segun"
         else "la estación ${r.estacion} está en $que (a $km), $segun"
     }

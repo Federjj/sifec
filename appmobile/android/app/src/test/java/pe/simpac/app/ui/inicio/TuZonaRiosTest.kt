@@ -183,9 +183,9 @@ class TuZonaRiosTest {
     }
 
     @Test
-    fun la_alerta_lejana_confirmada_por_telefonos_lo_dice_como_la_web() {
-        // el relevo comunitario la confirmo con lo que leyeron telefonos con la app (lib/lenguaje.js DETALLE_TELEFONOS)
-        val porTelefonos = SANTO_DOMINGO.copy(detalle = "Caudal 130 m³/s, sobre su nivel de alerta (112 m³/s)${Semaforo.DETALLE_TELEFONOS}")
+    fun la_alerta_lejana_que_mando_un_telefono_lo_dice_como_la_web() {
+        // el relevo comunitario la escribio con lo que leyo un telefono con la app (lib/lenguaje.js DETALLE_UN_TELEFONO)
+        val porTelefonos = SANTO_DOMINGO.copy(detalle = "Caudal 130 m³/s, sobre su nivel de alerta (112 m³/s)${Semaforo.DETALLE_UN_TELEFONO}")
         val caudales = enAlerta("Santo Domingo", 130.0)
         val e = servidor(caudales, listOf(LLUVIAS, porTelefonos), resumen("aviso amarillo de SENAMHI por lluvias en parte del departamento"))
         assertEquals(
