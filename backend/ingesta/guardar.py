@@ -11,7 +11,7 @@ respondió, se reemplazan las de las estaciones que se volvieron a evaluar (con 
 estación que no vino se queda, y las que no se refrescan en SIN_DATOS_HORAS se borran. Tampoco
 cuenta como re-evaluada la estación que vino con una lectura anterior (en fecha y hora) a su última
 lectura guardada (lecturas_atrasadas: hoy ya había medido y el reporte de hoy llegó sin ella, o el
-relevo comunitario todavía no confirma la hora que ANA directo ya trajo): con la lectura vieja, la
+relevo comunitario todavía no trae la hora que ANA directo ya trajo): con la lectura vieja, la
 alerta de la nueva se borraría sin reemplazo. Cada alerta lleva el
 punto de su estación (geom) y si llega a la ciudad de referencia de su departamento
 (alerta.en_capital, ver en_capital()); desde, hasta y cobertura quedan en null. Las de lluvia
@@ -19,12 +19,12 @@ las escribe la tarea lluvia_nacional (backend/ingesta/lluvia_nacional.py).
 
 Todo lo de ANA (lectura_caudal y las alertas de ríos) lo escribe escribir_ana(), dentro de una
 transacción que ya tomó SQL_CANDADO: la usan la ingesta (guardar), la tarea 'ana' (relevo_ana.py) y
-la tarea 'ana_comunidad' (relevo_comunidad.py, con los reportes que confirmaron los teléfonos), con el
+la tarea 'ana_comunidad' (relevo_comunidad.py, con los reportes que mandaron los teléfonos), con el
 mismo candado, así un relevo en un worker y una ingesta en otro van en serie. Si el relevo 'ana' está
 fresco la ingesta no consulta a ANA (Pasada.caudales queda en None) y no toca nada de ANA; el relevo
 comunitario no la frena (relevo_ana.vigente): la ingesta prueba ANA directo igual. Las lecturas del
 relevo comunitario van con SQL_CAUDAL_COMUNIDAD: quedan con lectura_caudal.origen = 'comunidad', nunca
-pisan una lectura de ANA directo y sus alertas dicen en el detalle que las confirmaron teléfonos con la
+pisan una lectura de ANA directo y sus alertas dicen en el detalle que las leyeron teléfonos con la
 app SIFEC (DETALLE_COMUNIDAD). Esa tarea decide estación por estación qué se escribe y qué alertas se
 reemplazan (relevo_comunidad.decidir); aquí no se vuelve a mirar si la lectura es atrasada, y una estación
 que espera (conservar) no pierde su alerta por vieja. Una lectura de ANA directo, en cambio, sí pisa la del
@@ -134,8 +134,11 @@ SQL_CAUDAL_COMUNIDAD = (
     "(excluded.valor, excluded.umbral_alerta, excluded.umbral_emergencia, excluded.tendencia, "
     "excluded.estado, excluded.departamento)"
 )
-# Lo que se agrega al detalle de una alerta de río que escribe el relevo comunitario.
+# Lo que se agrega al detalle de una alerta de río que escribe el relevo comunitario; la segunda, mientras solo la
+# dice un teléfono (relevo_comunidad._respaldada): su notificación espera (titular.py nivel_confirmado, push.py). La
+# web y la app reconocen las dos (frontend/src/lib/lenguaje.js deTelefonos, FuenteTelefonos.kt).
 DETALLE_COMUNIDAD = " (dato de ANA confirmado por teléfonos con la app SIFEC)"
+DETALLE_UN_TELEFONO = " (dato de ANA leído por un solo teléfono con la app SIFEC; falta que otro lo confirme)"
 SQL_INDICE = (
     "insert into indice (fuente,periodo,valor,categoria,origen) values (%s,%s,%s,%s,%s) "
     "on conflict (fuente) do update set periodo=excluded.periodo, valor=excluded.valor, "
@@ -339,10 +342,11 @@ def escribir_ana(cur, p: Pasada, comunidad: bool = False, conservar=(),
     Lecturas de ANA (lectura_caudal) y alertas de ríos (caudal, nivel_bajo) de una pasada, con la regla
     del docstring del módulo. Va dentro de la transacción de quien la llama, después de SQL_CANDADO: la
     ingesta (guardar), la tarea 'ana' (relevo_ana.py) y la 'ana_comunidad' (relevo_comunidad.py, con
-    `comunidad`: SQL_CAUDAL_COMUNIDAD y DETALLE_COMUNIDAD, las lecturas y alertas que ya decidió esa tarea,
-    las estaciones que esperan en `conservar` y, sin `vencidas`, sin borrar alertas por viejas). Devuelve
-    (caudal, alertas, avisos) para el latido: lecturas enviadas, alertas de ríos escritas y lo que no se
-    tocó; (None, None, []) si ANA no respondió (no se escribe ni se borra nada).
+    `comunidad`: SQL_CAUDAL_COMUNIDAD y DETALLE_COMUNIDAD, o DETALLE_UN_TELEFONO en las alertas que traen
+    por_confirmar, las lecturas y alertas que ya decidió esa tarea, las estaciones que esperan en `conservar`
+    y, sin `vencidas`, sin borrar alertas por viejas). Devuelve (caudal, alertas, avisos) para el latido:
+    lecturas enviadas, alertas de ríos escritas y lo que no se tocó; (None, None, []) si ANA no respondió (no
+    se escribe ni se borra nada).
     """
     if p.caudales is None:
         return None, None, []
@@ -352,7 +356,8 @@ def escribir_ana(cur, p: Pasada, comunidad: bool = False, conservar=(),
         if caudal:
             cur.executemany(SQL_CAUDAL_COMUNIDAD, caudal)
         caudal_ok = list(p.caudal_ok)
-        alertas = [{**a, "detalle": f"{a.get('detalle', '')}{DETALLE_COMUNIDAD}"} for a in p.alertas_caudal]
+        alertas = [{**a, "detalle": a.get("detalle", "") + (DETALLE_UN_TELEFONO if a.get("por_confirmar")
+                                                            else DETALLE_COMUNIDAD)} for a in p.alertas_caudal]
         borrar = [(SQL_BORRAR_ALERTAS_COMUNIDAD, (tipo, caudal_ok, vencidas, SIN_DATOS_HORAS, list(conservar)))
                   for tipo in ("caudal", "nivel_bajo")]
     else:

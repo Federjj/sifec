@@ -1496,17 +1496,16 @@ comment on function public.quebrada_en(double precision, double precision) is
 --    privado.relevo_ana_rechazo y una estación que llega con otros umbrales,
 --    una por hora y red (a lo más 2 por hora) en privado.relevo_ana_umbral.
 --    La tarea 'ana_comunidad' del worker pasa a lectura_caudal (con origen
---    'comunidad', ver la sección A) lo que confirman dos redes sin otras dos
---    en contra: en el acto si sube el nivel de la estación; si no, cuando
---    madura o cuando la vieron igual todas las redes que venían mandando el
---    reporte salvo a lo más una. Con el buzón lleno, los envíos se guardan
---    sin sus votos ni lo visto y el worker solo escribe las subidas. Deja sin
---    dato lo que después queda en disputa, mantiene ana_estacion con las
---    lecturas de ANA directo y purga votos, vistos, envíos, sales y marcas a
---    los 2 días. Todo en el esquema privado
---    (el Data API no lo expone): RLS sin políticas y sin permisos fuera del
---    dueño; nada se muestra tal cual. Prueba en un Postgres sin red:
---    supabase/pruebas/relevo_ana.sql.
+--    'comunidad', ver la sección A) lo que mandó al menos una red, salvo que
+--    otras dos redes la contradigan: lo que sube el nivel de la estación o la
+--    deja igual, en la vuelta siguiente; lo que baja una alerta, cuando
+--    madura. Con el buzón lleno, los envíos se guardan sin sus votos ni lo
+--    visto y el worker solo escribe las subidas. Deja sin dato lo que después
+--    contradicen dos redes, mantiene ana_estacion con las lecturas de ANA
+--    directo y purga votos, vistos, envíos, sales y marcas a los 2 días. Todo
+--    en el esquema privado (el Data API no lo expone): RLS sin políticas y
+--    sin permisos fuera del dueño; nada se muestra tal cual. Prueba en un
+--    Postgres sin red: supabase/pruebas/relevo_ana.sql.
 -- ===========================================================================
 create table privado.relevo_sal (
   fecha  date primary key,                      -- la fecha del reporte (p_fecha)
@@ -2120,7 +2119,7 @@ revoke all on function public.relevo_ana(date, jsonb, text) from public, anon, a
 grant execute on function public.relevo_ana(date, jsonb, text) to anon, authenticated;
 
 comment on column public.lectura_caudal.origen is
-  'De dónde vino la lectura: ''comunidad'' si la escribió el relevo comunitario de ANA (la confirmaron teléfonos '
+  'De dónde vino la lectura: ''comunidad'' si la escribió el relevo comunitario de ANA (la mandaron teléfonos '
   'con la app SIFEC); null si vino de ANA directo (la ingesta o el relevo ''ana'') o es de antes de esta columna.';
 comment on table privado.relevo_sal is
   'Sales de los hashes de origen y de red del relevo comunitario de ANA: una por fecha de reporte (32 bytes al '
@@ -2137,8 +2136,8 @@ comment on table privado.relevo_ana_envio is
 comment on table privado.relevo_ana_voto is
   'Votos del relevo comunitario de ANA: lo que un teléfono con la app SIFEC leyó de ANA, una fila por lectura '
   '(fecha, estacion, rio, hora), red y origen, con su valor y su tendencia (una red, un solo valor por lectura). '
-  'Los escribe solo la RPC relevo_ana; el worker pasa a lectura_caudal las lecturas que confirman dos redes sin '
-  'otras dos en contra, y los purga.';
+  'Los escribe solo la RPC relevo_ana; el worker pasa a lectura_caudal las lecturas que mandó al menos una red, '
+  'salvo que otras dos las contradigan, y los purga.';
 comment on table privado.relevo_ana_vista is
   'Lo que llegó a la RPC relevo_ana de una estación conocida sin ser un voto (una hora nueva de más, otro valor '
   'para una hora que su red ya votó, una fila que no calza o votos que no entraron por un límite): de cada fecha, '

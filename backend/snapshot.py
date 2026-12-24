@@ -37,8 +37,8 @@ semáforo no está al día y `degradado_por` dice cuáles, en este orden:
     ANA_RESPONDIO_MIN): el latido 'ingesta' cuenta con caudal no nulo; el del relevo 'ana' de siempre,
     con caudal no nulo y fallas = [] (la regla de relevo_ana.fresco, que el titular usa con 2 h); el del
     relevo comunitario (resumen.fuente 'comunidad'), con caudal no nulo, con fallas o sin ellas (las
-    suyas son fechas sin bastantes teléfonos, no que ANA no respondiera: la misma regla que el titular y
-    la web) y medido desde su al_dia_en (lo último que mandaron dos redes), no desde la corrida.
+    suyas son fechas que ningún teléfono mandó, no que ANA no respondiera: la misma regla que el titular y
+    la web) y medido desde su al_dia_en (lo último que mandó un teléfono), no desde la corrida.
   - avisos, rios, lluvia_nacional: el latido está atrasado o trae una falla de las que impiden
     leer la lista (FALLAS_CRITICAS, las mismas de titular.py).
 GET /health/datos (app.py) da lo mismo que `fuentes`, sin el resto del snapshot (salud_datos, que
@@ -97,7 +97,7 @@ SIN_HASTA_VALE_H = 7
 
 # Tareas del worker cuyo latido va en `fuentes`, en este orden. 'ana' es el relevo de ANA
 # (backend/ingesta/relevo_ana.py, tarea opcional: la corre solo un worker en el Perú) o el relevo
-# comunitario (backend/ingesta/relevo_comunidad.py: los caudales que confirman los teléfonos con la
+# comunitario (backend/ingesta/relevo_comunidad.py: los caudales que mandan los teléfonos con la
 # app SIFEC), que escribe el mismo latido; su propio latido 'ana_comunidad' no va en `fuentes`.
 SERVICIOS = ("ingesta", "ana", "avisos", "rios", "lluvia_nacional", "hidrometria", "quebradas", "pronostico",
              "nowcast", "enfen", "titular", "push")
@@ -318,7 +318,7 @@ def evaluar_fuentes(servicios: dict, ahora: datetime) -> dict:
         salida[s] = entrada
     ingesta, relevo = salida["ingesta"], salida["ana"]
     # el relevo, como relevo_ana.fresco: fallas tiene que ser una lista vacía (sin la lista no se sabe); el
-    # comunitario, desde lo último que mandaron dos redes y con fallas o sin ellas (titular.py _motivo_ana)
+    # comunitario, desde lo último que mandó un teléfono y con fallas o sin ellas (titular.py _motivo_ana)
     comunidad = relevo.get("fuente") == FUENTE_COMUNIDAD
     ts_relevo = (relevo.get("al_dia_en") or relevo["ts"]) if comunidad else relevo["ts"]
     ana_respondio = (

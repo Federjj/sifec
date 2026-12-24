@@ -345,8 +345,8 @@ class TestFuentes(unittest.TestCase):
             ("sin latido de la ingesta", dict(ingesta=None), ["ana"]),
         ]
         # el relevo comunitario: con la misma regla que el titular y la web (titular._motivo_ana, lib/salud.js
-        # lectorSinAna), al día con fallas o sin ellas (una fecha sin bastantes teléfonos no es que ANA no
-        # respondiera) y medido desde lo último que mandaron dos redes (al_dia_en), no desde la corrida
+        # lectorSinAna), al día con fallas o sin ellas (una fecha que ningún teléfono mandó no es que ANA no
+        # respondiera) y medido desde lo último que mandó un teléfono (al_dia_en), no desde la corrida
         def comunitario(hace_min, al_dia_min, **resumen):
             return _latido("ana", hace_min, fuente="comunidad",
                            al_dia_en=(AHORA - timedelta(minutes=al_dia_min)).isoformat(), **resumen)
@@ -354,7 +354,7 @@ class TestFuentes(unittest.TestCase):
             ("comunitario al día", dict(ingesta=sin_ana, ana=comunitario(10, 30, caudal=85, fallas=[])), []),
             ("comunitario con una fecha sin teléfonos",
              dict(ingesta=sin_ana, ana=comunitario(10, 30, caudal=85, fallas=["ana:2026-12-18"])), []),
-            ("comunitario con lo último de dos redes de hace 121 min",
+            ("comunitario con lo último de los teléfonos de hace 121 min",
              dict(ingesta=sin_ana, ana=comunitario(10, 121, caudal=85, fallas=[])), ["ana"]),
             ("comunitario sin al_dia_en (un latido de antes)",
              dict(ingesta=sin_ana, ana=_latido("ana", 10, fuente="comunidad", caudal=85, fallas=["ana:2026-12-18"])), []),

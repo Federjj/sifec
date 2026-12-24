@@ -146,6 +146,7 @@ create table public.alerta (
   tipo       text,
   referencia text,
   nivel      text,
+  detalle    text,
   ts         timestamptz default now()
 );
 
@@ -1522,7 +1523,7 @@ prepare guardadas as select distinct on (estacion, coalesce(rio, '')) estacion, 
   origen from public.lectura_caudal where fecha >= $1 and valor is not null order by estacion, coalesce(rio, ''),
   fecha desc, hora desc;
 -- sql: relevo_comunidad.SQL_NIVELES
-prepare niveles as select referencia, nivel from public.alerta where tipo in ('caudal', 'nivel_bajo');
+prepare niveles as select referencia, nivel, detalle from public.alerta where tipo in ('caudal', 'nivel_bajo');
 -- sql: relevo_comunidad.SQL_RECHAZOS
 prepare rechazos as select motivo, count(*), count(*) filter (where minuto > now() - make_interval(mins => $1))
   from privado.relevo_ana_rechazo where minuto > now() - interval '1 day' group by motivo;
@@ -1883,7 +1884,7 @@ insert into public.alerta (tipo, referencia, nivel, ts) values
   ('caudal', 'Biavo (Biavo)', 'aviso', now() - interval '1 hour'),
   ('nivel_bajo', 'Bellavista (Napo)', 'emergencia', now() - interval '8 hours'),
   ('aviso', 'SENAMHI aviso 1', 'alerta', now() - interval '1 hour');
-create temp table r_niveles (referencia, nivel) as execute niveles;
+create temp table r_niveles (referencia, nivel, detalle) as execute niveles;
 select prueba.igual('SQL_NIVELES: el nivel de cada alerta de río (crecida o vaciante)',
                     (select string_agg(referencia || ':' || nivel, ',' order by referencia) from r_niveles),
                     'Bellavista (Napo):emergencia,Biavo (Biavo):aviso,El Tigre (Tumbes):alerta,'

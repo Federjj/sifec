@@ -1,6 +1,6 @@
 """
 Relevo comunitario de ANA: tarea 'ana_comunidad' (Celery 'backend.celery_app.ana_comunidad'), que pasa a
-lectura_caudal los caudales de ANA que confirman los teléfonos con la app SIFEC. No sale a la red.
+lectura_caudal los caudales de ANA que mandan los teléfonos con la app SIFEC. No sale a la red.
 
 Por qué: snirh.ana.gob.pe solo atiende conexiones desde el Perú. El worker, en Railway (EE. UU.), no la
 lee desde el 02-12-2026, y el relevo 'ana' (relevo_ana.py) necesita un worker en el Perú prendido todo el
@@ -17,57 +17,68 @@ límite) queda como visto en privado.relevo_ana_vista: de cada origen y estació
 mandó y cuándo. Nada de eso se muestra tal cual: esta tarea pasa a lectura_caudal solo lo que decide la
 regla.
 
-La regla (todo se cuenta por redes distintas, no por orígenes: dos teléfonos de la misma red son una):
-  - Una lectura es (fecha, estación, río, hora) y una forma de mandarla, su valor y su tendencia. Una forma
-    es fuerte si la mandaron CONSENSO_MIN redes o más (confirmada_en: cuando llegó la CONSENSO_MIN-ésima).
-    La lectura está confirmada si tiene una sola forma fuerte; con dos formas fuertes está en disputa
-    ('valor'). Lo que manda una sola red no cuenta: una red no frena ni empuja a las demás.
-  - En contra de una forma fuerte (contra) está cada red que, pasados MARGEN_OMISION_MIN minutos desde que
-    se confirmó, mandó el reporte de esa fecha (con filas que calzaron, o vacío: "[]") sin haber visto la
+La regla (todo se cuenta por redes distintas, no por orígenes: dos teléfonos de la misma red son una). Basta
+un teléfono: lo que manda una sola red (CONSENSO_MIN) se usa en la vuelta siguiente. Dos redes (RESPALDO_MIN)
+hacen falta solo para lo que no debe decidir una sola: contradecir lo que mandó otra, ganarle en la misma hora,
+bajar en el acto la alerta que levantó un solo teléfono, dejar una estación sin dato por otros umbrales y avisar
+con una notificación que un río subió (push.py).
+  - Una lectura es (fecha, estación, río, hora) y una forma de mandarla, su valor y su tendencia. De sus formas
+    cuentan (son las fuertes) las que mandaron RESPALDO_MIN redes o más y, si no hay ninguna, las de una sola red
+    que no tienen RESPALDO_MIN redes en contra: primero la que deja más alta a la estación y, entre iguales, la
+    que llegó al último (ANA corrigió el valor). Con dos formas de RESPALDO_MIN redes o más la lectura está en
+    disputa ('valor'). confirmada_en: cuándo llegó la forma por primera vez (la CONSENSO_MIN-ésima red).
+  - En contra de una forma (contra) está cada red que, pasados MARGEN_OMISION_MIN minutos desde que se
+    confirmó, mandó el reporte de esa fecha (con filas que calzaron, o vacío: "[]") sin haber visto la
     estación a esa hora o después: ANA no publica esa hora, o la publicó con otro valor. Se mira cada
     origen por su lado (un choque de hashes no le quita a nadie su voto en contra), con lo más nuevo que vio
-    de la estación (la hora más nueva y la última vez, de sus votos y de lo visto). Con CONSENSO_MIN redes
-    en contra la lectura queda en disputa ('omision'). Lo mismo sin esperar el margen es contra_ya.
-  - Madura: confirmada, sin disputa y con MADURA_MIN minutos desde que se confirmó, con las redes que sean
-    (dos redes de quien inventa pueden parecer cuatro). Con eso, cada red honesta que sigue mandando (la app
-    manda el reporte de hoy cada hora mientras está abierta: el contrato con la app, abajo, y REENVIO_MIN)
-    tuvo al menos un envío después del margen para contradecirla, más una vuelta de esta tarea. Una lectura
-    de ayer madura solo si maduró antes de la medianoche: después los teléfonos ya mandan el de hoy y casi
-    nadie la vería para contradecirla. Al día (_al_tanto): confirmada hoy, con menos de CONSENSO_MIN redes en
-    contra (ya o pasado el margen) y menos de CONSENSO_MIN redes pendientes (las que mandaron el reporte de
-    hoy desde VENTANA_HOY_MIN minutos antes de confirmarse, antes o después, sin votarla así). Las redes que
-    venían mandando la vieron igual, salvo a lo más una: una red sola no frena ni empuja a las demás.
-  - Cada estación se decide sola (decidir), con las lecturas decididas de ayer y hoy, la más nueva que ya
-    tiene con valor en lectura_caudal (la guardada: de ANA directo o de este relevo; SQL_GUARDADAS) y su
-    alerta de río de ahora (SQL_NIVELES). Su madura más nueva es la lectura confirmada, sin disputa y
-    madura más nueva que trae valor (si ninguna madura trae valor, la madura más nueva: como en la ingesta,
-    una lectura sin dato no pisa una con dato).
-      * Sube en el acto: si alguna forma fuerte con menos de CONSENSO_MIN redes en contra, de la madura más
-        nueva en adelante (entre todas sus lecturas, también las anteriores a la guardada: una subida
-        inventada a una hora más nueva no tapa una crecida real) y de las últimas VENTANA_SUBIDA_H horas de
-        la estación, la deja en alerta o emergencia por sobre su alerta de ahora, se aplica la más alta (entre
-        iguales, la más nueva): su alerta reemplaza las de la estación y la lectura se escribe si no está en
-        disputa por valor. Vale aunque haya una hora más nueva sin madurar o en disputa, y aunque la forma
-        esté en disputa por valor: dos redes que mandan otro valor no frenan una crecida (a lo más, una
-        falsa alarma).
-      * Si no sube, cuenta lo que es posterior a la guardada: se escribe y la estación se re-evalúa (con
-        valor) como en la ingesta la más nueva entre las maduras y las que están al día y la dejan en el
-        mismo nivel de ahora, si la lectura nueva es a lo más FRESCA_H horas posterior a la guardada (el
-        atajo de la misma franja, sin borrar ni bajar alertas; se compara con la hora de la guardada, no con
-        la de ahora: una estación que el titular ya ve "sin datos" vuelve por el atajo si la lectura nueva
-        está a FRESCA_H horas o menos de su guardada); salvo que una forma fuerte de una lectura más nueva
-        (sin madurar, en disputa o con redes en contra, da igual) la deje más alta: entonces espera. Lo que
-        baja de nivel (de emergencia a alerta, de alerta a normal o a nivel bajo, cualquier cambio que borre o
-        baje su alerta) y una estación sin lectura guardada desde ayer solo van maduros.
+    de la estación (la hora más nueva y la última vez, de sus votos y de lo visto). Con RESPALDO_MIN redes en
+    contra, una forma de RESPALDO_MIN redes o más queda en disputa ('omision') y la de una sola red deja de
+    contar, como si no la hubiera mandado. Lo mismo sin esperar el margen es contra_ya. En pie (_en_pie): con
+    menos de RESPALDO_MIN redes en contra, ya o pasado el margen.
+  - Madura: sin disputa, con MADURA_MIN minutos desde que se confirmó y menos redes en contra que las que la
+    mandaron, a lo más una (con una sola red, una en contra es un empate y no madura). En ese tiempo cada red
+    honesta que sigue mandando (la app manda el reporte de hoy cada hora mientras está abierta: el contrato con
+    la app, abajo, y REENVIO_MIN) tuvo al menos un envío después del margen para contradecirla, más una vuelta
+    de esta tarea. Una lectura de ayer madura solo si maduró antes de la medianoche: después los teléfonos ya
+    mandan el de hoy y casi nadie la vería para contradecirla. Al día (_al_tanto): de hoy, mandada por
+    RESPALDO_MIN redes, en pie y con menos de RESPALDO_MIN redes pendientes (las que mandaron el reporte de hoy
+    desde VENTANA_HOY_MIN minutos antes de confirmarse, antes o después, sin votarla así): las redes que venían
+    mandando la vieron igual, salvo a lo más una.
+  - Cada estación se decide sola (decidir), con las lecturas de ayer y hoy, la más nueva que ya tiene con valor
+    en lectura_caudal (la guardada: de ANA directo o de este relevo; SQL_GUARDADAS) y su alerta de río de ahora
+    (SQL_NIVELES). Su madura más nueva es la lectura sin disputa y madura más nueva que trae valor (si ninguna
+    madura trae valor, la madura más nueva: como en la ingesta, una lectura sin dato no pisa una con dato).
+      * Sube en el acto: si alguna forma fuerte con menos de RESPALDO_MIN redes en contra, de la madura más
+        nueva en adelante (entre todas sus lecturas, también las anteriores a una guardada de este relevo que no
+        maduró ni está al día: una lectura inventada a una hora más nueva no tapa una crecida real) y de las
+        últimas VENTANA_SUBIDA_H horas de la estación, la deja en alerta o emergencia por sobre su alerta de
+        ahora, se aplica la más alta (entre iguales, la más nueva): su alerta reemplaza las de la estación y la
+        lectura se escribe si no está en disputa por valor. Vale aunque haya una hora más nueva más baja o en
+        disputa, y aunque la forma esté en disputa por valor: dos redes que mandan otro valor no frenan una
+        crecida (a lo más, una falsa alarma).
+      * Si no sube, cuenta lo que no es anterior a la guardada: se escribe y la estación se re-evalúa (con
+        valor) como en la ingesta la más nueva entre las maduras y las que están en pie y la dejan en el mismo
+        nivel de ahora (también si no tenía lectura desde ayer: con un teléfono deja de estar "sin datos");
+        salvo que una forma fuerte de una lectura más nueva (en disputa o con redes en contra, da igual) la deje
+        más alta: entonces espera. Lo que baja de nivel (de emergencia a alerta, de alerta a normal o a nivel
+        bajo, cualquier cambio que borre o baje su alerta) solo va maduro o, si la alerta de ahora la levantó un
+        solo teléfono (guardar.DETALLE_UN_TELEFONO), en el acto cuando lo mandan RESPALDO_MIN redes y está en
+        pie: lo que dijo uno lo corrigen dos.
       * Si no tiene ninguna, o una lectura más nueva la deja más alta, la estación espera (conservar): ni su
         lectura ni su alerta se tocan, y su alerta tampoco se borra por vieja.
-  - Una lectura en disputa que esta tarea ya había escrito se deshace (SQL_DESHACER): queda sin valor
-    ('s.d.'), solo las del relevo comunitario (lectura_caudal.origen = 'comunidad'), nunca una de ANA
-    directo. Su alerta se queda: la disputa no la devuelve ni la borra; la próxima lectura que decida la
-    estación pasa por la misma regla.
+  - Cada alerta dice quién la respalda (_respaldada): guardar.DETALLE_COMUNIDAD si esa lectura, u otra igual de
+    alta de las VENTANA_SUBIDA_H horas anteriores, la mandaron RESPALDO_MIN redes o ya maduró; si no,
+    guardar.DETALLE_UN_TELEFONO. En la web y en la app se ve igual (con el detalle que lo dice), pero la
+    notificación de esa subida espera a que la respalden (titular.py nivel_confirmado, push.py nivel_para_avisar):
+    la RPC es pública y un dato inventado no debe despertar a toda una ciudad.
+  - Una lectura en disputa, o de una sola red con RESPALDO_MIN redes en contra, que esta tarea ya había escrito
+    se deshace (SQL_DESHACER): queda sin valor ('s.d.'), solo las del relevo comunitario
+    (lectura_caudal.origen = 'comunidad'), nunca una de ANA directo. Deshacerla no borra su alerta: la quita o
+    la cambia la lectura que decida la estación, con la misma regla (en esa misma corrida, si la levantó un solo
+    teléfono y dos redes mandan algo más bajo).
   - Los nombres, el departamento, la provincia, la unidad, los umbrales y las coordenadas son los de
     privado.ana_estacion: lo que mandan los teléfonos no cambia nada de una estación (los umbrales los
-    pone al día ANA directo, SQL_ESTACIONES, o una persona). Si en la ventana de hoy CONSENSO_MIN redes
+    pone al día ANA directo, SQL_ESTACIONES, o una persona). Si en la ventana de hoy RESPALDO_MIN redes
     mandan otros umbrales para una estación (ANA pudo cambiárselos, o los inventa alguien: SIFEC no lo puede
     comprobar; la RPC no vota esas filas, quedan como vistas), la estación espera (solo sube en el acto; su
     alerta no se borra por vieja), su lectura más nueva de este relevo queda sin dato (SQL_SIN_DATO) y la
@@ -81,14 +92,16 @@ La regla (todo se cuenta por redes distintas, no por orígenes: dos teléfonos d
     minutos, o vacío ("[]": de madrugada ANA todavía no trae nada de hoy) de una red que en los
     VENTANA_HOY_MIN minutos anteriores también mandó el de ayer con filas que calzaron (la RPC lo anota:
     con_ayer). Si no, esa fecha cuenta como un pedido a ANA que falló ('ana:<fecha>'). Si CONSENSO_MIN redes
-    o más mandaron con valor recolectar.MIN_ESTACIONES_ANA estaciones o más (SQL_MANDADAS; una red sola no
-    cuenta) pero se confirmaron menos, también falla ('ana:<fecha>:sin_consenso'). Con el buzón lleno (la
+    o más mandaron con valor recolectar.MIN_ESTACIONES_ANA estaciones o más (SQL_MANDADAS) pero se confirmaron
+    menos, también falla ('ana:<fecha>:sin_consenso'). Con el buzón lleno (la
     cuenta de la RPC en TECHO_BYTES o TECHO_ENVIOS, o rechazos 'lleno' en los últimos VENTANA_HOY_MIN
     minutos; se lee antes de decidir) la pasada cuenta como no respondida: la RPC guarda esos envíos sin sus
     votos ni lo visto (con el techo de envíos, ni el envío), así que no confirman nada nuevo y contradicen lo
     más nuevo (disputa y "sin datos"). Con la pasada respondida se aplica toda la regla y se borran las
     alertas que no se refrescan en guardar.SIN_DATOS_HORAS (menos las de las estaciones que esperan); si no,
-    solo las subidas en el acto, sin borrar nada por viejo, y el latido 'ana' no se escribe.
+    solo las subidas en el acto, sin borrar nada por viejo, y el latido 'ana' no se escribe. También sin
+    respuesta, la alerta de un solo teléfono cuya lectura maduró se vuelve a escribir igual, ya respaldada: si
+    ese teléfono mandó una crecida y cerró la app, su notificación sale cuando nadie la contradijo.
 
 El contrato con la app (lo que esta regla necesita de ella; el mismo texto en la cabecera de la migración, en
 el comment on function de relevo_ana y en REENVIO_MIN):
@@ -103,36 +116,31 @@ el comment on function de relevo_ana y en REENVIO_MIN):
      reintenta en esa hora.
   4. Con la app cerrada no manda nada (un relevo en segundo plano es una decisión abierta).
 
-Lo que queda (riesgo aceptado):
-  - Con teléfonos honestos de al menos dos redes que mandan el reporte (con el contrato de arriba), dos
-    redes de quien inventa pueden, como mucho, causar una falsa alarma pasajera: una subida inventada se
-    escribe en el acto (si acierta una estación real con sus coordenadas y umbrales); aunque después quede
-    en disputa, su alerta se queda hasta que madure una lectura más nueva de esa estación (en las que ANA
-    mide pocas veces al día, horas), y la sostiene mientras siga inventando horas nuevas. No pueden bajar el
-    nivel de una estación, borrar ni bajar su alerta, pasar de "sin datos" a una lectura normal ni frenar
-    una subida real: lo que no sube espera a madurar o a que lo vean todas las redes que venían mandando el
-    reporte salvo a lo más una, y en ese tiempo los teléfonos honestos lo contradicen. Sí pueden dejar
-    lecturas reales en disputa (quedan sin dato), hacer esperar a una estación o mandar otros umbrales para
-    dejarla sin dato: más "sin datos", nunca una calma falsa.
-  - Si solo mandan redes de quien inventa (ningún teléfono honesto manda ese reporte), nadie las contradice:
-    una lectura inventada que no sube madura y se escribe, también si baja o borra una alerta, y una del
-    mismo nivel se escribe antes, apenas sus propias redes la vuelven a mandar (sin bajar la alerta). La regla
-    no lo puede distinguir de un relevo honesto con pocos teléfonos: es el riesgo del diseño. Pasa igual si
-    los teléfonos honestos dejan de mandar el reporte.
+Lo que queda (riesgo aceptado: hasta el 23-12-2026 hacían falta dos redes y casi nunca coincidían dos teléfonos):
+  - Un solo teléfono de quien inventa (basta un POST a la RPC desde una IP del Perú, con las coordenadas y los
+    umbrales de una estación real) puede causar una falsa alarma: la subida se escribe en la vuelta siguiente y
+    se ve en la web y en la app, con el detalle de un solo teléfono y sin notificación. Se corrige en el acto
+    cuando RESPALDO_MIN redes mandan esa hora, o una más nueva, más baja (también si la contradicen por omisión);
+    con un solo teléfono honesto, cuando madura su lectura; y quien siga inventando horas nuevas la sostiene.
+  - También puede cambiar el valor que se muestra de una estación sin alerta, o sacarla de "sin datos" con una
+    lectura normal, hasta la próxima hora que mande un teléfono honesto o hasta que RESPALDO_MIN redes lo
+    contradigan. Y bajar o borrar una alerta si en MADURA_MIN minutos ninguna otra red manda ese reporte: la
+    regla no lo puede distinguir de un relevo honesto con un solo teléfono. Es el riesgo del diseño.
+  - Con dos redes (una persona con Wi-Fi y datos móviles las tiene) puede además soltar la notificación de una
+    falsa alarma, dejar lecturas reales en disputa (quedan sin dato), hacer esperar a una estación o mandar otros
+    umbrales para dejarla sin dato.
   - Con la app cerrada no se manda nada: de noche, con pocos teléfonos abiertos, el relevo es más débil (menos
-    redes para confirmar y para contradecir: más "sin datos" y, si solo quedan redes de quien inventa, el caso
-    de arriba).
+    redes para contradecir y más "sin datos").
   - Una hora inventada entre dos horas reales no la contradice la hora real siguiente (trae la estación a
-    una hora más nueva): puede escribirse como la madura más nueva, pero nunca deja a la estación más baja
-    que una lectura más nueva; a lo más cambia el valor que se muestra.
+    una hora más nueva), pero nunca deja a la estación más baja que una lectura más nueva; a lo más cambia el
+    valor que se muestra.
   - Un teléfono de quien inventa en la misma /24 (o la misma /48, o detrás de la misma IP) que teléfonos
-    honestos puede ganarles la hora nueva o el valor de una hora de su red: esa red no confirma esa hora (las
+    honestos puede ganarles la hora nueva o el valor de una hora de su red: esa red no manda bien esa hora (las
     demás sí). Desde ahí también puede callar a esa red: de cada red cuentan solo sus ORIGENES_POR_RED
     orígenes más recientes (SQL_FORMAS), así que con 8 orígenes que mandan más tarde tapa a los honestos de
     esa red; y los límites de envíos de la RPC (6 por hora por origen y 60 por red) rechazan antes de guardar
     el envío, así que gastando esos 60 envíos por hora deja a esa red fuera de mandaron. Una red callada ni
-    confirma ni contradice: con exactamente dos redes honestas, callar una deja contra en 1 y una bajada
-    inventada madura.
+    confirma ni contradice.
   - Con el buzón lleno no se confirma nada nuevo: una crecida real que llega por los teléfonos espera a que la
     purga lo baje del techo (la falla 'buzon_lleno' lo dice). Pocas redes pueden llenarlo para todos (no hay
     una cuota por red).
@@ -176,13 +184,13 @@ salto, caudal y alertas, que no dicen nada que no se vea en lectura_caudal y ale
                está fresco)
   sin_telefonos  True si hoy no bastan las redes que mandaron el reporte (como arriba) y no es por algo
                nuestro: el buzón lleno o lento, el límite de todos, rechazos recientes de formato, tamaño o
-               filas, otros umbrales que mandan CONSENSO_MIN redes o envíos de CONSENSO_MIN redes sin ninguna
+               filas, otros umbrales que mandan RESPALDO_MIN redes o envíos de CONSENSO_MIN redes sin ninguna
                fila que calce; ni porque ANA no traiga nada de hoy (hoy_vacio). Solo entonces el titular y la
                web dicen que ningún teléfono confirma los caudales (faltan_telefonos)
   hoy_vacio    True si el reporte de hoy más reciente que mandaron los teléfonos vino vacío ("[]") y ninguno
                con filas después: ANA todavía no trae nada de hoy, y que el relevo no esté al día no es una
                falla de nadie (hoy_vacio(): el titular y la web no culpan a SIFEC ni a los teléfonos)
-  umbrales     las estaciones ("Estación (Río)") a las que CONSENSO_MIN redes les mandan otros umbrales en la
+  umbrales     las estaciones ("Estación (Río)") a las que RESPALDO_MIN redes les mandan otros umbrales en la
                ventana de hoy: quedan sin dato hasta revisarlas (umbrales_por_revisar(); el titular y la web
                lo dicen). Vacía si la tarea se salta
   al_dia_en    como en el latido 'ana'
@@ -194,7 +202,7 @@ salto, caudal y alertas, que no dicen nada que no se vea en lectura_caudal y ale
                poco), 'umbrales' (ver arriba), 'rechazos' (hoy no basta y es por rechazos o envíos que no
                calzan, ver sin_telefonos) o 'migracion'
   avisos       los de la pasada, cuántas estaciones están en disputa o ya tenían una lectura más nueva y
-               las estaciones con otros umbrales que mandan CONSENSO_MIN redes (hay que revisarlas)
+               las estaciones con otros umbrales que mandan RESPALDO_MIN redes (hay que revisarlas)
 SQL_LATIDO les agrega ok_en, fallando_desde y escritor. Lo demás (envíos y redes por fecha, votos, envíos
 guardados, confirmadas, rechazos, deshechas, subidas, esperan, purgados, estaciones) va al log y en
 "detalle" de lo que devuelve actualizar (el resultado de Celery), nunca al latido.
@@ -224,15 +232,18 @@ log = logging.getLogger(__name__)
 SERVICIO = "ana_comunidad"
 # resumen.fuente del latido 'ana' cuando lo escribe esta tarea (el titular, la web y el snapshot la reconocen).
 FUENTE = "comunidad"
-# Redes distintas que confirman una lectura, que la ponen en disputa o que tienen que haber mandado el
-# reporte de una fecha.
-CONSENSO_MIN = 2
+# Redes distintas que bastan para usar una lectura y para que el reporte de una fecha cuente como respondido: una.
+CONSENSO_MIN = 1
+# Redes distintas que hacen falta para lo que una sola no decide (ver el docstring): contradecir lo que mandó
+# otra, ganarle en la misma hora, bajar en el acto la alerta que levantó un solo teléfono, dejar una estación sin
+# dato por otros umbrales y que salga la notificación de una subida.
+RESPALDO_MIN = 2
 # El reporte de hoy cuenta con los envíos de las últimas 2 h: ANA publica cada hora y los teléfonos lo
 # mandan cuando lo leen (al abrir la app o en segundo plano), no a una hora fija. El latido 'ana' lleva
 # al_dia_en, y desde ahí (no desde la corrida) se mide si está al día. Es también la ventana de las redes que
 # venían mandando el reporte cuando se confirmó una lectura (_al_tanto).
 VENTANA_HOY_MIN = 120
-# Lo que se manda después de este margen desde que se confirmó una lectura puede contradecirla: ANA publica
+# Lo que se manda después de este margen desde que llegó una lectura puede contradecirla: ANA publica
 # con atraso y un teléfono puede haber leído el reporte justo antes; más de una hora después, no.
 MARGEN_OMISION_MIN = 60
 # La purga: votos, envíos y marcas de antes de ayer o de hace más de estos días.
@@ -260,17 +271,13 @@ LATIDO_VIVO_MIN = 3 * CADENCIA_MIN
 #      reintenta en esa hora.
 #   4. Con la app cerrada no manda nada (un relevo en segundo plano es una decisión abierta).
 REENVIO_MIN = 60
-# Cuándo madura una lectura que no sube su estación (ver el docstring): el margen, un reenvío de la app, para
-# que cada red honesta que sigue mandando alcance a contradecirla, y una vuelta. Igual con muchas redes: quien
-# inventa puede tener cuatro.
+# Cuándo madura una lectura (ver el docstring: hasta entonces no baja una alerta): el margen, un reenvío de la
+# app, para que cada red honesta que sigue mandando alcance a contradecirla, y una vuelta. Igual con muchas redes:
+# quien inventa puede tener cuatro.
 MADURA_MIN = MARGEN_OMISION_MIN + REENVIO_MIN + CADENCIA_MIN
 # Una subida en el acto puede venir de las lecturas de las últimas 3 h de la estación (titular.FRESCO_H):
 # una alerta de hace un día no vuelve a subir una estación que ya bajó.
 VENTANA_SUBIDA_H = 3
-# El atajo de la misma franja: la lectura nueva es a lo más 3 h posterior a la guardada (titular.FRESCO_H). Se
-# compara con la hora de la guardada, no con la de ahora: una estación que el titular ya ve "sin datos" vuelve
-# por el atajo si la lectura nueva está a 3 h o menos de su guardada; sin guardada desde ayer, solo madura.
-FRESCA_H = 3
 # De cada fecha y red, SQL_FORMAS mira solo los envíos de sus 8 orígenes más recientes: una red honesta tiene
 # pocos teléfonos, y con cientos de orígenes de una red (una IPv6 que cambia de /64, o quien los junta) las
 # formas tardaban más que su tope (LIMITE_FORMAS_S). Quien tiene 8 orígenes en una red tapa a los honestos de
@@ -410,8 +417,8 @@ SQL_SIN_DATO = (
     "and not exists (select 1 from public.lectura_caudal n where n.estacion = c.estacion "
     "and coalesce(n.rio, '') = d.rio and n.fecha >= %s and (n.fecha, n.hora) > (c.fecha, c.hora))"
 )
-# Por fecha, cuántas estaciones mandaron con valor CONSENSO_MIN redes o más (lo que mandó una sola red no
-# cuenta para sin_consenso). Parámetros: ayer, hoy y CONSENSO_MIN.
+# Por fecha, cuántas estaciones mandaron con valor CONSENSO_MIN redes o más (para sin_consenso). Parámetros:
+# ayer, hoy y CONSENSO_MIN.
 SQL_MANDADAS = (
     "select fecha, count(*) from (select fecha, estacion, rio from privado.relevo_ana_voto "
     "where fecha between %s and %s and valor is not null group by fecha, estacion, rio "
@@ -424,8 +431,9 @@ SQL_GUARDADAS = (
     "from public.lectura_caudal where fecha >= %s and valor is not null "
     "order by estacion, coalesce(rio, ''), fecha desc, hora desc"
 )
-# Las alertas de ríos de ahora (el nivel de cada estación para las subidas en el acto y el atajo).
-SQL_NIVELES = "select referencia, nivel from public.alerta where tipo in ('caudal', 'nivel_bajo')"
+# Las alertas de ríos de ahora: el nivel de cada estación y, por su detalle, si la levantó un solo teléfono
+# (guardar.DETALLE_UN_TELEFONO).
+SQL_NIVELES = "select referencia, nivel, detalle from public.alerta where tipo in ('caudal', 'nivel_bajo')"
 # Las marcas de rechazo de la RPC de las últimas 24 h por motivo: minutos con rechazos, y los de la ventana
 # de hoy aparte. Parámetro: VENTANA_HOY_MIN.
 SQL_RECHAZOS = (
@@ -488,7 +496,7 @@ class _Forma(NamedTuple):
     valor: float | None
     tendencia: str | None              # Ascendente, Descendente, Estable o None
     redes: int
-    confirmada_en: datetime | None     # cuándo la mandó así la CONSENSO_MIN-ésima red
+    confirmada_en: datetime | None     # cuándo la mandó así la CONSENSO_MIN-ésima red (la primera)
     edad: timedelta | None             # hace cuánto (None sin confirmar)
     contra: int                        # redes que la contradicen pasado el margen
     contra_ya: int                     # redes que la contradicen sin esperar el margen
@@ -507,7 +515,7 @@ class _Lectura(NamedTuple):
     """Una lectura decidida (con alguna forma fuerte) de una estación."""
     fecha: date
     hora: str
-    fuertes: tuple[_Forma, ...]        # las formas que mandaron CONSENSO_MIN redes o más
+    fuertes: tuple[_Forma, ...]        # las formas que cuentan (confirmar), la elegida primero
     motivo: str | None                 # None: confirmada; 'valor' u 'omision': en disputa
 
 
@@ -515,7 +523,9 @@ class _Lectura(NamedTuple):
 class Consenso:
     """Lo que deciden los votos (confirmar)."""
     reportes: dict[date, list[dict]] = field(default_factory=dict)   # por fecha, filas como las de ANA
-    disputadas: list[dict] = field(default_factory=list)   # {estacion, rio, fecha, hora, motivo}, nuevas primero
+    # las que están en disputa y las de una sola red que dos contradicen: {estacion, rio, fecha, hora, motivo},
+    # nuevas primero
+    disputadas: list[dict] = field(default_factory=list)
     excluidas: set[tuple[str, str]] = field(default_factory=set)     # (estación, río) con la más nueva en disputa
     estaciones: dict[tuple[str, str], list[_Lectura]] = field(default_factory=dict)   # en orden de fecha y hora
     ignorados: int = 0                                               # redes de formas de estaciones desconocidas
@@ -572,19 +582,23 @@ def _medianoche(fecha: date) -> datetime:
 
 
 def _madura(g: _Forma, hoy: date) -> bool:
-    """Una forma fuerte lleva confirmada MADURA_MIN minutos sin CONSENSO_MIN redes en contra; la de una fecha
-    anterior a `hoy`, solo si maduró antes de la medianoche de su fecha (ver el docstring)."""
-    if g.edad is None or g.contra >= CONSENSO_MIN or g.edad < timedelta(minutes=MADURA_MIN):
+    """Una forma fuerte lleva confirmada MADURA_MIN minutos con menos redes en contra que las que la mandaron, a lo
+    más una; la de una fecha anterior a `hoy`, solo si maduró antes de la medianoche de su fecha (ver el
+    docstring)."""
+    if g.edad is None or g.contra >= min(g.redes, RESPALDO_MIN) or g.edad < timedelta(minutes=MADURA_MIN):
         return False
     return g.fecha >= hoy or g.confirmada_en + timedelta(minutes=MADURA_MIN) <= _medianoche(g.fecha)
 
 
+def _en_pie(g: _Forma) -> bool:
+    """Menos de RESPALDO_MIN redes contradicen esa forma, ya o pasado el margen: una red sola no frena a otra."""
+    return g.contra < RESPALDO_MIN and g.contra_ya < RESPALDO_MIN
+
+
 def _al_tanto(g: _Forma, hoy: date) -> bool:
-    """Una forma fuerte de hoy que ya vieron las redes que venían mandando el reporte salvo a lo más una: menos
-    de CONSENSO_MIN redes en contra (ya o pasado el margen) y menos de CONSENSO_MIN pendientes (ver el
-    docstring). Una red sola (quien sea, o una que manda "[]") no apaga el atajo."""
-    return (g.fecha == hoy and g.edad is not None and g.contra < CONSENSO_MIN and g.contra_ya < CONSENSO_MIN
-            and g.pendientes < CONSENSO_MIN)
+    """Una forma de hoy que mandaron RESPALDO_MIN redes, en pie, que ya vieron las redes que venían mandando el
+    reporte salvo a lo más una (ver el docstring)."""
+    return g.fecha == hoy and g.redes >= RESPALDO_MIN and _en_pie(g) and g.pendientes < RESPALDO_MIN
 
 
 def _mas_nueva(lecturas: list[_Lectura], cumple: Callable[[_Lectura], bool]) -> int | None:
@@ -601,11 +615,25 @@ def _rango(g: _Forma) -> int:
     return _RANGO.get(_estacion(g).estado, 0)
 
 
+def _respaldada(g: _Forma, lecturas: list[_Lectura], hoy: date) -> bool:
+    """El nivel que da esa forma no lo dice un solo teléfono: la mandaron RESPALDO_MIN redes, o alguna lectura sin
+    disputa de las VENTANA_SUBIDA_H horas anteriores (o ella misma), igual de alta, la mandaron RESPALDO_MIN redes
+    o ya maduró."""
+    if g.redes >= RESPALDO_MIN:
+        return True
+    hasta = _momento(g.fecha, g.hora)
+    desde = hasta - timedelta(hours=VENTANA_SUBIDA_H)
+    return any((f.redes >= RESPALDO_MIN or _madura(f, hoy)) and _rango(f) >= _rango(g)
+               for l in lecturas if l.motivo is None and desde <= _momento(l.fecha, l.hora) <= hasta
+               for f in l.fuertes)
+
+
 def confirmar(filas) -> Consenso:
     """
-    El consenso de las formas (las filas de SQL_FORMAS), con la regla del docstring del módulo: las lecturas
-    decididas de cada estación, las que están en disputa, las estaciones con la más nueva en disputa y los
-    reportes de cada fecha para ver si la pasada respondió.
+    Lo que cuenta de las formas (las filas de SQL_FORMAS), con la regla del docstring del módulo: las lecturas
+    de cada estación, las que están en disputa (y las de una sola red que dos contradicen: no cuentan, pero se
+    deshacen si ya se escribieron), las estaciones con la más nueva en disputa y los reportes de cada fecha para
+    ver si la pasada respondió.
     """
     c = Consenso()
     lecturas: dict[tuple, list[_Forma]] = {}
@@ -616,14 +644,23 @@ def confirmar(filas) -> Consenso:
             continue
         lecturas.setdefault((g.estacion, g.rio, g.fecha, g.hora), []).append(g)
     for (estacion, rio, fecha, hora), formas in sorted(lecturas.items(), key=lambda x: x[0]):
-        fuertes = tuple(g for g in formas if g.redes >= CONSENSO_MIN)
-        if not fuertes:
+        mandadas = [g for g in formas if g.redes >= CONSENSO_MIN]
+        if not mandadas:
             continue   # todavía no se decide
-        motivo = "valor" if len(fuertes) > 1 else "omision" if fuertes[0].contra >= CONSENSO_MIN else None
+        fuertes = [g for g in mandadas if g.redes >= RESPALDO_MIN]
+        if fuertes:
+            motivo = "valor" if len(fuertes) > 1 else "omision" if fuertes[0].contra >= RESPALDO_MIN else None
+        else:
+            # de una sola red: las que dos no contradicen, la que deja más alta a la estación primero y, entre
+            # iguales, la que llegó al último
+            fuertes = sorted((g for g in mandadas if g.contra < RESPALDO_MIN),
+                             key=lambda g: (_rango(g), g.confirmada_en), reverse=True)
+            motivo = None if fuertes else "omision"
         if motivo:
             c.disputadas.append({"estacion": estacion, "rio": rio, "fecha": fecha.isoformat(), "hora": hora,
                                  "motivo": motivo})
-        c.estaciones.setdefault((estacion, rio), []).append(_Lectura(fecha, hora, fuertes, motivo))
+        if fuertes:
+            c.estaciones.setdefault((estacion, rio), []).append(_Lectura(fecha, hora, tuple(fuertes), motivo))
     for clave, lista in c.estaciones.items():
         if lista[-1].motivo:
             c.excluidas.add(clave)   # la más nueva, en disputa: fuera de todas las fechas
@@ -639,26 +676,33 @@ def confirmar(filas) -> Consenso:
 
 def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str]],
             niveles: dict[str, int], solo_subidas: bool = False, hoy: date | None = None,
-            bloqueadas=frozenset(), de_comunidad=frozenset()) -> Decision:
+            bloqueadas=frozenset(), de_comunidad=frozenset(), de_uno=frozenset()) -> Decision:
     """
     Qué se hace con cada estación (la regla del docstring del módulo): `guardadas`, la fecha y hora de su
     lectura con valor más nueva en lectura_caudal (SQL_GUARDADAS); `niveles`, el nivel de su alerta de río de
     ahora (1 alerta, 2 emergencia; SQL_NIVELES). Con `solo_subidas` (la pasada no respondió) solo sube en el
-    acto: ni escribe nada más ni re-evalúa. `hoy`: la fecha de Perú (por defecto, la de ahora). `bloqueadas`:
+    acto: ni escribe nada más ni re-evalúa, salvo la alerta de un solo teléfono que ya maduró en ese nivel. `hoy`: la fecha de Perú (por defecto, la de ahora). `bloqueadas`:
     las referencias de las estaciones con otros umbrales, que solo suben en el acto. `de_comunidad`: las
-    (estación, río) cuya guardada escribió este relevo (las demás, ANA directo).
+    (estación, río) cuya guardada escribió este relevo (las demás, ANA directo). `de_uno`: las referencias cuya
+    alerta de ahora la levantó un solo teléfono. Cada alerta sale con por_confirmar: True si la dice un solo
+    teléfono (_respaldada).
     """
     hoy = hoy or datetime.now(HORA_PERU).date()
     d = Decision()
-    ventana, fresca = timedelta(hours=VENTANA_SUBIDA_H), timedelta(hours=FRESCA_H)
+    ventana = timedelta(hours=VENTANA_SUBIDA_H)
+
+    def alertas(g: _Forma, c: ana.EstacionCaudal, lecturas: list[_Lectura]) -> list[dict]:
+        por_confirmar = not _respaldada(g, lecturas, hoy)
+        return [{**a, "por_confirmar": por_confirmar} for a in alerts.evaluar_caudal([c])]
+
     for (estacion, rio), lecturas in consenso.estaciones.items():
         ref = f"{estacion} ({rio})"   # alerts.referencia_caudal
         nivel = niveles.get(ref, 0)
         guardada = guardadas.get((estacion, rio))
         # sube en el acto: de la madura más nueva en adelante y desde la guardada, salvo que la guardada sea de
-        # este relevo y no esté madura ni al día (una subida que se escribió en el acto: una subida inventada a
-        # una hora más nueva no tapa una crecida real); una lectura más vieja que la madura más nueva, o que una
-        # de ANA directo, ya no dice cómo está el río
+        # este relevo y no esté madura ni al día (puede ser de un solo teléfono: una lectura inventada a una hora
+        # más nueva no tapa una crecida real); una lectura más vieja que la madura más nueva, o que una de ANA
+        # directo, ya no dice cómo está el río
         piso = guardada
         if guardada is not None and (estacion, rio) in de_comunidad:
             suya = [l for l in lecturas if (l.fecha, l.hora) == tuple(guardada)]
@@ -672,7 +716,7 @@ def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str
             if _momento(lectura.fecha, lectura.hora) < desde:
                 continue
             for g in lectura.fuertes:
-                if g.contra >= CONSENSO_MIN:
+                if g.contra >= RESPALDO_MIN:
                     continue
                 clave = (_rango(g), lectura.fecha, lectura.hora)
                 if mejor is None or clave > mejor[0]:
@@ -683,23 +727,25 @@ def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str
             if lectura.motivo != "valor":
                 d.caudales.append((lectura.fecha, c))
             d.caudal_ok.append(ref)
-            d.alertas += alerts.evaluar_caudal([c])
+            d.alertas += alertas(g, c, lecturas)
             d.subidas += 1
             continue
         vigentes = [l for l in lecturas if guardada is None or (l.fecha, l.hora) >= guardada]
         if not vigentes:
             d.atrasadas += 1
             continue
-        if not solo_subidas and ref not in bloqueadas:
+        if ref not in bloqueadas and (not solo_subidas or ref in de_uno):
             def sirve(l: _Lectura) -> bool:
                 g = l.fuertes[0]
                 if l.motivo is not None:
                     return False
+                if solo_subidas:
+                    return _madura(g, hoy) and _rango(g) == nivel
                 if _madura(g, hoy):
                     return True
-                # el atajo de la misma franja: al día, en el nivel de ahora y con una guardada fresca
-                return (_al_tanto(g, hoy) and _rango(g) == nivel and guardada is not None
-                        and _momento(l.fecha, l.hora) - _momento(*guardada) <= fresca)
+                # sin madurar, lo que la deja en su nivel de ahora; y lo que la baja, si esa alerta la levantó un
+                # solo teléfono y esto lo mandan dos redes
+                return _en_pie(g) and (_rango(g) == nivel or (ref in de_uno and g.redes >= RESPALDO_MIN))
             j = _mas_nueva(vigentes, sirve)
             if j is not None:
                 elegida = vigentes[j].fuertes[0]
@@ -710,7 +756,7 @@ def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str
                     d.caudales.append((vigentes[j].fecha, c))
                     if c.valor is not None:   # como en la ingesta: sin valor no cuenta como re-evaluada
                         d.caudal_ok.append(ref)
-                        d.alertas += alerts.evaluar_caudal([c])
+                        d.alertas += alertas(elegida, c, lecturas)
                     continue
         d.conservar.append(ref)
         d.esperan += 1
@@ -719,7 +765,7 @@ def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str
 
 def _maduras(consenso: Consenso, hoy: date) -> list[_Forma]:
     """De cada estación y fecha, la forma de su madura más nueva: lo único contra lo que se purgan votos de
-    horas anteriores (lo que solo está al día no purga nada)."""
+    horas anteriores (lo que todavía no madura no purga nada)."""
     maduras: list[_Forma] = []
     for lecturas in consenso.estaciones.values():
         for fecha in sorted({l.fecha for l in lecturas}):
@@ -766,13 +812,6 @@ def _buzon(filas, ayer: date, hoy: date) -> Buzon:
     return Buzon(envios, redes, max(al_dia) if al_dia else None, sin_calzar, hoy_vacio)
 
 
-def _quienes(n: int) -> str:
-    """Cuántas redes mandaron un reporte, para el aviso de SinConfirmar (se cuentan redes, no conexiones)."""
-    if n == 0:
-        return "ninguna red mandó este reporte"
-    return "solo 1 red mandó este reporte" if n == 1 else f"{n} redes distintas mandaron este reporte"
-
-
 def _reporte(consenso: Consenso, redes: dict[date, int], mandadas: dict[date, int], hoy: date):
     """La fuente de recolectar._caudal: las estaciones confirmadas de cada fecha, SinConfirmar o SinConsenso
     (`mandadas`: las filas de SQL_MANDADAS por fecha)."""
@@ -780,7 +819,7 @@ def _reporte(consenso: Consenso, redes: dict[date, int], mandadas: dict[date, in
         n = redes.get(fecha, 0)
         if n < CONSENSO_MIN:
             cuando = f" en los últimos {VENTANA_HOY_MIN} min" if fecha >= hoy else ""
-            raise SinConfirmar(f"{_quienes(n)}{cuando} (hacen falta {CONSENSO_MIN})")
+            raise SinConfirmar(f"lo mandaron {n} redes{cuando} (mínimo: {CONSENSO_MIN})")
         estaciones = ana.estaciones_de(consenso.reportes.get(fecha, []))
         enviadas = mandadas.get(fecha, 0)
         confirmadas = sum(1 for e in estaciones if e.valor is not None)
@@ -818,16 +857,16 @@ def _rechazos(filas) -> tuple[dict[str, int], dict[str, int]]:
 
 
 def _umbrales(filas) -> tuple[list[tuple[str, str, int]], list[tuple[str, str]]]:
-    """De las filas de SQL_UMBRALES: las estaciones con otros umbrales que mandaron CONSENSO_MIN redes o más
-    en 24 h ((estación, río, redes), las de más redes primero) y las que los mandaron CONSENSO_MIN redes en la
+    """De las filas de SQL_UMBRALES: las estaciones con otros umbrales que mandaron RESPALDO_MIN redes o más
+    en 24 h ((estación, río, redes), las de más redes primero) y las que los mandaron RESPALDO_MIN redes en la
     ventana de hoy ((estación, río), en orden): esas quedan sin dato hasta revisarlas."""
     redes: dict[tuple[str, str], int] = {}
     recientes: set[tuple[str, str]] = set()
     for estacion, rio, _, n, n_recientes in filas:
         redes[(estacion, rio)] = max(redes.get((estacion, rio), 0), int(n or 0))
-        if int(n_recientes or 0) >= CONSENSO_MIN:
+        if int(n_recientes or 0) >= RESPALDO_MIN:
             recientes.add((estacion, rio))
-    lista = [(e, r, n) for (e, r), n in redes.items() if n >= CONSENSO_MIN]
+    lista = [(e, r, n) for (e, r), n in redes.items() if n >= RESPALDO_MIN]
     lista.sort(key=lambda u: (-u[2], u[0], u[1]))
     return lista, sorted(recientes)
 
@@ -968,10 +1007,13 @@ def actualizar() -> dict:
                     de_comunidad.add((estacion, rio))
             cur.execute(SQL_NIVELES)
             niveles: dict[str, int] = {}
-            for referencia, nivel in cur.fetchall():
+            de_uno = set()
+            for referencia, nivel, detalle_alerta in cur.fetchall():
                 niveles[referencia] = max(niveles.get(referencia, 0), _RANGO.get(nivel, 0))
+                if guardar.DETALLE_UN_TELEFONO in (detalle_alerta or ""):
+                    de_uno.add(referencia)
             decision = decidir(consenso, guardadas, niveles, solo_subidas=not respondio, hoy=hoy,
-                               bloqueadas=bloqueadas, de_comunidad=de_comunidad)
+                               bloqueadas=bloqueadas, de_comunidad=de_comunidad, de_uno=de_uno)
             # las estaciones con otros umbrales que no subieron recién: sin dato
             sin_dato = [(e, r) for e, r in revisar if f"{e} ({r})" not in decision.caudal_ok]
             if sin_dato:

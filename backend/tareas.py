@@ -143,12 +143,12 @@ TAREAS: dict[str, Tarea] = {t.nombre: t for t in (
     # cada uno cuesta hasta ~82 s (dos intentos), así que el último termina antes de ~262 s y la escritura
     # tiene ~158 s hasta el soft.
     Tarea("quebradas", intervalo_s=1800, soft_s=420, hard_s=480, expira_s=1620),
-    # relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py): pasa a lectura_caudal lo que confirman
-    # los teléfonos con la app SIFEC (la misma lectura desde dos redes distintas o más y sin disputa; lo que
-    # baja o borra una alerta, recién cuando madura). No sale a la red: lee de la base las formas de cada
+    # relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py): pasa a lectura_caudal lo que mandan
+    # los teléfonos con la app SIFEC (basta uno; una lectura que dos redes contradicen no se usa y lo que baja o
+    # borra una alerta espera a madurar). No sale a la red: lee de la base las formas de cada
     # lectura de ayer y hoy ya agrupadas (SQL_FORMAS; el buzón tiene techo de 32 MiB de votos y vistos y
     # 200 000 envíos, los de la RPC relevo_ana) y escribe con el código de la ingesta. Cada 10 min: los
-    # teléfonos mandan cuando leen ANA, no a una hora fija, y lo confirmado sale a la web 10 min después a lo
+    # teléfonos mandan cuando leen ANA, no a una hora fija, y lo que mandan sale a la web 10 min después a lo
     # sumo. Lo más largo es esperar el candado de la ingesta (guardar.SQL_CANDADO), hasta lock_timeout (120 s,
     # db.py); del soft de 180 s quedan ~60 s para leer y escribir, que con la BD normal toman unos segundos.
     # Las formas se leen antes, sin el candado (SQL_FORMAS toma unos segundos aun con el buzón lleno), con ese

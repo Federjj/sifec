@@ -1,10 +1,10 @@
 """
 Relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py, tarea 'ana_comunidad'): el consenso de las
-formas (dos redes confirman, una sola no, una red en contra no frena, dos sí; una hora que ANA no publica
-queda en disputa cuando dos redes mandan el reporte sin ella pasado el margen; los textos son de la estación
-conocida), qué reportes cuentan como respondidos, la regla de "respondió" de la ingesta con los reportes
-confirmados, lo que se decide de cada estación (sube en el acto; lo que no sube, solo madura; lo que espera
-no se toca), lo que se deshace, el latido 'ana' solo cuando la pasada respondió, el salto cuando la ingesta o
+formas (basta una red; dos le ganan a una, una en contra no frena y dos sí; una hora que ANA no publica no
+cuenta cuando dos redes mandan el reporte sin ella pasado el margen; los textos son de la estación conocida),
+qué reportes cuentan como respondidos, la regla de "respondió" de la ingesta con los reportes confirmados, lo
+que se decide de cada estación (lo que sube o queda igual va en la misma vuelta, lo que baja una alerta
+espera, lo que espera no se toca), quién respalda cada alerta, lo que se deshace, el latido 'ana' solo cuando la pasada respondió, el salto cuando la ingesta o
 el relevo 'ana' están al día, la purga y el orden de la transacción, con la BD simulada, y los escenarios del
 ataque con dos redes. Sin red ni psycopg. Las sentencias SQL se prueban contra Postgres en
 supabase/pruebas/relevo_ana.sql (backend/tests/test_relevo_ana_bd.py revisa que sean las mismas).
@@ -27,7 +27,7 @@ from unittest import mock
 from backend.connectors import ana, senamhi
 from backend.ingesta import guardar, recolectar, relevo_ana, titular
 from backend.ingesta import relevo_comunidad as tarea
-from backend.ingesta.guardar import (DETALLE_COMUNIDAD, SQL_ALERTA_RIO, SQL_BORRAR_ALERTAS,
+from backend.ingesta.guardar import (DETALLE_COMUNIDAD, DETALLE_UN_TELEFONO, SQL_ALERTA_RIO, SQL_BORRAR_ALERTAS,
                                      SQL_BORRAR_ALERTAS_COMUNIDAD, SQL_CANDADO, SQL_CAUDAL, SQL_CAUDAL_COMUNIDAD,
                                      SQL_FECHA_ULTIMA_LECTURA, SQL_HAY_CAUCES, SQL_LATIDO, SQL_RIO_POR_LA_CIUDAD)
 from backend.ingesta.recolectar import MIN_ESTACIONES_ANA
@@ -303,7 +303,8 @@ class _Cursor:
                 if bd.lecturas.get(clave, (None, "comunidad"))[1] == "comunidad":   # no pisa una de ANA directo
                     bd.lecturas[clave] = (f[6], "comunidad")
         elif sql == SQL_ALERTA_RIO:
-            bd.alertas += [{"tipo": f[0], "referencia": f[1], "nivel": f[3], "ts": bd.ahora} for f in filas]
+            bd.alertas += [{"tipo": f[0], "referencia": f[1], "nivel": f[3], "detalle": f[4], "ts": bd.ahora}
+                           for f in filas]
 
     def fetchone(self):
         bd = self.bd
@@ -359,7 +360,7 @@ class _Cursor:
                         ultimas[(estacion, rio)] = (fecha, hora, origen)
             return [(e, r, f, h, o) for (e, r), (f, h, o) in sorted(ultimas.items())]
         if sql == tarea.SQL_NIVELES:
-            return [(a["referencia"], a["nivel"]) for a in bd.alertas]
+            return [(a["referencia"], a["nivel"], a.get("detalle")) for a in bd.alertas]
         if sql == tarea.SQL_RECHAZOS:
             return list(bd.rechazos)
         assert sql == tarea.SQL_UMBRALES, sql
@@ -642,15 +643,46 @@ class TestConsenso(unittest.TestCase):
                          sorted(map(_lo_que_se_compara, ana.estaciones_de(REPORTE_HOY))))
         self.assertEqual((c.ignorados, c.disputadas, len(c.estaciones)), (0, [], 59))
 
-    def test_una_sola_red_no_confirma_aunque_mande_muchos_origenes(self):
+    def test_basta_una_red(self):
         palmales = _real(REPORTE_HOY, "Palmales")
-        self.assertEqual(self.confirmar(self.votos(palmales, (A,))).reportes, {})
+        c = self.confirmar(self.votos(palmales, (A,)))
+        self.assertEqual([_lo_que_se_compara(e) for e in self.estaciones(c)],
+                         [_lo_que_se_compara(ana.estaciones_de([palmales])[0])])
         # cinco teléfonos de la misma red (la misma /24) son una sola red
         votos = [_voto(palmales, _fechas()[1], o, datetime.now(timezone.utc), red="red-casa") for o in ORIGENES[:5]]
+        [lectura] = self.confirmar(votos).estaciones[("Palmales", "Zarumilla")]
+        self.assertEqual([g.redes for g in lectura.fuertes], [1])
+
+    def test_entre_formas_de_una_sola_red_la_mas_alta_y_la_que_llego_al_ultimo(self):
+        # sin dos redes que digan lo mismo no hay disputa: cuenta primero la que deja más alta a la estación y,
+        # entre iguales, la que llegó al último (ANA corrigió el valor)
+        pucallpa, ahora = _real(REPORTE_HOY, "Pucallpa"), datetime.now(timezone.utc)
+        votos = [v for o, hace, valor in ((A, 30, "146.62"), (B, 20, "100.00"), (C, 10, "101.00"))
+                 for v in self.votos(pucallpa, (o,), recibido=ahora - timedelta(minutes=hace), VALOR=valor)]
         c = self.confirmar(votos)
-        self.assertEqual((c.reportes, c.disputadas), ({}, []))
-        # con otra red, sí
-        self.assertEqual(len(self.estaciones(self.confirmar(votos + self.votos(palmales, (B,))))), 1)
+        [lectura] = c.estaciones[("Pucallpa", "Ucayali")]
+        self.assertEqual(([g.valor for g in lectura.fuertes], lectura.motivo, c.disputadas),
+                         ([146.62, 101.0, 100.0], None, []))
+        # en cuanto otra red repite una, solo cuenta esa
+        [lectura] = self.confirmar(votos + self.votos(pucallpa, (D,), VALOR="100.00")).estaciones[("Pucallpa", "Ucayali")]
+        self.assertEqual([(g.valor, g.redes) for g in lectura.fuertes], [(100.0, 2)])
+
+    def test_dos_redes_le_ganan_a_una_por_omision(self):
+        # A sola manda Palmales a las 09:00; pasado el margen B y C siguen con la 08:00: la 09:00 no cuenta (si ya se
+        # escribió, se deshace) y la estación sigue con la 08:00, sin quedar en disputa. Con una sola en contra, vale
+        _, hoy = _fechas()
+        ahora = datetime.now(timezone.utc)
+        palmales = _real(REPORTE_HOY, "Palmales")
+        nueve = self.votos(palmales, (A,), recibido=ahora - timedelta(minutes=90), HORA="09:00", VALOR="62.00")
+        for redes, hora in (((B, C), "08:00"), ((B,), "09:00")):
+            with self.subTest(redes=len(redes)):
+                ocho = [_voto(palmales, hoy, o, ahora - timedelta(minutes=200), visto=ahora - timedelta(minutes=5))
+                        for o in redes]
+                c = self.confirmar(nueve + ocho, envios=[Envio(hoy, o, ahora - timedelta(minutes=5)) for o in redes],
+                                   ahora=ahora)
+                self.assertEqual(([e.hora for e in self.estaciones(c)], c.excluidas), ([hora], set()))
+                self.assertEqual([(d["hora"], d["motivo"]) for d in c.disputadas],
+                                 [("09:00", "omision")] if len(redes) == 2 else [])
 
     def test_una_red_en_contra_no_frena_a_las_demas(self):
         _, hoy = _fechas()
@@ -712,9 +744,11 @@ class TestConsenso(unittest.TestCase):
     def test_la_ultima_hora_confirmada(self):
         palmales = _real(REPORTE_HOY, "Palmales")
         votos = self.votos(palmales, (A, B)) + self.votos(palmales, (A, B), HORA="09:00", VALOR="62.00")
-        votos += self.votos(palmales, (C,), HORA="10:00", VALOR="63.00")   # una sola red: todavía no
         [e] = self.estaciones(self.confirmar(votos))
         self.assertEqual((e.hora, e.valor), ("09:00", 62.0))
+        votos += self.votos(palmales, (C,), HORA="10:00", VALOR="63.00")   # una sola red basta
+        [e] = self.estaciones(self.confirmar(votos))
+        self.assertEqual((e.hora, e.valor), ("10:00", 63.0))
 
     def test_una_hora_que_ana_no_publica_queda_en_disputa_por_omision(self):
         # Pucallpa en alerta a las 07:00; dos redes se adelantan con una lectura de las 07:01 en 1.00 (normal). Si,
@@ -782,10 +816,10 @@ class TestConsenso(unittest.TestCase):
         c = self.confirmar(votos, envios=[Envio(hoy, D, ahora - timedelta(minutes=5), filas=3)], ahora=ahora)
         [lectura] = c.estaciones[("Palmales", "Zarumilla")]
         [g] = lectura.fuertes
-        # confirmada con la segunda red; D mandó el reporte sin Palmales pasado el margen: una red en contra (y
+        # confirmada con la primera red; D mandó el reporte sin Palmales pasado el margen: una red en contra (y
         # también sin esperar el margen), y una red que venía mandando el reporte y no la votó (pendiente)
         self.assertEqual((g.redes, g.edad, g.contra, g.contra_ya, g.pendientes, lectura.motivo),
-                         (3, timedelta(minutes=75), 1, 1, 1, None))
+                         (3, timedelta(minutes=90), 1, 1, 1, None))
         # si D la manda así, ya no está en contra ni pendiente
         votos += self.votos(palmales, (D,), recibido=ahora - timedelta(minutes=5))
         [lectura] = self.confirmar(votos, envios=[Envio(hoy, D, ahora - timedelta(minutes=5), filas=3)],
@@ -877,9 +911,9 @@ class TestBuzon(unittest.TestCase):
         self.assertEqual(b.envios, {ayer: 5, hoy: 11})
         # una red cuyos envíos no trajeron ninguna fila que calce (como '[]') no cuenta, ni la de hace más de 2 h
         self.assertEqual(b.redes, {ayer: 1, hoy: 2})
-        # al día desde el último envío de la segunda red más reciente
-        self.assertEqual(b.al_dia_en, ahora - timedelta(minutes=30))
-        self.assertIsNone(tarea._buzon(filas[:3], ayer, hoy).al_dia_en)
+        # al día desde el último envío de la red más reciente
+        self.assertEqual(b.al_dia_en, ahora - timedelta(minutes=10))
+        self.assertIsNone(tarea._buzon(filas[1:2], ayer, hoy).al_dia_en)
 
     def test_el_vacio_de_hoy_de_una_red_que_mando_el_de_ayer(self):
         # de madrugada el reporte de hoy viene vacío ("[]"): cuenta para hoy si esa red también mandó el de ayer
@@ -894,7 +928,7 @@ class TestBuzon(unittest.TestCase):
                  (hoy, 1, None, ahora - timedelta(minutes=35), None, ahora)]
         b = tarea._buzon(filas, ayer, hoy)
         self.assertEqual((b.redes, b.al_dia_en, b.hoy_vacio),
-                         ({ayer: 2, hoy: 2}, ahora - timedelta(minutes=35), True))
+                         ({ayer: 2, hoy: 2}, ahora - timedelta(minutes=15), True))
         # un "[]" de hace más de la ventana ya no cuenta para hoy, pero hoy sigue vacío
         filas[3] = (hoy, 1, None, ahora - timedelta(minutes=121), None, ahora)
         b = tarea._buzon(filas, ayer, hoy)
@@ -913,15 +947,17 @@ class TestBuzon(unittest.TestCase):
         self.assertEqual(tarea._buzon(filas, ayer, hoy).sin_calzar, {ayer: 0, hoy: 1})
 
     def test_constantes(self):
-        self.assertEqual((tarea.SERVICIO, tarea.FUENTE, tarea.CONSENSO_MIN, tarea.VENTANA_HOY_MIN, tarea.PURGA_DIAS,
-                          tarea.MAX_DISPUTADAS, tarea.MARGEN_OMISION_MIN, tarea.LATIDO_VIVO_MIN),
-                         ("ana_comunidad", "comunidad", 2, 120, 2, 10, 60, 30))
+        self.assertEqual((tarea.SERVICIO, tarea.FUENTE, tarea.VENTANA_HOY_MIN, tarea.PURGA_DIAS, tarea.MAX_DISPUTADAS,
+                          tarea.MARGEN_OMISION_MIN, tarea.LATIDO_VIVO_MIN),
+                         ("ana_comunidad", "comunidad", 120, 2, 10, 60, 30))
+        # basta un teléfono; dos redes, solo para contradecir, bajar en el acto y la notificación
+        self.assertEqual((tarea.CONSENSO_MIN, tarea.RESPALDO_MIN), (1, 2))
         # los techos, como los de la migración
         self.assertEqual((tarea.TECHO_BYTES, tarea.TECHO_ENVIOS), (32 * 1024 * 1024, 200_000))
         # madura: el margen, un reenvío de la app y una vuelta, con las redes que sean (quien inventa puede tener
         # cuatro redes: antes maduraban a los 70 min y a los honestos les quedaban 10 para contradecir)
-        self.assertEqual((tarea.MADURA_MIN, tarea.REENVIO_MIN, tarea.CADENCIA_MIN, tarea.VENTANA_SUBIDA_H,
-                          tarea.FRESCA_H), (130, 60, 10, 3, 3))
+        self.assertEqual((tarea.MADURA_MIN, tarea.REENVIO_MIN, tarea.CADENCIA_MIN, tarea.VENTANA_SUBIDA_H),
+                         (130, 60, 10, 3))
         self.assertEqual(tarea.MADURA_MIN, tarea.MARGEN_OMISION_MIN + tarea.REENVIO_MIN + tarea.CADENCIA_MIN)
         self.assertFalse(hasattr(tarea, "MADURA_LENTA_MIN"))
         # el tope de las formas, lejos de los 180 s en que Celery corta la tarea (backend/tareas.py)
@@ -979,17 +1015,17 @@ class TestRespondio(unittest.TestCase):
         clave = (lambda f: (f[0], f[1]))
         self.assertEqual(sorted(guardar._filas_caudal(p), key=clave), sorted(guardar._filas_caudal(directo), key=clave))
 
-    def test_hoy_sin_bastantes_redes_no_responde(self):
+    def test_basta_que_una_red_mande_el_de_hoy(self):
         ayer, hoy = _fechas()
         ahora = datetime.now(timezone.utc)
-        p = self.pasada(_votos(REPORTE_AYER, ayer, (A, B), ahora), {ayer: 2, hoy: 1})
+        votos = _votos(REPORTE_AYER, ayer, (A,), ahora) + _votos(REPORTE_HOY, hoy, (A,), ahora)
+        p = self.pasada(votos, {ayer: 1, hoy: 1})
+        self.assertEqual((p.fallas, len(p.caudales)), ([], 60))
+        # sin ninguna, hoy no respondió
+        p = self.pasada(votos, {ayer: 1, hoy: 0})
         self.assertIsNone(p.caudales)
         self.assertEqual(p.fallas, [f"ana:{hoy.isoformat()}"])
-        self.assertIn("solo 1 red mandó este reporte en los últimos 120 min (hacen falta 2)", p.avisos[0])
-        # se cuentan redes, no conexiones: dos teléfonos de la misma red son una
-        self.assertEqual([tarea._quienes(n) for n in (0, 1, 3)],
-                         ["ninguna red mandó este reporte", "solo 1 red mandó este reporte",
-                          "3 redes distintas mandaron este reporte"])
+        self.assertIn("lo mandaron 0 redes en los últimos 120 min (mínimo: 1)", p.avisos[0])
 
     def test_mandado_pero_sin_consenso_es_una_falla_propia(self):
         # los teléfonos mandaron el reporte de hoy entero, pero dos redes en contra dejan en disputa la mayoría:
@@ -1011,17 +1047,6 @@ class TestRespondio(unittest.TestCase):
         self.assertEqual(p.fallas, [])
         self.assertEqual(len(p.caudales), len({_clave(f) for f in REPORTE_AYER + REPORTE_HOY}) - 3)
 
-    def test_una_red_sola_de_madrugada_no_es_sin_consenso(self):
-        # de madrugada el reporte de hoy trae pocas estaciones; una sola red manda 59 estaciones de hoy con dato
-        # (otro reporte o inventadas): no cuenta como "mandaron el reporte entero y no se confirmó"
-        ayer, hoy = _fechas()
-        ahora = datetime.now(timezone.utc)
-        votos = _votos(REPORTE_AYER, ayer, (A, B), ahora) + _votos(REPORTE_HOY[:5], hoy, (A, B), ahora)
-        votos += _votos(REPORTE_HOY, hoy, (C,), ahora)
-        p = self.pasada(votos, {ayer: 2, hoy: 3})
-        self.assertEqual((p.fallas, p.ana_fechas), ([], {ayer.isoformat(): "completo", hoy.isoformat(): "vacio"}))
-        self.assertIsNotNone(p.caudales)
-
     def test_de_madrugada_el_de_hoy_casi_vacio(self):
         ayer, hoy = _fechas()
         ahora = datetime.now(timezone.utc)
@@ -1040,8 +1065,9 @@ class TestRespondio(unittest.TestCase):
 # Lo que se decide de cada estación
 # ---------------------------------------------------------------------------------------
 class TestDecidir(unittest.TestCase):
-    """decidir(): lo que sube va en el acto; lo que no sube, solo madura y sin quedar por debajo de una lectura
-    más nueva; lo que espera no se toca. Con Pucallpa (alerta desde 146, emergencia desde 147)."""
+    """decidir(): lo que sube o deja igual a la estación va en la misma vuelta con una sola red; lo que baja su alerta,
+    solo maduro (o con dos redes, si la levantó un solo teléfono) y sin quedar por debajo de una lectura más nueva;
+    lo que espera no se toca. Con Pucallpa (alerta desde 146, emergencia desde 147)."""
 
     REF = "Pucallpa (Ucayali)"
 
@@ -1054,14 +1080,16 @@ class TestDecidir(unittest.TestCase):
         return [_voto(self.pucallpa, self.hoy, o, self.ahora - timedelta(minutes=hace), **cambios) for o in origenes]
 
     def decidir(self, votos, nivel=0, guardada=None, solo_subidas=False, envios=(), comunidad=False,
-                bloqueada=False):
+                bloqueada=False, de_uno=False):
         """decidir() para Pucallpa: `guardada`, la hora de hoy de su lectura guardada (de ANA directo o, con
-        `comunidad`, de este relevo); `bloqueada`: le llegan otros umbrales."""
+        `comunidad`, de este relevo); `bloqueada`: le llegan otros umbrales; `de_uno`: su alerta de ahora la levantó
+        un solo teléfono."""
         consenso = _confirmar(votos, envios, ahora=self.ahora)
         guardadas = {} if guardada is None else {("Pucallpa", "Ucayali"): (self.hoy, guardada)}
         return tarea.decidir(consenso, guardadas, {self.REF: nivel} if nivel else {}, solo_subidas, hoy=self.hoy,
                              bloqueadas={self.REF} if bloqueada else frozenset(),
-                             de_comunidad={("Pucallpa", "Ucayali")} if comunidad else frozenset())
+                             de_comunidad={("Pucallpa", "Ucayali")} if comunidad else frozenset(),
+                             de_uno={self.REF} if de_uno else frozenset())
 
     def escritas(self, d):
         return [(c.estacion, c.hora, c.valor, c.estado) for _, c in d.caudales]
@@ -1074,28 +1102,74 @@ class TestDecidir(unittest.TestCase):
         # de alerta a emergencia también sube
         d = self.decidir(self.votos((A, B), 5, VALOR="150.00"), nivel=1)
         self.assertEqual(([a["nivel"] for a in d.alertas], d.subidas), (["emergencia"], 1))
-        # ya en alerta, la misma alerta no sube: espera a madurar, sin tocar nada
+        # ya en alerta, la misma alerta no sube: se escribe igual y su alerta se renueva
         d = self.decidir(self.votos((A, B), 5), nivel=1)
-        self.assertEqual((d.caudales, d.caudal_ok, d.alertas, d.conservar, d.esperan), ([], [], [], [self.REF], 1))
+        self.assertEqual((self.escritas(d), d.caudal_ok, [a["nivel"] for a in d.alertas], d.subidas, d.esperan),
+                         ([("Pucallpa", "07:00", 146.62, "alerta")], [self.REF], ["alerta"], 0, 0))
 
-    def test_lo_que_no_sube_espera_a_madurar(self):
-        # Pucallpa normal y sin alerta (pasar de "sin datos" a normal no sube): madura a los MADURA_MIN minutos
-        # de confirmada, con tres redes o con cuatro (quien inventa puede tener cuatro: antes maduraba a los 70)
-        for redes, hace, madura in (((A, B, C), 125, False), ((A, B, C), 135, True), ((A, B, C, D), 75, False),
-                                    ((A, B, C, D), 125, False), ((A, B, C, D), 135, True)):
-            with self.subTest(redes=len(redes), hace=hace):
-                d = self.decidir(self.votos(redes, hace, VALOR="100.00"))
-                if madura:
-                    self.assertEqual(self.escritas(d), [("Pucallpa", "07:00", 100.0, "normal")])
-                    self.assertEqual((d.caudal_ok, d.alertas, d.conservar), ([self.REF], [], []))
-                else:
-                    self.assertEqual((d.caudales, d.caudal_ok, d.conservar, d.esperan), ([], [], [self.REF], 1))
-        # una bajada (de alerta a normal) espera igual, y cuando madura borra la alerta
-        d = self.decidir(self.votos((A, B, C), 125, VALOR="100.00"), nivel=1)
-        self.assertEqual((d.caudales, d.caudal_ok, d.conservar), ([], [], [self.REF]))
-        d = self.decidir(self.votos((A, B, C), 135, VALOR="100.00"), nivel=1)
-        self.assertEqual((self.escritas(d), d.caudal_ok, d.alertas),
-                         ([("Pucallpa", "07:00", 100.0, "normal")], [self.REF], []))
+    def test_basta_una_red_para_subir_y_la_alerta_dice_que_falta_confirmarla(self):
+        d = self.decidir(self.votos((A,), 5))
+        self.assertEqual((self.escritas(d), [(a["nivel"], a["por_confirmar"]) for a in d.alertas], d.subidas),
+                         ([("Pucallpa", "07:00", 146.62, "alerta")], [("alerta", True)], 1))
+        # la respaldan: otra red, haber madurado sin que nadie la contradiga, u otra hora reciente igual de alta que
+        # mandaron dos redes (no una más baja, ni una de hace más de VENTANA_SUBIDA_H horas)
+        for nombre, votos, por_confirmar in (
+                ("otra red", self.votos((A, B), 5), False),
+                ("madura", self.votos((A,), 135), False),
+                ("la hora de antes, de dos redes", self.votos((A, B), 60) + self.votos((A,), 5, HORA="08:00"), False),
+                ("la de antes era más baja", self.votos((A, B), 60, VALOR="100.00") + self.votos((A,), 5, HORA="08:00"),
+                 True),
+                ("la de antes es de hace 4 h", self.votos((A, B), 60, HORA="04:00") + self.votos((A,), 5, HORA="08:00"),
+                 True)):
+            with self.subTest(nombre):
+                d = self.decidir(votos, nivel=1)
+                self.assertEqual([a["por_confirmar"] for a in d.alertas], [por_confirmar])
+
+    def test_lo_que_no_baja_va_en_la_misma_vuelta_con_una_red(self):
+        # Pucallpa normal y sin alerta, sin ninguna lectura desde ayer ("sin datos"): con un teléfono ya tiene dato,
+        # también si es de ayer y se confirmó hoy
+        d = self.decidir(self.votos((A,), 1, VALOR="100.00"))
+        self.assertEqual((self.escritas(d), d.caudal_ok, d.alertas, d.conservar),
+                         ([("Pucallpa", "07:00", 100.0, "normal")], [self.REF], [], []))
+        ayer = [_voto(_real(REPORTE_AYER, "Pucallpa"), self.ayer, A, self.ahora - timedelta(minutes=1), VALOR="100.00")]
+        self.assertEqual(self.escritas(self.decidir(ayer)), [("Pucallpa", "18:00", 100.0, "normal")])
+
+    def test_lo_que_baja_una_alerta_espera_a_madurar(self):
+        # de alerta a normal: madura a los MADURA_MIN minutos de llegar, con las redes que sean, y entonces borra la
+        # alerta
+        for redes in ((A,), (A, B, C), (A, B, C, D)):
+            for hace, madura in ((75, False), (125, False), (135, True)):
+                with self.subTest(redes=len(redes), hace=hace):
+                    d = self.decidir(self.votos(redes, hace, VALOR="100.00"), nivel=1)
+                    if madura:
+                        self.assertEqual((self.escritas(d), d.caudal_ok, d.alertas, d.conservar),
+                                         ([("Pucallpa", "07:00", 100.0, "normal")], [self.REF], [], []))
+                    else:
+                        self.assertEqual((d.caudales, d.caudal_ok, d.conservar, d.esperan), ([], [], [self.REF], 1))
+        # con una sola red, otra en contra es un empate: no baja la alerta; con dos redes, una en contra no la frena
+        contra = [Envio(self.hoy, D, self.ahora - timedelta(minutes=5), filas=10)]
+        d = self.decidir(self.votos((A,), 135, VALOR="100.00"), nivel=1, envios=contra)
+        self.assertEqual((d.caudales, d.conservar), ([], [self.REF]))
+        d = self.decidir(self.votos((A, B), 135, VALOR="100.00"), nivel=1, envios=contra)
+        self.assertEqual((self.escritas(d), d.alertas), ([("Pucallpa", "07:00", 100.0, "normal")], []))
+
+    def test_dos_redes_bajan_en_el_acto_lo_que_levanto_un_solo_telefono(self):
+        # un teléfono dejó a Pucallpa en alerta; dos redes mandan esa hora, o una más nueva, en normal: se corrige en
+        # la misma vuelta. Con una sola red, o si la alerta la respaldaban dos, espera a madurar
+        falsa = self.votos((D,), 30)
+        for nombre, votos, de_uno, baja in (
+                ("la misma hora", self.votos((A, B), 5, VALOR="100.00"), True, "07:00"),
+                ("una más nueva", self.votos((A, B), 5, HORA="08:00", VALOR="100.00"), True, "08:00"),
+                ("una sola red", self.votos((A,), 5, HORA="08:00", VALOR="100.00"), True, None),
+                ("la alerta la respaldaban dos", self.votos((A, B), 5, HORA="08:00", VALOR="100.00"), False, None)):
+            with self.subTest(nombre):
+                d = self.decidir(falsa + votos, nivel=1, guardada="07:00", comunidad=True, de_uno=de_uno)
+                if baja:
+                    self.assertEqual((self.escritas(d), d.caudal_ok, d.alertas),
+                                     ([("Pucallpa", baja, 100.0, "normal")], [self.REF], []))
+                else:   # sigue en alerta con la 07:00
+                    self.assertEqual((self.escritas(d), [a["nivel"] for a in d.alertas]),
+                                     ([("Pucallpa", "07:00", 146.62, "alerta")], ["alerta"]))
 
     def test_con_dos_redes_en_contra_no_madura(self):
         # confirmada hace 3 h, pero dos redes mandaron el reporte de hoy después del margen sin esa estación
@@ -1122,8 +1196,8 @@ class TestDecidir(unittest.TestCase):
 
     def test_la_bajada_llega_cuando_madura_y_no_por_debajo_de_una_mas_nueva(self):
         # Pucallpa en alerta con la 07:00 ya escrita; la 08:00 en normal madura y la baja. Con una 09:00 más nueva
-        # en alerta (sin madurar), la bajada no va (el tope): la 09:00 se escribe si ya la vieron todas las redes
-        # que venían mandando el reporte salvo a lo más una (el atajo de la misma franja) y, si no, espera
+        # en alerta (sin madurar), la bajada no va (el tope): se escribe la 09:00, que la deja igual, aunque otras
+        # redes que venían mandando el reporte todavía no la vieron
         votos = self.votos((A, B, C), 300) + self.votos((A, B, C), 140, HORA="08:00", VALOR="100.00")
         d = self.decidir(votos, nivel=1, guardada="07:00")
         self.assertEqual((self.escritas(d), d.caudal_ok, d.alertas),
@@ -1132,24 +1206,22 @@ class TestDecidir(unittest.TestCase):
         d = self.decidir(votos, nivel=1, guardada="07:00")
         self.assertEqual((self.escritas(d), [a["nivel"] for a in d.alertas]),
                          ([("Pucallpa", "09:00", 146.62, "alerta")], ["alerta"]))
-        pendiente = [Envio(self.hoy, D, self.ahora - timedelta(minutes=30))]
-        d = self.decidir(votos, nivel=1, guardada="07:00", envios=pendiente)
-        self.assertEqual(self.escritas(d), [("Pucallpa", "09:00", 146.62, "alerta")])
         pendientes = [Envio(self.hoy, o, self.ahora - timedelta(minutes=30)) for o in (D, E)]
         d = self.decidir(votos, nivel=1, guardada="07:00", envios=pendientes)
+        self.assertEqual(self.escritas(d), [("Pucallpa", "09:00", 146.62, "alerta")])
+        # si dos redes contradicen la 09:00, espera: ni la 09:00 ni la 08:00, que quedaría más baja
+        contra = [Envio(self.hoy, o, self.ahora - timedelta(minutes=2)) for o in (D, E)]
+        d = self.decidir(votos, nivel=1, guardada="08:00", envios=contra)
         self.assertEqual((d.caudales, d.caudal_ok, d.conservar), ([], [], [self.REF]))
 
     def test_una_hora_inventada_entre_dos_reales_no_baja(self):
         # entre la 07:00 (alerta, escrita) y la 08:00 real (alerta, sin madurar), dos redes inventaron una 07:30
         # en 1.00 hace 140 min. Nadie la contradice (la 08:00 llegó antes de su margen) y madura, pero la 08:00
-        # deja a Pucallpa en alerta: no baja. Las redes que mandaron la 07:30 no votaron la 08:00: espera; si
-        # todas las que venían mandando el reporte la vieron, la 08:00 va por el atajo de la misma franja
+        # deja a Pucallpa en alerta: no baja y se escribe la 08:00
         votos = (self.votos((A, B, C), 300) + self.votos((D, E), 140, HORA="07:30", VALOR="1.00")
                  + self.votos((A, B, C), 100, HORA="08:00"))
         envios = [Envio(self.hoy, o, self.ahora - timedelta(minutes=140)) for o in (D, E)]
         d = self.decidir(votos, nivel=1, guardada="07:00", envios=envios)
-        self.assertEqual((d.caudales, d.caudal_ok, d.conservar), ([], [], [self.REF]))
-        d = self.decidir(votos, nivel=1, guardada="07:00")
         self.assertEqual((self.escritas(d), [a["nivel"] for a in d.alertas]),
                          ([("Pucallpa", "08:00", 146.62, "alerta")], ["alerta"]))
 
@@ -1179,35 +1251,38 @@ class TestDecidir(unittest.TestCase):
         d = self.decidir(self.votos((A, B), 5), guardada="08:00")
         self.assertEqual((d.caudales, d.caudal_ok, d.conservar, d.atrasadas), ([], [], [], 1))
 
-
-    def test_el_atajo_de_la_misma_franja(self):
-        # Pucallpa en alerta con la 07:00 guardada; la 08:00 (también alerta) la votaron hace 10 min las tres redes
-        # que venían mandando el reporte: se escribe sin esperar a madurar (no baja nada) y la alerta se
-        # re-evalúa. Con teléfonos honestos que mandan cada hora, la lectura ya no llega con 2 o 3 h de atraso
+    def test_lo_que_deja_igual_a_la_estacion_no_espera(self):
+        # Pucallpa en alerta con la 07:00 guardada; la 08:00 (también alerta) llegó hace 10 min: se escribe sin
+        # esperar a madurar (no baja nada) y la alerta se re-evalúa
         envios = [Envio(self.hoy, o, self.ahora - timedelta(minutes=10)) for o in (A, B, C)]
         votos = self.votos((A, B, C), 10, HORA="08:00", VALOR="146.70")
         d = self.decidir(votos, nivel=1, guardada="07:00", envios=envios)
         self.assertEqual((self.escritas(d), d.caudal_ok, [a["nivel"] for a in d.alertas], d.esperan),
                          ([("Pucallpa", "08:00", 146.7, "alerta")], [self.REF], ["alerta"], 0))
-        # normal y sin alerta, igual (la guardada puede ser de hasta FRESCA_H horas antes)
+        # normal y sin alerta, igual
         normal = self.votos((A, B, C), 10, HORA="08:00", VALOR="100.00")
         d = self.decidir(normal, guardada="05:00", envios=envios)
         self.assertEqual((self.escritas(d), d.alertas), ([("Pucallpa", "08:00", 100.0, "normal")], []))
-        # una red sola que mandó el reporte sin votarla (quien sea, o una que manda "[]") no lo apaga
+        # una red sola que mandó el reporte sin votarla (quien sea, o una que manda "[]") no la frena; tampoco dos que
+        # lo mandaron antes de que llegara, una guardada de muchas horas antes o no tener ninguna
         for nombre, hace, filas in (("hace poco, sin votarla", 50, 59), ("después, sin esa hora", 2, 59),
                                     ('un "[]" después', 2, 0)):
             with self.subTest(f"una red: {nombre}"):
                 d = self.decidir(votos, nivel=1, guardada="07:00",
                                  envios=envios + [Envio(self.hoy, D, self.ahora - timedelta(minutes=hace), filas=filas)])
                 self.assertEqual((self.escritas(d), d.caudal_ok), ([("Pucallpa", "08:00", 146.7, "alerta")], [self.REF]))
+        for nombre, cambios in {
+                "dos redes que lo mandaron antes": dict(
+                    envios=envios + [Envio(self.hoy, o, self.ahora - timedelta(minutes=50)) for o in (D, E)]),
+                "la guardada es de más de 3 h antes": dict(guardada="04:59"),
+                "sin guardada (sin datos)": dict(guardada=None)}.items():
+            with self.subTest(nombre):
+                d = self.decidir(votos, **{"nivel": 1, "guardada": "07:00", "envios": envios, **cambios})
+                self.assertEqual(self.escritas(d), [("Pucallpa", "08:00", 146.7, "alerta")])
         esperan = {
-            "dos redes que mandaron el reporte hace poco y no la votaron": dict(
-                envios=envios + [Envio(self.hoy, o, self.ahora - timedelta(minutes=50)) for o in (D, E)]),
             "dos redes que mandaron el reporte después, sin esa hora": dict(
                 envios=envios + [Envio(self.hoy, o, self.ahora - timedelta(minutes=2)) for o in (D, E)]),
             "baja de alerta a normal": dict(votos=normal),
-            "la guardada es de más de 3 h antes": dict(guardada="04:59"),
-            "sin guardada (sin datos)": dict(guardada=None),
             "con otros umbrales": dict(bloqueada=True),
         }
         for nombre, cambios in esperan.items():
@@ -1332,11 +1407,11 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(bd.params(tarea.SQL_ESTACIONES), [(ayer,)])
         self.assertEqual(bd.params(tarea.SQL_ENVIOS), [(ayer, hoy)])
         self.assertEqual(bd.params(tarea.SQL_LIMITE), [("60s",)])
-        self.assertEqual(bd.params(tarea.SQL_FORMAS), [(ayer, hoy, 8, ayer, hoy, 2, 60, 60, 60, 120)])
+        self.assertEqual(bd.params(tarea.SQL_FORMAS), [(ayer, hoy, 8, ayer, hoy, 1, 60, 60, 60, 120)])
         self.assertEqual(bd.params(tarea.SQL_RESTAURAR), [("5min",)])
         self.assertEqual(bd.params(tarea.SQL_RECHAZOS), [(120,)])
         self.assertEqual(bd.params(tarea.SQL_UMBRALES), [(120,)])
-        self.assertEqual(bd.params(tarea.SQL_MANDADAS), [(ayer, hoy, 2)])
+        self.assertEqual(bd.params(tarea.SQL_MANDADAS), [(ayer, hoy, 1)])
         self.assertEqual(bd.params(tarea.SQL_GUARDADAS), [(ayer,)])
         # lo mismo que la ingesta con ANA directo: la lectura más nueva de cada estación (en otro orden: va por
         # estación), sus alertas y nada que espere
@@ -1370,48 +1445,97 @@ class TestTarea(unittest.TestCase):
             "deshechas": 0, "subidas": len(alertas), "esperan": 0, "purgados": SIN_PURGA, "estaciones": 2})
         self.assertEqual(tarea.al_dia(latido_ana, bd.ahora), _hace(bd, 15))
 
-    def test_la_primera_corrida_solo_sube(self):
-        # los mismos reportes, confirmados hace 20 min: todavía no maduran. En el acto se escriben solo las que
-        # suben (las estaciones en alerta o emergencia); las demás esperan y sus alertas no se tocan, tampoco por
-        # viejas (Palmales, normal en el reporte, tenía una alerta de hace 8 h)
+    def test_un_solo_telefono_pone_al_dia_todos_los_rios(self):
+        # un teléfono abre la app una vez y manda ayer y hoy: la primera corrida escribe todas las estaciones, aunque
+        # ninguna tenía lectura. Solo espera Palmales, normal en el reporte y con una alerta de hace 8 h (bajarla
+        # espera a madurar y tampoco se borra por vieja)
         ayer, hoy = _fechas()
-        bd = _con_reportes(alertas=[("caudal", "Palmales (Zarumilla)", "alerta", 8 * 60)])
+        bd = _con_reportes(ayer_origenes=(A,), hoy_origenes=(A,), hace_min=2,
+                           alertas=[("caudal", "Palmales (Zarumilla)", "alerta", 8 * 60)])
         resumen = self.correr(bd)
-        suben = sorted(a["referencia"] for a in _directo({ayer: REPORTE_AYER, hoy: REPORTE_HOY}).alertas_caudal)
+        directo = _directo({ayer: REPORTE_AYER, hoy: REPORTE_HOY})
+        suben = sorted(a["referencia"] for a in directo.alertas_caudal)
         [filas] = bd.params(SQL_CAUDAL_COMUNIDAD)
-        self.assertEqual(sorted(f"{f[0]} ({f[1]})" for f in filas), suben)
-        self.assertTrue(all(f[11] in ("alerta", "emergencia") for f in filas))
+        self.assertEqual({(f[0], f[1]) for f in filas}, set(CONOCIDAS) - {("Palmales", "Zarumilla")})
         self.assertEqual(bd.referencias(), sorted(suben + ["Palmales (Zarumilla)"]))
         [caudal, nivel_bajo] = bd.params(SQL_BORRAR_ALERTAS_COMUNIDAD)
-        self.assertEqual((sorted(caudal[1]), caudal[2], len(caudal[4])), (suben, True, 60 - len(suben)))
-        self.assertIn("Palmales (Zarumilla)", caudal[4])
-        self.assertEqual(nivel_bajo[1:], caudal[1:])
-        self.assertEqual((resumen["caudal"], resumen["alertas"], resumen["fallas"]), (len(suben), len(suben), []))
-        self.assertEqual((self.detalle["subidas"], self.detalle["esperan"]), (len(suben), 60 - len(suben)))
-        self.assertIsNotNone(bd.latido("ana"))   # la pasada respondió
+        self.assertEqual((caudal[2], caudal[4], nivel_bajo[1:]), (True, ["Palmales (Zarumilla)"], caudal[1:]))
+        self.assertEqual((resumen["caudal"], resumen["alertas"], resumen["fallas"], resumen["sin_telefonos"]),
+                         (59, len(suben), [], False))
+        self.assertEqual((self.detalle["subidas"], self.detalle["esperan"]), (len(suben), 1))
+        self.assertEqual((bd.latido("ana")["fuente"], bd.latido("ana")["al_dia_en"]),
+                         ("comunidad", _hace(bd, 2).isoformat()))
+        # sus alertas dicen que falta otro teléfono, hasta que otra red manda lo mismo
+        detalles = (lambda: {a["detalle"][a["detalle"].index(" ("):] for a in bd.alertas if a.get("detalle")})
+        self.assertEqual(detalles(), {DETALLE_UN_TELEFONO})
+        _pasan(bd, 10)
+        _manda(bd, (B,), 1, REPORTE_AYER, fecha=ayer)
+        _manda(bd, (B,), 1, REPORTE_HOY)
+        self.correr(bd)
+        self.assertEqual(detalles(), {DETALLE_COMUNIDAD})
 
-    def test_hoy_con_una_sola_red_reciente_solo_sube(self):
+    def test_una_falsa_alarma_de_un_telefono_la_corrigen_dos(self):
+        # Pucallpa normal; un teléfono inventa la 07:30 en 999 (emergencia). Se ve en la corrida siguiente, con el
+        # detalle de un solo teléfono. Las dos redes honestas siguen mandando la 07:00: pasado el margen, la 07:30 se
+        # deshace y la emergencia se borra en esa misma corrida
+        _, hoy = _fechas()
+        ref, normal = "Pucallpa (Ucayali)", _con_cambios(REPORTE_HOY, Pucallpa={"VALOR": "100.00"})
+        bd = _con_reportes(ayer_origenes=(A, B), hoy_origenes=(A, B), reporte_hoy=normal, hace_min=30)
+        self.correr(bd)
+        self.assertNotIn(ref, self.niveles(bd))
+        _manda(bd, (D,), 0, [{**_real(REPORTE_HOY, "Pucallpa"), "HORA": "07:30", "VALOR": "999.00"}])
+        self.correr(bd)
+        self.assertEqual(self.niveles(bd)[ref], ["emergencia"])
+        [alerta] = [a for a in bd.alertas if a["referencia"] == ref]
+        self.assertTrue(alerta["detalle"].endswith(DETALLE_UN_TELEFONO))
+        for minutos, sigue in ((40, True), (30, False)):
+            _pasan(bd, minutos)
+            _reenvian(bd, (A, B), 1)
+            self.correr(bd)
+            self.assertEqual(ref in self.niveles(bd), sigue)
+        self.assertEqual((self.detalle["deshechas"], bd.valor("Pucallpa", "Ucayali", hoy, "07:30")), (1, None))
+
+    def test_la_alerta_de_un_telefono_que_cerro_la_app_queda_respaldada_al_madurar(self):
+        # un teléfono manda el reporte con Pucallpa en alerta y cierra la app. Pasadas 2 h el reporte de hoy ya no
+        # cuenta como respondido, pero su lectura maduró sin que nadie la contradijera: la alerta se escribe igual,
+        # ya respaldada (sale su notificación), una sola vez; lo normal no se toca
+        ref = "Pucallpa (Ucayali)"
+        bd = _con_reportes(ayer_origenes=(A,), hoy_origenes=(A,), hace_min=2)
+        self.correr(bd)
+        lecturas = dict(bd.lecturas)
+        for minutos, detalle, escribe in ((120, DETALLE_UN_TELEFONO, False), (20, DETALLE_COMUNIDAD, True),
+                                          (10, DETALLE_COMUNIDAD, False)):
+            with self.subTest(minutos=minutos):
+                _pasan(bd, minutos)
+                self.correr(bd)
+                self.assertIsNone(bd.latido("ana"))
+                [alerta] = [a for a in bd.alertas if a["referencia"] == ref]
+                self.assertEqual((alerta["nivel"], alerta["detalle"].endswith(detalle)), ("alerta", True))
+                self.assertEqual(alerta["ts"] == bd.ahora, escribe)
+        self.assertEqual(bd.lecturas, lecturas)
+
+    def test_hoy_sin_ninguna_red_reciente_solo_sube(self):
         ayer, hoy = _fechas()
-        # los votos de hoy de A y B confirman, pero B lo mandó hace 3 h: hoy no cuenta como respondido. Lo que sube
-        # se escribe igual (ninguna subida frenada); nada más, y el latido 'ana' no se escribe
-        bd = _con_reportes(hoy_origenes=(A,))
-        bd.votos += _votos(REPORTE_HOY, hoy, (B,), _hace(bd, 180))
-        bd.envios.append(Envio(hoy, B, _hace(bd, 180)))
+        # los votos de hoy de A valen, pero lo mandó hace 3 h: hoy no cuenta como respondido. Lo que sube se escribe
+        # igual (ninguna subida frenada); nada más, y el latido 'ana' no se escribe
+        bd = _con_reportes(hoy_origenes=())
+        bd.votos += _votos(REPORTE_HOY, hoy, (A,), _hace(bd, 180))
+        bd.envios.append(Envio(hoy, A, _hace(bd, 180)))
         resumen = self.correr(bd)
         self.assertSoloSubidas(bd)
         self.assertIn("Pucallpa (Ucayali)", bd.referencias())
         self.assertEqual(resumen["fallas"], [f"ana:{hoy.isoformat()}"])
-        self.assertEqual(resumen["avisos"], [f"ana {hoy.isoformat()}: SinConfirmar: solo 1 red mandó este "
-                                             "reporte en los últimos 120 min (hacen falta 2)"])
+        self.assertEqual(resumen["avisos"], [f"ana {hoy.isoformat()}: SinConfirmar: lo mandaron 0 redes en los "
+                                             "últimos 120 min (mínimo: 1)"])
         # al día por el de ayer, que mandaron tres redes hace 20 min; hoy faltan teléfonos
         self.assertEqual((resumen["sin_telefonos"], resumen["al_dia_en"]), (True, _hace(bd, 20).isoformat()))
-        self.assertEqual(self.detalle["envios"], {ayer.isoformat(): 3, hoy.isoformat(): 2})
+        self.assertEqual(self.detalle["envios"], {ayer.isoformat(): 3, hoy.isoformat(): 1})
 
     def test_justo_en_el_borde_de_la_ventana(self):
         _, hoy = _fechas()
         for minutos, cuenta in ((119, True), (121, False)):
             with self.subTest(minutos=minutos):
-                bd = _con_reportes(hoy_origenes=(A,))
+                bd = _con_reportes(hoy_origenes=())
                 bd.envios.append(Envio(hoy, B, _hace(bd, minutos)))
                 bd.votos += _votos(REPORTE_HOY, hoy, (B,), _hace(bd, minutos))
                 resumen = self.correr(bd)
@@ -1420,13 +1544,17 @@ class TestTarea(unittest.TestCase):
 
     def test_envios_sin_filas_que_calcen_no_cuentan(self):
         # una red que manda '[]' (sin haber mandado el de ayer en las 2 h anteriores: la RPC no lo anota con_ayer) y
-        # otra con filas que no calzan no dejan "respondido" el reporte de hoy
+        # otra con filas que no calzan no dejan "respondido" el reporte de hoy; la segunda manda y SIFEC no la
+        # entiende: no es que falten teléfonos
         _, hoy = _fechas()
-        bd = _con_reportes(hoy_origenes=(A,))
-        bd.envios += [Envio(hoy, B, _hace(bd, 5), filas=0), Envio(hoy, C, _hace(bd, 5), filas=59, descartadas=59)]
-        resumen = self.correr(bd)
-        self.assertSoloSubidas(bd)
-        self.assertEqual((resumen["fallas"], resumen["sin_telefonos"]), ([f"ana:{hoy.isoformat()}"], True))
+        for envios, fallas, faltan in (([Envio(hoy, B, None, filas=0)], [], True),
+                                       ([Envio(hoy, C, None, filas=59, descartadas=59)], ["rechazos"], False)):
+            with self.subTest(fallas=fallas):
+                bd = _con_reportes(hoy_origenes=())
+                bd.envios += [e._replace(recibido=_hace(bd, 5)) for e in envios]
+                resumen = self.correr(bd)
+                self.assertSoloSubidas(bd)
+                self.assertEqual((resumen["fallas"], resumen["sin_telefonos"]), ([f"ana:{hoy.isoformat()}", *fallas], faltan))
 
     def test_el_vacio_de_madrugada_cuenta_si_la_red_mando_el_de_ayer(self):
         # de madrugada el reporte de hoy viene vacío: las tres redes mandan el de ayer completo y después "[]" de
@@ -1472,15 +1600,14 @@ class TestTarea(unittest.TestCase):
 
     def test_una_red_sola_de_madrugada_no_frena_el_relevo(self):
         # de madrugada las tres redes mandan hoy 5 estaciones; otra red manda 59 estaciones de hoy con dato a las
-        # 00:30. Lo que manda una sola red no cuenta para sin_consenso: la pasada responde
+        # 00:30: la pasada responde con lo que mandó
         ayer, hoy = _fechas()
         bd = _con_reportes(reporte_hoy=REPORTE_HOY[:5], hace_min=MADURAS_MIN, reenvio_min=15)
         bd.votos += [_voto(f, hoy, D, _hace(bd, 10), HORA="00:30") for f in REPORTE_HOY]
         bd.envios.append(Envio(hoy, D, _hace(bd, 10)))
         resumen = self.correr(bd)
         self.assertEqual(resumen["fallas"], [])
-        self.assertEqual(bd.latido("ana")["fechas"], {ayer.isoformat(): "completo", hoy.isoformat(): "vacio"})
-        self.assertEqual(bd.params(tarea.SQL_MANDADAS), [(ayer, hoy, 2)])
+        self.assertEqual(bd.latido("ana")["fechas"], {ayer.isoformat(): "completo", hoy.isoformat(): "completo"})
 
     def test_una_lectura_inventada_que_baja_no_toca_la_alerta(self):
         # Pucallpa en alerta con su 07:00 real (tres redes, ya escrita). Dos redes se adelantan con una 07:01 en
@@ -1858,10 +1985,9 @@ class TestTarea(unittest.TestCase):
         self.assertEqual(resumen, {"salto": None, "sin_telefonos": True, "hoy_vacio": False, "umbrales": [],
                                    "al_dia_en": None, "caudal": None, "alertas": None,
                                    "fallas": [f"ana:{ayer.isoformat()}", f"ana:{hoy.isoformat()}"],
-                                   "avisos": [f"ana {ayer.isoformat()}: SinConfirmar: ninguna red mandó este "
-                                              "reporte (hacen falta 2)",
-                                              f"ana {hoy.isoformat()}: SinConfirmar: ninguna red mandó este "
-                                              "reporte en los últimos 120 min (hacen falta 2)"]})
+                                   "avisos": [f"ana {ayer.isoformat()}: SinConfirmar: lo mandaron 0 redes (mínimo: 1)",
+                                              f"ana {hoy.isoformat()}: SinConfirmar: lo mandaron 0 redes en los "
+                                              "últimos 120 min (mínimo: 1)"]})
         self.assertEqual(self.detalle, {"envios": ceros, "redes": ceros, "votos": 0, "envios_guardados": 0,
                                         "confirmadas": ceros, "rechazos": {}, "deshechas": 0, "subidas": 0,
                                         "esperan": 0, "purgados": SIN_PURGA, "estaciones": 0})
@@ -2145,13 +2271,12 @@ class TestTarea(unittest.TestCase):
         return bd, edades, escrita_en, lat_ana, lat_com
 
     def test_con_telefonos_honestos_cada_hora_los_rios_no_quedan_sin_datos(self):
-        # Dos o tres redes honestas mandan el reporte de hoy cada hora, apenas ANA publica. Lo que no cambia el
-        # nivel de la estación va por el atajo de la misma franja apenas todas las redes lo vieron: desde que la
-        # primera lectura del día madura, la lectura más nueva escrita nunca tiene más de titular.FRESCO_H horas
-        # y el titular de Piura a media mañana no queda "sin datos" (antes, con 130 min de madurez para todo, las
-        # lecturas llegaban con 3 a 4 h y casi todo el día se veía sin datos)
+        # De una a tres redes honestas mandan el reporte de hoy cada hora, apenas ANA publica. Lo que no baja la
+        # alerta de la estación va en la vuelta siguiente: la lectura más nueva escrita nunca tiene más de
+        # titular.FRESCO_H horas y el titular de Piura a media mañana no queda "sin datos" (antes, con 130 min de
+        # madurez para todo, las lecturas llegaban con 3 a 4 h y casi todo el día se veía sin datos)
         ayer, hoy = _fechas()
-        for fases in ({A: 35, B: 45, C: 55}, {A: 35, B: 50}):
+        for fases in ({A: 35, B: 45, C: 55}, {A: 35, B: 50}, {A: 35}):
             with self.subTest(redes=len(fases)):
                 hasta = _lima(hoy, time(12, 30))
                 bd, edades, escrita_en, lat_ana, lat_com = self.cada_hora(fases, hasta)
@@ -2164,10 +2289,10 @@ class TestTarea(unittest.TestCase):
 
     def test_una_red_que_solo_manda_vacio_no_deja_los_rios_sin_datos(self):
         # Una red más (quien sea) manda cada hora el "[]" de hoy: no votó las lecturas ni las vio, así que es una
-        # red pendiente y en contra en el acto de cada lectura de la mañana. Sola no apaga el atajo de la misma
-        # franja (antes sí: con tres redes honestas, 25 de 30 corridas dejaban la lectura más nueva con más de 3 h)
+        # red pendiente y en contra en el acto de cada lectura de la mañana. Sola no las frena, tampoco si hay un solo
+        # teléfono honesto
         _, hoy = _fechas()
-        for fases in ({A: 35, B: 45, C: 55}, {A: 35, B: 50}):
+        for fases in ({A: 35, B: 45, C: 55}, {A: 35, B: 50}, {A: 35}):
             with self.subTest(redes=len(fases)):
                 hasta = _lima(hoy, time(14, 0))
                 _, edades, *_ = self.cada_hora(fases, hasta, solo_vacio={D: 40})
@@ -2315,7 +2440,7 @@ class TestSql(unittest.TestCase):
         self.assertIn("v.visto <= c.desde + make_interval(mins => %s)", tarea.SQL_PURGA_INUTILES)
         self.assertIn("delete from privado.relevo_ana_vista", tarea.SQL_PURGA_VISTAS)
 
-    def test_mandadas_solo_con_dos_redes(self):
+    def test_mandadas_por_redes_distintas(self):
         self.assertIn("valor is not null", tarea.SQL_MANDADAS)
         self.assertIn("having count(distinct red) >= %s", tarea.SQL_MANDADAS)
 

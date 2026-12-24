@@ -20,7 +20,7 @@ from backend.connectors.senamhi_avisos_hidro import FilaAviso
 from backend.ingesta import push
 from backend.ingesta import rios as tarea_rios
 from backend.ingesta import titular as tarea
-from backend.ingesta.guardar import DETALLE_COMUNIDAD, SQL_LATIDO
+from backend.ingesta.guardar import DETALLE_COMUNIDAD, DETALLE_UN_TELEFONO, SQL_LATIDO
 
 AHORA = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)      # 07:00 del 14-10 en Lima
 TS = datetime(2026, 10, 14, 11, 30, tzinfo=timezone.utc)        # 06:30 en Lima
@@ -2050,9 +2050,9 @@ TELEFONOS = "según lo que teléfonos con la app SIFEC leyeron de ANA"
 TELEFONOS_CORTO = "según lo que teléfonos leyeron de ANA"
 
 
-def _por_telefonos(alerta):
+def _por_telefonos(alerta, detalle=DETALLE_COMUNIDAD):
     """La alerta de un río como la escribe el relevo comunitario (guardar.escribir_ana con comunidad)."""
-    return {**alerta, "detalle": alerta["detalle"] + DETALLE_COMUNIDAD}
+    return {**alerta, "detalle": alerta["detalle"] + detalle}
 
 
 def _mashcon(valor, origen="comunidad"):
@@ -2110,6 +2110,26 @@ class TestLecturasDeTelefonos(unittest.TestCase):
         self.assertNotIn("telefonos", i["rios_crecida"][0])
         self.assertIn("1 río en alerta según ANA", tarea.titular_reglas(i)[0])
         self.assertEqual(tarea.titular_corto(i), "Cajamarca: aviso naranja de SENAMHI por lluvias y 1 río en alerta según ANA.")
+
+    def test_lo_que_dice_un_solo_telefono_se_ve_igual_y_queda_por_confirmar(self):
+        # el río sube el nivel y el titular lo cuenta igual que con dos teléfonos; nivel_confirmado es el nivel sin él
+        # (el avisador espera), y no va si es el mismo o si lo confirmaron: la huella de los demás no cambia
+        dos = _insumos(alertas=(AVISO_AMARILLO, _por_telefonos(CAUDAL_ALERTA)))
+        uno = _insumos(alertas=(AVISO_AMARILLO, _por_telefonos(CAUDAL_ALERTA, DETALLE_UN_TELEFONO)))
+        self.assertEqual((uno["nivel"], uno["nivel_confirmado"], dos["nivel"]), ("alerta", "aviso", "alerta"))
+        self.assertNotIn("nivel_confirmado", dos)
+        self.assertIs(uno["rios_crecida"][0]["telefonos"], True)
+        self.assertEqual(self.assertValida(uno), self.assertValida(dos))
+        i = _insumos(alertas=(AVISO, _por_telefonos(CAUDAL_ALERTA, DETALLE_UN_TELEFONO)))
+        self.assertEqual((i["nivel"], "nivel_confirmado" in i), ("alerta", False))
+        # el río vigilado lee la misma estación en caudal_actual: tampoco cuenta para lo confirmado
+        sin_otras = [{**RIOS[0], "avisos_lluvia": []}]
+        mashcon = {**CAUDAL_ALERTA, "referencia": "Mashcón (Mashcon)", "nivel": "emergencia"}
+        for detalle, confirmado in ((DETALLE_UN_TELEFONO, "normal"), (DETALLE_COMUNIDAD, None)):
+            with self.subTest(confirmado=confirmado):
+                i = _insumos(alertas=[_por_telefonos(mashcon, detalle)], caudales=[_mashcon(2.1)], rios=sin_otras)
+                self.assertEqual((i["nivel"], i["rio_vigilado"]["nivel"], i.get("nivel_confirmado")),
+                                 ("emergencia", "emergencia", confirmado))
 
     def test_rio_lejos_de_la_ciudad(self):
         i = _insumos("Ucayali", alertas=[_por_telefonos(ATALAYA)])

@@ -5,9 +5,9 @@
 -- el 02-12-2026 (medido otra vez el 22-12) y la última lectura de lectura_caudal es del 19-12. Los teléfonos
 -- de la gente sí llegan a ANA (la app la lee para su propia pantalla) y le mandan cada reporte a la RPC
 -- relevo_ana. Nada de lo que llega se muestra tal cual: cada fila queda como un voto de su origen (o como
--- visto), y la tarea 'ana_comunidad' del worker pasa a lectura_caudal solo las lecturas que mandaron igual al
--- menos dos redes distintas, sin otras dos en contra (backend/ingesta/relevo_comunidad.py tiene la regla
--- entera).
+-- visto), y la tarea 'ana_comunidad' del worker decide cuáles pasan a lectura_caudal: basta una red, salvo que
+-- otras dos la contradigan (backend/ingesta/relevo_comunidad.py tiene la regla entera; hasta el 23-12-2026
+-- hacían falta dos redes).
 --
 --   relevo_ana(p_fecha, p_filas, p_version)  (función; la llaman anon y authenticated por el Data API)
 --                             recibe el reporte de ANA de una fecha (hoy o ayer, hora de Perú) tal como lo
@@ -105,14 +105,14 @@
 -- La IP nunca se guarda: origen = los 8 primeros bits del HMAC-SHA256 de la IP (de una IPv6, de su /64: un
 -- teléfono cambia de dirección dentro de su /64) con la sal de la fecha del reporte; red = los 16 primeros
 -- bits del HMAC de los 3 primeros octetos de una IPv4 (/24) o los 3 primeros grupos de una IPv6 (/48). Una
--- IPv4 escrita como IPv6 (::ffff:a.b.c.d) cuenta como esa IPv4. El consenso cuenta redes, no orígenes.
+-- IPv4 escrita como IPv6 (::ffff:a.b.c.d) cuenta como esa IPv4. El worker cuenta redes, no orígenes.
 -- Pocos bits a propósito: sin la sal, un hash no dice nada. La sal solo la lee el dueño y se borra a los 2
 -- días; aun con ella en la mano, una red calza con cientos de /24 (entre las del Perú, casi siempre con una
 -- sola) y su origen, con una o dos IP de esa /24, no con una sola (en datos móviles, además, una IP la
 -- comparten muchos teléfonos). Nada une los hashes de dos fechas: cada una tiene su sal y de un "[]" de hoy
--- solo se guarda si su red mandó el de ayer (con_ayer), no cuál era. Dos orígenes o dos redes pueden caer en el mismo número; un choque solo junta lo que se cuenta y
--- queda del lado seguro: dos redes que chocan son una sola para confirmar (cuesta más, nunca menos) y
--- comparten sus límites; para contradecir, el worker mira cada origen por su lado, así que un choque tampoco
+-- solo se guarda si su red mandó el de ayer (con_ayer), no cuál era. Dos orígenes o dos redes pueden caer en el
+-- mismo número; un choque solo junta lo que se cuenta y queda del lado seguro: dos redes que chocan son una sola
+-- para respaldar una lectura (cuesta más, nunca menos) y comparten sus límites; para contradecir, el worker mira cada origen por su lado, así que un choque tampoco
 -- le quita a nadie su voto en contra. Dos orígenes de la misma red que chocan votan como uno solo (con 8 bits,
 -- 1 de cada 256 pares de teléfonos de la misma /24).
 -- El contrato con la app (lo que la regla del worker necesita de ella; el mismo texto en el comment on function
@@ -127,22 +127,20 @@
 --   3. Como mucho 6 envíos por hora por teléfono, con p_version = la versión de la app. Un rechazo no se
 --      reintenta en esa hora.
 --   4. Con la app cerrada no manda nada (un relevo en segundo plano es una decisión abierta).
--- Lo que queda: alguien con conexiones de dos o más redes del Perú puede inventar una lectura que otras dos
--- redes no contradigan, si acierta una estación real con sus coordenadas y umbrales y se adelanta a los
--- teléfonos de esa hora; cuando otras dos redes la contradicen (con otro valor, o mandando el reporte de esa
--- fecha sin esa estación a esa hora o después, pasado el margen del worker), queda en disputa. El worker
--- solo escribe en el acto lo que sube el nivel de una estación; lo demás, recién cuando madura sin que nadie
--- lo contradiga o cuando la vieron todas las redes que venían mandando el reporte salvo a lo más una
--- (backend/ingesta/relevo_comunidad.py). Si nadie más manda el reporte, nadie la contradice: es el riesgo del
--- diseño. Con la app cerrada no se manda nada: de noche, con pocos teléfonos abiertos, el relevo es más débil
--- (menos redes para confirmar y para contradecir). Un teléfono de esa persona en la misma /24 (o la misma /48,
--- o detrás de la misma IP) que otros puede ganarles el valor de una hora de su red, y también callar a esa
--- red: el worker mira de cada red solo sus 8 orígenes más recientes, así que con 8 orígenes tapa a los
--- honestos de esa red; y los límites de envíos (6 por hora por origen y 60 por red) rechazan antes de guardar
--- el envío, así que gastando esos 60 envíos por hora deja a esa red fuera de lo que se mandó. Una red callada
--- ni confirma ni contradice: con exactamente dos redes honestas, callar una deja una sola en contra y una
--- bajada inventada madura. Con el buzón lleno no se confirma nada nuevo hasta la purga (una crecida real que
--- llega por los teléfonos espera), y pocas redes pueden llenarlo para todos.
+-- Lo que queda: como basta una red, alguien con un solo teléfono en el Perú puede inventar una lectura si acierta
+-- una estación real con sus coordenadas y umbrales. Se ve en la web y en la app (su alerta dice que la leyó un
+-- solo teléfono) hasta que otras dos redes la contradigan, con otro valor o mandando el reporte de esa fecha sin
+-- esa estación a esa hora o después, pasado el margen del worker: entonces se deshace. La notificación de un río
+-- espera a que otra red lo confirme o a que la lectura madure sin que nadie la contradiga, y lo que baja una
+-- alerta también espera a madurar (backend/ingesta/relevo_comunidad.py). Si nadie más manda el reporte, nadie la
+-- contradice: es el riesgo del diseño. Con la app cerrada no se manda nada: de noche, con pocos teléfonos
+-- abiertos, hay menos redes para contradecir. Un teléfono de esa persona en la misma /24 (o la misma /48, o
+-- detrás de la misma IP) que otros puede ganarles el valor de una hora de su red, y también callar a esa red: el
+-- worker mira de cada red solo sus 8 orígenes más recientes, así que con 8 orígenes tapa a los honestos de esa
+-- red; y los límites de envíos (6 por hora por origen y 60 por red) rechazan antes de guardar el envío, así que
+-- gastando esos 60 envíos por hora deja a esa red fuera de lo que se mandó. Una red callada ni respalda ni
+-- contradice. Con el buzón lleno no entra nada nuevo hasta la purga (una crecida real que llega por los teléfonos
+-- espera), y pocas redes pueden llenarlo para todos.
 --
 -- La purga (votos, vistos, envíos y sales de antes de ayer o de hace más de 2 días, marcas de rechazo y de
 -- umbral de hace más de 2 días y los votos de horas que ya no hacen falta) la hace la tarea del worker, no la
@@ -790,7 +788,7 @@ revoke all on function public.relevo_ana(date, jsonb, text) from public, anon, a
 grant execute on function public.relevo_ana(date, jsonb, text) to anon, authenticated;
 
 comment on column public.lectura_caudal.origen is
-  'De dónde vino la lectura: ''comunidad'' si la escribió el relevo comunitario de ANA (la confirmaron teléfonos '
+  'De dónde vino la lectura: ''comunidad'' si la escribió el relevo comunitario de ANA (la mandaron teléfonos '
   'con la app SIFEC); null si vino de ANA directo (la ingesta o el relevo ''ana'') o es de antes de esta columna.';
 comment on table privado.relevo_sal is
   'Sales de los hashes de origen y de red del relevo comunitario de ANA: una por fecha de reporte (32 bytes al '
@@ -807,8 +805,8 @@ comment on table privado.relevo_ana_envio is
 comment on table privado.relevo_ana_voto is
   'Votos del relevo comunitario de ANA: lo que un teléfono con la app SIFEC leyó de ANA, una fila por lectura '
   '(fecha, estacion, rio, hora), red y origen, con su valor y su tendencia (una red, un solo valor por lectura). '
-  'Los escribe solo la RPC relevo_ana; el worker pasa a lectura_caudal las lecturas que confirman dos redes sin '
-  'otras dos en contra, y los purga.';
+  'Los escribe solo la RPC relevo_ana; el worker pasa a lectura_caudal las lecturas que mandó al menos una red, '
+  'salvo que otras dos las contradigan, y los purga.';
 comment on table privado.relevo_ana_vista is
   'Lo que llegó a la RPC relevo_ana de una estación conocida sin ser un voto (una hora nueva de más, otro valor '
   'para una hora que su red ya votó, una fila que no calza o votos que no entraron por un límite): de cada fecha, '
