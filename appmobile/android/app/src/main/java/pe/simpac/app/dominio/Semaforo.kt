@@ -16,9 +16,20 @@ import pe.simpac.app.ui.inicio.RioMedidor
 
 /**
  * Lo que un rio dice para la zona: el nivel que suma al semaforo (null = se nombra pero no sube la zona), la frase
- * que lo explica y, para un aviso hidrologico, donde queda su estacion.
+ * que lo explica y, para un aviso hidrologico, donde queda su estacion (`detalle`). De que habla la frase: `estacion`, la de
+ * ANA que decide su nivel, o `aviso`, el numero de su aviso hidrologico; con ellos no se repite su fila de alerta_actual
+ * (Semaforo.detalleAlertas).
  */
-data class AporteRio(val nivel: Nivel?, val frase: String, val detalle: String? = null)
+data class AporteRio(
+    val nivel: Nivel?, val frase: String, val detalle: String? = null, val estacion: String? = null, val aviso: Int? = null,
+)
+
+/**
+ * El rio (o la estacion) del medidor sin una medicion de ANA que valga: aunque el resto del departamento este medido, la
+ * zona no se da por tranquila (zonaAhora.js titularCorto, paso 7). `de`, como va en la frase ("del río Crisnejas", "de la
+ * estación Muelle Enafer"); `ultimaMs`, la hora de su ultima lectura (null si no se sabe).
+ */
+data class RioSinMedir(val de: String, val ultimaMs: Long?)
 
 /**
  * Lo que entra al semaforo de una zona: cada consulta tal como llego, null si no se pudo leer (o, con `leyendo`, si
@@ -97,16 +108,40 @@ data class EntradaZona(
      * aviso que no se puede ubicar espera y la zona no afirma calma (nunca pasa a "otro tramo" por falta de datos).
      */
     val estadoEstaciones: EstadoTabla = if (estaciones != null) EstadoTabla.LISTA else EstadoTabla.CARGANDO,
+    /**
+     * Los avisos de SENAMHI por lluvias que empiezan en los proximos dias, del pais (Repositorio.alertasProximas): nunca
+     * suben el nivel (todavia no rigen); con uno en el departamento la calma habla de los avisos "vigentes ahora"
+     * (ZonaAhora.proximaDepto). null si no se leyeron (el mapa no los pide).
+     */
+    val proximas: List<AlertaActual>? = null,
+    /**
+     * La hora con que se corta lo que viene (Proximas.corte: la de la lectura de `alertas`): un aviso que empezo despues de
+     * esa lectura no esta entre las alertas y sigue siendo lo que viene hasta la recarga. null: ahoraMs.
+     */
+    val proximasCorteMs: Long? = null,
 )
 
 /**
- * El chip de otra estacion de tu rio (zonaAhora.js chipOtraEstacion, la parte de los avisos): "En Cacao (a 151 km) rige un
- * aviso hidrológico amarillo de SENAMHI para el río Huayllabamba". `nivel` pinta el chip, nunca la zona.
+ * El chip de otra estacion de tu rio (zonaAhora.js chipOtraEstacion): "En Cacao (a 151 km) rige un aviso hidrológico
+ * amarillo de SENAMHI para el río Huayllabamba" o "En Chosica (a 41 km) el río Rímac está en alerta". `nivel` pinta el chip,
+ * nunca la zona; `estacion`, la que nombra (null en "En otro tramo..."): la misma estacion no se dice dos veces.
  */
-data class ChipOtraEstacion(val texto: String, val nivel: Nivel)
+data class ChipOtraEstacion(val texto: String, val nivel: Nivel, val estacion: String? = null)
 
 /** El aviso hidrologico que todavia no rige para tu rio (`rio`, como se lo nombra: "Río Mashcón"). */
 data class ProximoDelRio(val rio: String, val proximo: ProximoHidro)
+
+/**
+ * Una fila 'caudal' de alerta_actual del departamento (un rio de ANA en alerta o emergencia) cuya estacion se pudo ubicar
+ * (Semaforo.filaUbicada; zonaAhora.js dondeFila): `rio`, como se lo nombra ("Río Mashcon", "Lago Titicaca"; null si la
+ * fila no lo dice); `estacion`; `km`, de tu zona a ella; `nivel`, el oficial de la fila. A RADIO_LOCAL_KM o menos cuenta en
+ * tu zona con ese nivel; mas lejos (`lejos`) no es tu rio y cuenta a lo mas como "aviso" (zonaAhora.js filasEnPunto y
+ * alertasRioLejanas: Jaen no queda en alerta por el Mashcon a 166 km). Tambien una fila 'aviso_hidro' naranja o roja
+ * (Semaforo.hidroUbicado), solo para el chip de un rio lejano; su `estacion` va vacia si el detalle no la dice.
+ */
+data class FilaRioUbicada(val fila: AlertaActual, val rio: String?, val estacion: String, val km: Double, val nivel: Nivel) {
+    val lejos: Boolean get() = km > Semaforo.RADIO_LOCAL_KM
+}
 
 /** Lo que se sabe de los rios de ANA de la zona: decide si la calma se puede afirmar y como se explica. */
 enum class RiosZona {
@@ -137,9 +172,12 @@ data class ZonaAhora(
     val alertasZona: List<AlertaActual>?,
     /** Los rios de la zona (vigilados y con trazo) con su estado, como los muestra Inicio. */
     val rios: List<RioResumen>,
-    /** Lo que suma cada rio vigilado del departamento (por id). */
+    /**
+     * Lo que suma cada rio vigilado que cuenta para tu zona (por id): los del departamento cuyo cauce pasa a LEJOS_KM o menos
+     * (o sin cauce), con su estacion lejana acotada (Semaforo.zona). Uno mas lejano no esta: no es tu rio.
+     */
     val aporteVigilado: Map<String, Nivel>,
-    /** La frase de cada rio vigilado que sube la zona (aviso o mas). */
+    /** La frase de cada rio vigilado que cuenta y sube la zona (aviso o mas). */
     val causasVigilados: List<AporteRio>,
     /** Lo que dice cada rio con trazo del departamento (por rio_ana), suba o no la zona. */
     val trazados: Map<String, AporteRio>,
@@ -216,10 +254,15 @@ data class ZonaAhora(
      * por lluvias aqui (zonaAhora.js hidroOtroTramo), nunca que no hay avisos.
      */
     val hidroOtroTramo: Boolean = false,
-    /** Un aviso hidrologico de otro tramo de tu rio (Semaforo.chipOtraEstacion): se nombra en un chip y no sube la zona. */
+    /** Otra estacion de tu rio, con un aviso hidrologico o en alerta (Semaforo.chipOtraEstacion): se nombra en un chip y no sube la zona. */
     val otraEstacion: ChipOtraEstacion? = null,
     /** El aviso hidrologico de tu rio que todavia no rige: Inicio lo dice en un chip punteado, sin subir ningun nivel. */
     val proximoTuRio: ProximoDelRio? = null,
+    /**
+     * Hay un aviso de SENAMHI por lluvias que empieza en los proximos dias en el departamento (Proximas.zona sobre
+     * EntradaZona.proximas): la calma dice que no hay avisos "vigentes ahora" (zonaAhora.js hayProximo). Nunca sube el nivel.
+     */
+    val proximaDepto: Boolean = false,
     /**
      * Lo que dice cada rio con trazo de otro departamento que pasa a LEJOS_KM o menos (por rio_ana), suba o no la zona:
      * suma a la zona como los del departamento (el Mantaro con un aviso naranja de una estacion cercana, junto a Huanta;
@@ -241,9 +284,38 @@ data class ZonaAhora(
      * menos), por donde quedan (AvisosHidro.separar), por rio_ana: los mismos que suben la zona, para el medidor de Inicio.
      */
     val tramos: Map<String, AvisosTramo> = emptyMap(),
-    /** La zona de cada rio vigilado del departamento (por su id), con la ventana de la zona: la misma de sus aportes. */
+    /**
+     * La zona de cada rio vigilado del departamento (por su id), con la ventana de la zona y sin acotar por distancia (el
+     * medidor de Inicio la acota: PrincipalZona.vigilado); sus aportes, solo los que cuentan (aporteVigilado).
+     */
     val zonasVigilados: Map<String, EstadoZona> = emptyMap(),
+    /**
+     * Las filas 'caudal' de alertasZona cuya estacion se pudo ubicar, con a cuanto queda de tu zona (Semaforo.filaUbicada):
+     * deciden lo que cada una pone en tu zona (nivelEnZona) y la frase de un rio lejano (fraseZona).
+     */
+    val filasRio: List<FilaRioUbicada> = emptyList(),
+    /**
+     * El rio del medidor sin una medicion de ANA que valga, si por eso la zona queda sin datos y no "Normal": lo dicen la
+     * frase y el chip del mapa. null con su lectura al dia, con su red de SENAMHI en normal o con otro nivel.
+     */
+    val rioSinMedir: RioSinMedir? = null,
+    /**
+     * Los avisos hidrologicos naranjas o rojos del departamento cuya estacion queda a mas de RADIO_LOCAL_KM y que no son de
+     * uno de tus rios (zonaAhora.js filasEnPunto con hidroDeRios): solo para el chip de un rio lejano de Inicio; en el nivel
+     * y en la frase cuentan como dice Alertas.nivelEnZona.
+     */
+    val hidrosLejanos: List<FilaRioUbicada> = emptyList(),
 ) {
+    /**
+     * Lo que una alerta del departamento pone en tu zona (Semaforo.nivelEnZona): una fila de ANA ubicada, con su nivel a
+     * RADIO_LOCAL_KM o menos de su estacion y a lo mas "aviso" mas lejos; las demas, lo que cuentan en el departamento
+     * (Alertas.nivelEnZona). Lo usan el disco, la frase, la instruccion y el chip de alertas.
+     */
+    fun nivelEnZona(a: AlertaActual): Nivel = Semaforo.nivelEnZona(a, filasRio)
+
+    /** Los rios de ANA del departamento en alerta o emergencia cuya estacion queda a mas de RADIO_LOCAL_KM: no son tu rio. */
+    val riosLejanos: List<FilaRioUbicada> get() = filasRio.filter { it.lejos }
+
     /** Sin estaciones de ANA, la lluvia revisada de SENAMHI sostiene la calma. */
     val lluviaCuenta: Boolean get() = riosZona == RiosZona.SIN_ESTACIONES && coberturaLluvia > 0
 
@@ -252,17 +324,6 @@ data class ZonaAhora(
 
     /** Cuando reviso SIFEC los avisos de SENAMHI por ultima vez (el latido 'avisos'). */
     val avisosRevisadosMs: Long? get() = salud?.get("avisos")?.tsMs
-
-    /**
-     * Por que faltan las mediciones de ANA, para los textos de los rios (Rios.resumir, Rios.lineaSinDestacado): el corte
-     * de un solo departamento (deptoSinDatos) se dice como el corte largo, con la fecha de cada estacion.
-     */
-    val faltaAna: FaltaAna get() = when {
-        sifecDetenido -> FaltaAna.SIFEC
-        corteLargo || deptoSinDatos -> FaltaAna.CORTE_LARGO
-        sinLector -> FaltaAna.SIN_LECTOR
-        else -> FaltaAna.ANA
-    }
 
     /** Lo que hace las veces de ANA: la red hidrometrica de SENAMHI en tu rio o en el departamento. */
     val senamhiCubre: Boolean get() = senamhiEstaciones != null || senamhiRio != null
@@ -278,7 +339,8 @@ data class ZonaAhora(
  * o, sin medicion de ANA, la red hidrometrica de SENAMHI toda en normal (sus colores nunca suben el nivel: se
  * muestran aparte, marcaSenamhi). Nunca es "Normal" si no se pudieron leer las alertas, los rios o los avisos de SENAMHI
  * (latido 'avisos'), si ANA no envia mediciones de los rios que el departamento tiene, o si no se pudieron leer los
- * avisos hidrologicos (latido 'rios') de un departamento con rios: lo que falta nunca se dice como calma.
+ * avisos hidrologicos (latido 'rios') de un departamento con rios: lo que falta nunca se dice como calma. Tampoco si el rio
+ * del medidor no tiene una medicion que valga (rioSinMedir): las otras estaciones del departamento no hablan por el.
  */
 object Semaforo {
     /** La tarea 'titular' corre cada 30 min: tres vueltas sin correr es un titular viejo (useZonaAhora TITULAR_FRESCO_MS). */
@@ -286,6 +348,12 @@ object Semaforo {
 
     /** Lo que pasa en un rio con trazo sube tu zona si su estacion queda a esto o menos (zonaAhora.js RADIO_LOCAL_KM). */
     const val RADIO_LOCAL_KM = 50.0
+
+    /** El final del detalle de una fila de ANA que confirmaron telefonos con la app (guardar.py DETALLE_COMUNIDAD, lenguaje.js). */
+    const val DETALLE_TELEFONOS = " (dato de ANA confirmado por teléfonos con la app SIFEC)"
+
+    /** En vez de "según ANA", de lo que confirmaron telefonos con la app (lib/lenguaje.js SEGUN_TELEFONOS). */
+    const val SEGUN_TELEFONOS = "según lo que teléfonos con la app SIFEC leyeron de ANA"
 
     /** lluvia_senamhi_actual guarda las ultimas 3 h: una estacion revisada en ese plazo cuenta como cobertura. */
     const val LLUVIA_VIGENTE_MS = 3 * 60 * 60_000L
@@ -305,10 +373,20 @@ object Semaforo {
 
     /**
      * La zona de ahora con todo lo que llego (Inicio y el chip del mapa):
-     *  - local: las alertas oficiales del departamento (Alertas.nivelDeAlertas), sin las vencidas (`hasta` pasado);
-     *  - aportes: la zona de cada rio vigilado del departamento (aportesVigilados) y, de sus rios con trazo, lo que
-     *    pasa a RADIO_LOCAL_KM o menos del centro (aporteTrazado);
-     *  - la calma, solo con cobertura (nivelZona).
+     *  - local: las alertas oficiales del departamento, sin las vencidas (`hasta` pasado), con lo que cada una pone en tu
+     *    zona (nivelEnZona): una fila 'caudal' (un rio de ANA en alerta o emergencia) cuya estacion se ubica (su punto o, sin
+     *    el, su estacion en caudal_actual: filaUbicada) cuenta con su nivel a RADIO_LOCAL_KM o menos y a lo mas como "aviso"
+     *    mas lejos, con su estacion y la distancia en la frase (zonaAhora.js filasEnPunto y alertasRioLejanas: Jaen, a unos
+     *    166 km del Mashcon en alerta, queda en "atentos"; la ciudad de Cajamarca, en alerta); las demas filas y una que no
+     *    se puede ubicar, lo que cuentan en el departamento (Alertas.nivelEnZona);
+     *  - aportes: la zona de cada rio vigilado del departamento que es tuyo, su cauce a LEJOS_KM o menos (o sin cauce: no se
+     *    sabe a cuanto pasa), acotada por la distancia a su estacion de ANA (PrincipalZona.acotarLejana: a mas de
+     *    RADIO_LOCAL_KM su alerta cuenta como "atentos"), la misma regla del medidor (PrincipalZona.vigilado; zonaAhora.js
+     *    calcularZona, vigCerca); un vigilado mas lejano no suma nada (lo que diga su estacion llega por su fila de
+     *    alerta_actual). De los rios con trazo, lo que pasa a RADIO_LOCAL_KM o menos del centro (aporteTrazado), con la
+     *    estacion del medidor;
+     *  - la calma, solo con cobertura (nivelZona) y, si hay rio del medidor, con su propia lectura de ANA en la ventana o su
+     *    red de SENAMHI en normal (rioSinMedir; zonaAhora.js titularCorto, pasos 6 y 7).
      */
     fun zona(e: EntradaZona): ZonaAhora {
         val depto = e.departamento
@@ -324,6 +402,9 @@ object Semaforo {
             Alertas.ordenar((Alertas.deZona(todas, depto) + cercanas).filterNot { vencida(it, ahora) })
         }
         val caudales = e.caudales
+        // las filas 'caudal' de esas alertas con su estacion ubicada y a cuanto queda (zonaAhora.js dondeFila): lo que cada
+        // una pone en tu zona (nivelEnZona) y la frase de un rio lejano
+        val filasRio = alertasZona.orEmpty().mapNotNull { filaUbicada(it, caudales.orEmpty(), e.centro) }
         val vigDepto = e.vigilados?.let { Rios.vigiladosDe(it, depto) } ?: emptyList()
         // los rios con trazo que llegaron (del pais): los del departamento cuentan para la cobertura, los aportes y la lista;
         // tu rio se busca entre todos (tuRio)
@@ -439,13 +520,26 @@ object Semaforo {
             tramos = tramosDepto,
         )
 
-        // los rios vigilados: su zona, lo que suman y la frase de los que suben la zona
+        // los rios vigilados: su zona (la del medidor de Inicio, sin acotar), lo que suman y la frase de los que suben la zona.
+        // Cuentan solo los tuyos: su cauce a LEJOS_KM o menos (o sin cauce), con su estacion lejana acotada (zonaAhora.js
+        // calcularZona, vigCerca, con acotarLejana; la misma regla de PrincipalZona.vigilado). Su cauce se mide una sola vez
         val zonasVig = vigDepto.associate { v -> v.id to zonaVigilado(v, e.senalesVigilados, caudales, ahora, ventanaMs) }
-        val aporteVigilado = vigDepto.associate { v -> v.id to aporteDeVigilado(zonasVig.getValue(v.id), e.senalesVigilados) }
-        val causasVig = vigDepto.mapNotNull { v ->
+        val metrosVig = vigDepto.associate { v -> v.id to DistanciasRio.metrosAlCauce(e.centro.lat, e.centro.lon, GeoJson.parsear(v.cauce)) }
+        val vigCuentan = vigDepto.filter { v -> metrosVig[v.id].let { it == null || it <= DistanciasRio.LEJOS_M } }
+        val kmEstacionVig = vigCuentan.associate { v -> v.id to caudales?.let { Cauces.caudalDelRio(v, it) }?.let { distancia(it, e.centro) } }
+        val zonasCuentan = vigCuentan.associate { v -> v.id to PrincipalZona.acotarLejana(zonasVig.getValue(v.id), kmEstacionVig[v.id]) }
+        val aporteVigilado = vigCuentan.associate { v -> v.id to aporteDeVigilado(zonasCuentan.getValue(v.id), e.senalesVigilados) }
+        val causasVig = vigCuentan.mapNotNull { v ->
             val aporte = aporteVigilado[v.id] ?: return@mapNotNull null
             if (aporte.orden > Nivel.AVISO.orden) return@mapNotNull null
-            fraseVigilado(v.nombre ?: v.id, zonasVig.getValue(v.id))?.let { AporteRio(aporte, it) }
+            val estacion = caudales?.let { Cauces.caudalDelRio(v, it) }?.estacion?.takeIf { it.isNotBlank() } ?: v.estacion_ana
+            val cuenta = zonasCuentan.getValue(v.id)
+            val clave = cuenta.senales.firstOrNull()?.clave
+            fraseVigilado(v.nombre ?: v.id, zonasVig.getValue(v.id), cuenta, estacion, kmEstacionVig[v.id])?.let {
+                AporteRio(
+                    aporte, it, estacion = estacion.takeIf { clave == "ana" }, aviso = cuenta.hidro?.aviso?.numero.takeIf { clave == "hidro" },
+                )
+            }
         }
 
         // los rios con trazo: lo que pasa a RADIO_LOCAL_KM o menos del centro (de sus avisos hidrologicos, los de tu tramo);
@@ -487,14 +581,17 @@ object Semaforo {
         // tu rio (a LEJOS_KM o menos del centro, medido hasta su trazo): sin medicion fresca de ANA, solo sus propias
         // estaciones de SENAMHI lo pueden dar en normal (la red del departamento, de otros rios, no dice nada de el:
         // zonaAhora.js senamhiDelRio); sin tu rio ni un rio cercano con estaciones, la red del departamento. Lo que se esta
-        // leyendo o no se pudo leer no tiene reemplazo; sin saber por donde pasan los rios (sus trazos sin leer), tampoco
-        val enNormal = e.hidro?.let { HidroSenamhi.estacionesEnNormal(it, depto, ahora) }
-            ?.takeIf { riosZona != RiosZona.CUBIERTOS && riosZona != RiosZona.SIN_LEER && riosZona != RiosZona.PENDIENTES && !lluviaCuenta }
+        // leyendo o no se pudo leer no tiene reemplazo; sin saber por donde pasan los rios (sus trazos sin leer), tampoco.
+        // Con el departamento cubierto por ANA o por la lluvia (`enNormal` null), la red de tu rio solo hace falta si el rio
+        // del medidor no tiene una lectura que valga
+        val redEnNormal = e.hidro?.let { HidroSenamhi.estacionesEnNormal(it, depto, ahora) }
+            ?.takeIf { riosZona != RiosZona.SIN_LEER && riosZona != RiosZona.PENDIENTES }
+        val enNormal = redEnNormal?.takeIf { riosZona != RiosZona.CUBIERTOS && !lluviaCuenta }
         // tu rio siempre (tambien con ANA cubriendo el departamento): un rio de otro departamento que pasa a LEJOS_KM o menos
         // suma a la zona como los del departamento (zonaAhora.js nivelRio con el principal: el Mantaro junto a Huanta)
         val tu = tuRio(
-            rios, vigDepto, e.rios, ids, senalPorRio, lecturasTrazo, caudales.orEmpty(), e.trazos, aporteVigilado, trazados, e.centro, ahora, ventanaMs,
-            tramo,
+            rios, vigDepto, metrosVig, e.rios, ids, senalPorRio, lecturasTrazo, caudales.orEmpty(), e.trazos, aporteVigilado, trazados, e.centro, ahora,
+            ventanaMs, tramo,
         )
         val principal = tu.principal
         // sin tu rio, la estacion de ANA sin rio trazado a PrincipalZona.MEDIDOR_SUELTO_KM o menos hace de rio
@@ -502,15 +599,17 @@ object Semaforo {
         // medidor en rojo bajo "Normal" seria una calma falsa; alerta_actual no trae la de otro departamento). Solo con
         // los caudales, los rios y sus trazos leidos: sin ellos no se sabe cuales son sueltas. Un vigilado sin cauce (no se
         // sabe a cuanto pasa) o a LEJOS_KM o menos da el medidor (PrincipalZona.vigilado): entonces no hay suelta
-        fun conVigiladoCerca() = vigDepto.any { v ->
-            DistanciasRio.metrosAlCauce(e.centro.lat, e.centro.lon, GeoJson.parsear(v.cauce)).let { it == null || it <= DistanciasRio.LEJOS_M }
-        }
-        val aporteSuelta = if (principal == null && caudales != null && e.rios != null && e.trazos != null && !conVigiladoCerca()) {
-            PrincipalZona.suelta(PrincipalZona.sueltas(caudales, lecturasTrazo, e.vigilados.orEmpty()), e.centro, ahora)?.let { aporteDeSuelta(it) }
+        val suelta = if (principal == null && caudales != null && e.rios != null && e.trazos != null && vigCuentan.isEmpty()) {
+            PrincipalZona.suelta(PrincipalZona.sueltas(caudales, lecturasTrazo, e.vigilados.orEmpty()), e.centro, ahora)
         } else null
+        val aporteSuelta = suelta?.let { aporteDeSuelta(it, ahora) }
+        // el rio del medidor y si la lectura que muestra vale en la ventana de la zona
+        val medidor = medidorZona(principal, vigCuentan, aporteVigilado, suelta, lecturasTrazo, caudales.orEmpty(), e.centro)
+        val medidorAlDia = medidor?.lectura?.let { Cauces.medicionAlDia(it, ahora, ventanaMs) } == true
         // tu rio con una senal (un aviso, una estacion en alerta) no se calma con la red de SENAMHI
         val conSenal = principal != null && principal.rango > 0
-        val delRio = if (enNormal != null && !tu.incierto && !conSenal && tu.rioSenamhi != null && principal?.anaFresca != true) {
+        val faltaMedir = enNormal != null || (redEnNormal != null && medidor != null)
+        val delRio = if (faltaMedir && !medidorAlDia && !tu.incierto && !conSenal && tu.rioSenamhi != null) {
             HidroSenamhi.delRio(e.hidro.orEmpty(), tu.rioSenamhi, e.centro, ahora, RADIO_LOCAL_KM)
         } else null
         // la frase nombra al rio como la lista de rios ("el río Crisnejas"), no por su clave
@@ -520,7 +619,7 @@ object Semaforo {
         val marcaSenamhiRio = if (delRio != null) delRio.marca else e.hidro?.let { h ->
             tu.rioSenamhi?.let { HidroSenamhi.delRio(h, it, e.centro, ahora, RADIO_LOCAL_KM)?.marca }
         }
-        val senamhiEstaciones = enNormal?.takeIf { !tu.incierto && principal == null && tu.rioSenamhi == null }
+        val senamhiEstaciones = enNormal?.takeIf { !tu.incierto && medidor == null && tu.rioSenamhi == null }
         // mientras llegan los trazos no se dice que no se pudieron leer
         val trazosSinLeer = enNormal != null && tu.incierto && !e.leyendo && !e.trazosPendientes
 
@@ -536,7 +635,12 @@ object Semaforo {
         val hidroOtroTramo = tramos.any { (rioAna, t) ->
             t.otros.any { Cauces.hidroVigente(listOf(it.aviso), ahora) != null } && paso(rioAna).trazo != PasoTrazo.LEJOS
         }
-        val otraEstacion = principal?.takeIf { it.trazado }?.let { chipOtraEstacion(it.nombre, tramo(it.id), ahora) }
+        // la estacion que se muestra de ese rio es la mas cercana con nivel de alerta (PrincipalZona.deTrazado)
+        val otraEstacion = principal?.takeIf { it.trazado }?.let { p ->
+            val lecturas = lecturasTrazo[p.id].orEmpty()
+            val mostrada = Cauces.lecturaParaOrigen(lecturas, e.centro.lat, e.centro.lon)?.lectura
+            chipOtraEstacion(p.nombre, tramo(p.id), ahora, lecturas, mostrada, e.centro)
+        }
         // el que viene en tu rio: el de su fila (de un rio con trazo, solo el de tu tramo) o, de un rio de otro departamento,
         // el de su tramo
         val proximoTuRio = principal?.let { p ->
@@ -549,7 +653,7 @@ object Semaforo {
         // sabe si no tiene: cuenta como con rios (zonaAhora.js conRios, titular.py con_rios)
         val conRios = conocidos > 0 || !redDepto.isNullOrEmpty() || e.hidro == null
         val fuentesCaidas = avisos == EstadoLector.FALLA || (hidro == EstadoLector.FALLA && conRios)
-        val nivel = nivelZona(
+        val nivelMedido = nivelZona(
             alertasZona, cobertura,
             aporteVigilado.values + trazados.values.mapNotNull { it.nivel } + tu.fuera.values.mapNotNull { it.nivel } + listOfNotNull(aporteSuelta?.nivel),
             coberturaLluvia,
@@ -558,7 +662,22 @@ object Semaforo {
             fuentesCaidas = fuentesCaidas,
             senamhiCubre = senamhiEstaciones != null || senamhiRio != null,
             esperando = consultando != null,
+            nivelAlerta = { nivelEnZona(it, filasRio) },
         )
+        // el rio del medidor sin una lectura que valga: las demas estaciones de ANA del departamento, o su lluvia, no dicen como
+        // esta. Sin su red de SENAMHI en normal la zona queda sin datos y lo dice (zonaAhora.js titularCorto, paso 7)
+        val rioSinMedir = medidor?.takeIf { nivelMedido == Nivel.NORMAL && !medidorAlDia && senamhiRio == null }
+            ?.let { m -> RioSinMedir(m.de, m.lectura?.takeIf { it.valor != null }?.let { Cauces.lecturaMs(it) }) }
+        val nivel = if (rioSinMedir != null) Nivel.SIN_DATO else nivelMedido
+        // los avisos hidrologicos de estaciones lejanas, sin los de tus rios (por su numero: ya los dice su zona). Mientras
+        // llegan los trazos no se sabe cuales son
+        val hidrosLejos = if (e.trazosPendientes) emptyList() else alertasZona.orEmpty().mapNotNull { hidroUbicado(it, e.centro) }.filter { it.lejos }
+        val hidrosLejanos = if (hidrosLejos.isEmpty()) hidrosLejos else {
+            val deTusRios = vigCuentan.flatMap { v -> e.senalesVigilados.orEmpty().filter { it.rio == v.id }.flatMap { it.avisos_hidro } } +
+                senalPorRio.values.filter { it.avisos_hidro.isNotEmpty() && paso(it.rio_ana).trazo == PasoTrazo.CERCA }.flatMap { it.avisos_hidro }
+            val numeros = deTusRios.mapNotNull { it.numero }.toSet()
+            hidrosLejos.filterNot { numeroHidro(it.fila) in numeros }
+        }
         return ZonaAhora(
             departamento = depto,
             nivel = nivel,
@@ -595,12 +714,118 @@ object Semaforo {
             hidroOtroTramo = hidroOtroTramo,
             otraEstacion = otraEstacion,
             proximoTuRio = proximoTuRio,
+            // un aviso por lluvias que viene en el departamento: solo cambia lo que dice la calma, nunca el nivel
+            proximaDepto = Proximas.zona(e.proximas, depto, Nivel.NORMAL, e.proximasCorteMs ?: ahora) != null,
             trazadosFuera = tu.fuera,
             aporteSuelta = aporteSuelta,
             lecturasTrazo = lecturasTrazo,
             tramos = tramos.toMap(),
             zonasVigilados = zonasVig,
+            filasRio = filasRio,
+            rioSinMedir = rioSinMedir,
+            hidrosLejanos = hidrosLejanos,
         )
+    }
+
+    /** El rio del medidor en la zona: como va en la frase ("del río Crisnejas") y la lectura de ANA que muestra (null sin ella). */
+    private class MedidorZona(val de: String, val lectura: CaudalActual?)
+
+    /**
+     * El rio que da el medidor de Inicio, con lo que la zona ya midio (zonaAhora.js calcularZona, pasos 1 a 3; PrincipalZona):
+     * tu rio (`principal`; de un rio con trazo, su estacion mas cercana con nivel de alerta: Cauces.lecturaParaOrigen); sin el,
+     * un vigilado que no se sabe a cuanto pasa o la estacion suelta. null si no hay ninguno.
+     */
+    private fun medidorZona(
+        principal: Candidato?,
+        vigCuentan: List<RioVigiladoMapa>,
+        aporteVigilado: Map<String, Nivel>,
+        suelta: RioMedidor?,
+        lecturasTrazo: Map<String, List<CaudalActual>>,
+        caudales: List<CaudalActual>,
+        centro: Coord,
+    ): MedidorZona? {
+        if (principal?.trazado == true) {
+            val cercana = Cauces.lecturaParaOrigen(lecturasTrazo[principal.id].orEmpty(), centro.lat, centro.lon)
+            return MedidorZona(DistanciasRio.delRio(principal.nombre), cercana?.lectura)
+        }
+        val v = if (principal != null) vigCuentan.firstOrNull { it.id == principal.id } else vigCuentan.maxByOrNull { rango(aporteVigilado[it.id]) }
+        if (v != null) return MedidorZona(DistanciasRio.delRio(v.nombre ?: v.id), Cauces.caudalDelRio(v, caudales))
+        return suelta?.let { MedidorZona(if (it.rioAna != null) DistanciasRio.delRio(it.nombre) else "de la estación ${it.nombre}", it.lectura) }
+    }
+
+    /** "Chilete (Jequetepeque)" -> ("Chilete", "Jequetepeque"): la referencia de una fila 'caudal' (zonaAhora.js dondeFila). */
+    private val ESTACION_RIO = Regex("^\\s*(.*?)\\s*\\(([^()]+)\\)\\s*$")
+    private val PREFIJO_RIO_ANA = Regex("^R[ií]o\\s+", RegexOption.IGNORE_CASE)
+    private val PUNTOS_AL_FINAL = Regex("\\s*\\.+$")
+
+    /** El rio como lo escribe ANA, sin "Río" delante ni puntos al final (lenguaje.js nombreRioAna): "Mashcon", "Titicaca". */
+    private fun nombreRioAna(rio: String?): String = rio.orEmpty().replace(PREFIJO_RIO_ANA, "").trim().replace(PUNTOS_AL_FINAL, "")
+
+    /**
+     * Una fila 'caudal' (un rio de ANA en alerta o emergencia) con su estacion ubicada y a cuanto queda de `centro`
+     * (zonaAhora.js dondeFila): su lat/lon (los escriben el worker y el telefono, AnaDirecta.alertas) o, sin ellos, su estacion
+     * en caudal_actual por el nombre de la referencia "Estación (Río)", desempatada por el rio si hay dos homonimas
+     * (zonaAhora.js estacionDeAlerta). El rio se nombra como en la web ("Río Mashcon"; el Titicaca, "Lago Titicaca"). null
+     * si no es una fila asi o no se puede ubicar: cuenta como antes en todo el departamento (Alertas.nivelEnZona).
+     */
+    private fun filaUbicada(a: AlertaActual, caudales: List<CaudalActual>, centro: Coord): FilaRioUbicada? {
+        if (a.tipo != "caudal") return null
+        val nivel = Alertas.nivelDe(a)
+        if (nivel != Nivel.ALERTA && nivel != Nivel.EMERGENCIA) return null
+        val ref = a.referencia.orEmpty()
+        val m = ESTACION_RIO.find(ref)
+        val estacionRef = (m?.groupValues?.get(1) ?: ref).trim()
+        val lat = a.lat
+        val lon = a.lon
+        val (punto, estacion, rioAna) = if (lat != null && lon != null && lat.isFinite() && lon.isFinite()) {
+            Triple(Coord(lat, lon), estacionRef, nombreRioAna(m?.groupValues?.get(2)))
+        } else {
+            val clave = Cauces.sinTildes(estacionRef)
+            if (clave.isEmpty()) return null
+            val mismas = caudales.filter { it.lat != null && it.lon != null && Cauces.sinTildes(it.estacion) == clave }
+            val rio = m?.groupValues?.get(2)?.let { HidroSenamhi.claveRio(it) }?.takeIf { it.isNotEmpty() }
+            val c = rio?.let { r -> mismas.firstOrNull { HidroSenamhi.claveRio(it.rio) == r } } ?: mismas.singleOrNull() ?: return null
+            val cLat = c.lat ?: return null
+            val cLon = c.lon ?: return null
+            Triple(Coord(cLat, cLon), c.estacion, nombreRioAna(c.rio))
+        }
+        val km = Geo.distanciaKm(centro.lat, centro.lon, punto.lat, punto.lon)
+        val rio = rioAna.takeIf { it.isNotEmpty() }?.let { "${Cauces.queEs(it)} $it" }
+        return FilaRioUbicada(a, rio, estacion.ifBlank { ref }, km, nivel)
+    }
+
+    /** El numero al final de la referencia de un aviso hidrologico: "SENAMHI hidro N.º 1935", "hidro-1854". */
+    private val NUMERO_HIDRO = Regex("(\\d+)\\s*$")
+    /** "(estación PUERTO INCA)": la estacion en el detalle de un aviso hidrologico (backend/ingesta/rios.py detalle_alerta). */
+    private val ESTACION_HIDRO = Regex("\\(estaci[oó]n ([^)]+)\\)", RegexOption.IGNORE_CASE)
+
+    /** El numero de un aviso hidrologico por su referencia (zonaAhora.js numeroHidro); null si no lo dice. */
+    private fun numeroHidro(a: AlertaActual): Int? = NUMERO_HIDRO.find(a.referencia.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+
+    /**
+     * Una fila 'aviso_hidro' naranja o roja con a cuanto queda su estacion de `centro` (zonaAhora.js dondeFila y
+     * leerAvisoHidro): el rio y la estacion salen de su detalle ("... del río Pachitea (estación PUERTO INCA)"). Solo para el
+     * chip de un rio lejano (ZonaAhora.hidrosLejanos). null si no es una fila asi o no trae su punto.
+     */
+    private fun hidroUbicado(a: AlertaActual, centro: Coord): FilaRioUbicada? {
+        if (a.tipo != "aviso_hidro") return null
+        val nivel = Alertas.nivelDe(a)
+        if (nivel != Nivel.ALERTA && nivel != Nivel.EMERGENCIA) return null
+        val lat = a.lat?.takeIf { it.isFinite() } ?: return null
+        val lon = a.lon?.takeIf { it.isFinite() } ?: return null
+        val estacion = Cauces.nombrePropio(ESTACION_HIDRO.find(a.detalle.orEmpty())?.groupValues?.get(1)).orEmpty()
+        return FilaRioUbicada(a, Alertas.rioDeHidro(a)?.let { "Río $it" }, estacion, Geo.distanciaKm(centro.lat, centro.lon, lat, lon), nivel)
+    }
+
+    /**
+     * Lo que una alerta del departamento pone en tu zona (zonaAhora.js filasEnPunto): una fila 'caudal' ubicada (`filas`,
+     * Semaforo.filaUbicada) cuenta con su nivel oficial si su estacion queda a RADIO_LOCAL_KM o menos (es tu rio, llegue o
+     * no a la capital) y a lo mas como "aviso" mas lejos (no es tu rio); las demas, lo que cuentan en el departamento
+     * (Alertas.nivelEnZona: una que no llega entera, como "aviso").
+     */
+    fun nivelEnZona(a: AlertaActual, filas: List<FilaRioUbicada>): Nivel {
+        val u = filas.firstOrNull { it.fila == a } ?: return Alertas.nivelEnZona(a)
+        return if (u.lejos) Nivel.AVISO else u.nivel
     }
 
     /** Mientras llegan los trazos de los rios (Inicio se publica sin esperarlos), con el texto de la web (zonaAhora.js cargandoRios). */
@@ -654,19 +879,55 @@ object Semaforo {
     }
 
     /**
-     * El chip de otra estacion de tu rio (zonaAhora.js chipOtraEstacion, la parte de los avisos): el aviso hidrologico de
-     * otro tramo que mas sube, "En Cacao (a 151 km) rige un aviso hidrológico amarillo de SENAMHI para el río Huayllabamba";
-     * sin estacion conocida, "En otro tramo rige ...". Su nivel pinta el chip, nunca la zona. null si no hay. `nombre`: el
-     * del rio ("Río Huayllabamba"); Inicio lo pide tambien para el rio de su medidor (PrincipalZona), con sus avisos por
-     * tramo (ZonaAhora.tramos).
+     * El chip de otra estacion de tu rio (zonaAhora.js chipOtraEstacion): el aviso hidrologico de otro tramo que mas sube,
+     * "En Cacao (a 151 km) rige un aviso hidrológico amarillo de SENAMHI para el río Huayllabamba" (sin estacion conocida,
+     * "En otro tramo rige ..."), o la estacion de ANA del rio de peor estado (Cauces.peorLectura) si esta en alerta o
+     * emergencia de crecida, no es la que se muestra (`mostrada`, la del medidor) y queda a Cauces.CERCA_KM o menos de
+     * `centro`: "En Chosica (a 41 km) el río Rímac está en alerta". De los dos, el de nivel mas alto (a igual nivel, el
+     * aviso). Su nivel pinta el chip, nunca la zona. null si no hay. `nombre`: el del rio ("Río Huayllabamba"); Inicio lo
+     * pide para el rio de su medidor (PrincipalZona), con sus avisos por tramo (ZonaAhora.tramos) y sus lecturas
+     * (ZonaAhora.lecturasTrazo), todas las de caudal_actual, tambien las de hace mas de 30 h, como la web.
      */
-    fun chipOtraEstacion(nombre: String, t: AvisosTramo, ahoraMs: Long): ChipOtraEstacion? {
-        val (o, h) = t.otros.mapNotNull { o -> Cauces.hidroVigente(listOf(o.aviso), ahoraMs)?.let { o to it } }
-            .minByOrNull { Nivel.deZona(it.second.nivel).orden } ?: return null
-        val donde = o.nombre?.let { n -> "En $n" + (o.km?.let { " (a ${Geo.distanciaTexto(it)})" } ?: "") } ?: "En otro tramo"
-        val sinSentido = if (h.indeterminado) " (no indica si es crecida o descenso)" else ""
-        val texto = "$donde rige un aviso hidrológico ${Cauces.colorAviso(o.aviso.nivel) ?: ""} de SENAMHI para ${elRio(nombre)}$sinSentido"
-        return ChipOtraEstacion(texto.replace("  ", " "), Nivel.deZona(h.nivel))
+    fun chipOtraEstacion(
+        nombre: String,
+        t: AvisosTramo,
+        ahoraMs: Long,
+        lecturas: List<CaudalActual>,
+        mostrada: CaudalActual?,
+        centro: Coord,
+    ): ChipOtraEstacion? {
+        val porAviso = t.otros.mapNotNull { o -> Cauces.hidroVigente(listOf(o.aviso), ahoraMs)?.let { o to it } }
+            .minByOrNull { Nivel.deZona(it.second.nivel).orden }
+            ?.let { (o, h) ->
+                val donde = o.nombre?.let { n -> "En $n" + (o.km?.let { " (a ${Geo.distanciaTexto(it)})" } ?: "") } ?: "En otro tramo"
+                val sinSentido = if (h.indeterminado) " (no indica si es crecida o descenso)" else ""
+                val texto = "$donde rige un aviso hidrológico ${Cauces.colorAviso(o.aviso.nivel) ?: ""} de SENAMHI para ${elRio(nombre)}$sinSentido"
+                ChipOtraEstacion(texto.replace("  ", " "), Nivel.deZona(h.nivel), o.nombre)
+            }
+        val porAna = otraEstacionAna(nombre, lecturas, mostrada, centro, ahoraMs)
+        // el de nivel mas alto; a igual nivel, el aviso (va primero)
+        return listOfNotNull(porAviso, porAna).minByOrNull { it.nivel.orden }
+    }
+
+    /** Otra estacion del mismo rio en alerta (zonaAhora.js chipOtraEstacion, la parte de ANA, con su RADIO_RIO_KM de 150 km). */
+    private fun otraEstacionAna(
+        nombre: String, lecturas: List<CaudalActual>, mostrada: CaudalActual?, centro: Coord, ahoraMs: Long,
+    ): ChipOtraEstacion? {
+        val peor = Cauces.peorLectura(lecturas, ahoraMs) ?: return null
+        val t = Cauces.textoRio(peor)
+        val fuerte = t.estado == EstadoCauce.ALERTA || t.estado == EstadoCauce.EMERGENCIA
+        if (!fuerte || t.bajo) return null
+        if (mostrada != null && Cauces.sinTildes(peor.estacion) == Cauces.sinTildes(mostrada.estacion)) return null
+        val lat = peor.lat ?: return null
+        val lon = peor.lon ?: return null
+        val km = Geo.distanciaKm(centro.lat, centro.lon, lat, lon)
+        if (km > Cauces.CERCA_KM) return null
+        val emergencia = t.estado == EstadoCauce.EMERGENCIA
+        return ChipOtraEstacion(
+            "En ${peor.estacion} (a ${Geo.distanciaTexto(km)}) ${elRio(nombre)} está en ${if (emergencia) "emergencia" else "alerta"}",
+            if (emergencia) Nivel.EMERGENCIA else Nivel.ALERTA,
+            peor.estacion,
+        )
     }
 
     /** El aviso que viene de un rio con trazo, solo de tu tramo, si sube sobre el que rige ahi (Cauces.proximoHidro). */
@@ -675,15 +936,14 @@ object Semaforo {
 
     /**
      * Un rio que puede ser tu rio (zonaAhora.js candidatosZona, vigCerca y traCerca): `km` hasta su trazo (null si no se
-     * sabe); `rango`, el de su zona en tu tramo (sin senales cuenta como normal, zonaAhora.js DE_ZONA); `anaFresca`, una
-     * medicion de ANA que vale; `soloTrazo`, un trazo sin estaciones de ANA ni de SENAMHI, sin lecturas ni avisos (no sabe
-     * nada del agua); `rio`, el nombre con el que se buscan sus estaciones de SENAMHI (zonaAhora.js senamhiDelRio: el rio
-     * de su fila, `fila.rio`, o su rio_ana si no lo trae; HidroSenamhi.claveRio los compara sin tildes ni alias);
-     * `nombre`, como se lo nombra en la frase ("Río Crisnejas"); `id`, su rio_ana (o el id del vigilado).
+     * sabe); `rango`, el de su zona en tu tramo (sin senales cuenta como normal, zonaAhora.js DE_ZONA); `soloTrazo`, un trazo
+     * sin estaciones de ANA ni de SENAMHI, sin lecturas ni avisos (no sabe nada del agua); `rio`, el nombre con el que se
+     * buscan sus estaciones de SENAMHI (zonaAhora.js senamhiDelRio: el rio de su fila, `fila.rio`, o su rio_ana si no lo
+     * trae; HidroSenamhi.claveRio los compara sin tildes ni alias); `nombre`, como se lo nombra en la frase ("Río
+     * Crisnejas"); `id`, su rio_ana (o el id del vigilado).
      */
     private class Candidato(
-        val trazado: Boolean, val km: Double?, val rango: Int, val anaFresca: Boolean, val soloTrazo: Boolean, val rio: String, val nombre: String,
-        val id: String,
+        val trazado: Boolean, val km: Double?, val rango: Int, val soloTrazo: Boolean, val rio: String, val nombre: String, val id: String,
     )
 
     /**
@@ -705,6 +965,7 @@ object Semaforo {
     private fun tuRio(
         rios: List<RioResumen>,
         vigDepto: List<RioVigiladoMapa>,
+        metrosVig: Map<String, Double?>,
         resumenes: List<RioCauceResumen>?,
         delDepto: Set<String>,
         senalPorRio: Map<String, RioCauceSenal>,
@@ -724,14 +985,14 @@ object Semaforo {
         val fuera = LinkedHashMap<String, AporteRio>()
         val vigCerca = mutableListOf<Candidato>()
         for (v in vigDepto) {
-            // del vigilado se mide hasta su cauce (o su centro, o su estacion)
-            val km = DistanciasRio.metrosAlCauce(centro.lat, centro.lon, GeoJson.parsear(v.cauce))?.let { it / 1000 }
+            // del vigilado se mide hasta su cauce (o su centro, o su estacion); hasta su cauce ya se midio (`metrosVig`)
+            val km = metrosVig[v.id]?.let { it / 1000 }
                 ?: v.centro_lat?.let { la -> v.centro_lon?.let { lo -> Geo.distanciaKm(centro.lat, centro.lon, la, lo) } }
                 ?: Cauces.caudalDelRio(v, caudales)?.let { c -> distancia(c, centro) }
             // (rio_vigilado_mapa siempre trae su cauce; sin el ni su centro ni su estacion ubicada, no se lo puede medir)
             if (km == null) continue
             val r = rios.firstOrNull { it.vigilado && it.rioAna == v.id }
-            val c = Candidato(false, km, rango(aporteVigilado[v.id]), r?.sinMedicion == false, false, v.rio_ana ?: v.nombre ?: v.id, r?.nombre ?: v.nombre ?: v.id, v.id)
+            val c = Candidato(false, km, rango(aporteVigilado[v.id]), false, v.rio_ana ?: v.nombre ?: v.id, r?.nombre ?: v.nombre ?: v.id, v.id)
             if (cercano == null || km < cercano.km!!) cercano = c
             if (km <= LEJOS_KM) vigCerca += c
         }
@@ -771,8 +1032,7 @@ object Semaforo {
             // de sus avisos hidrologicos solo cuentan los de tu tramo (ya en `rango`) y los que esperan la tabla de
             // estaciones: un aviso de otro tramo no hace tu rio a un trazo sin estaciones (zonaAhora.js traCerca)
             val medible = lecturas.isNotEmpty() || f.estaciones.isNotEmpty() || rango > 0 || tramo(f.rio_ana).pendientes.isNotEmpty()
-            val anaFresca = r?.sinMedicion == false || lecturas.any { it.valor != null && Cauces.medicionAlDia(it, ahoraMs, ventanaMs) }
-            val c = Candidato(true, km, rango, anaFresca, soloTrazo, f.rio?.takeIf { it.isNotBlank() } ?: f.rio_ana, nombre, f.rio_ana)
+            val c = Candidato(true, km, rango, soloTrazo, f.rio?.takeIf { it.isNotBlank() } ?: f.rio_ana, nombre, f.rio_ana)
             if (cercano == null || km < cercano.km!!) cercano = c
             if (medible) traCerca += c
         }
@@ -805,7 +1065,9 @@ object Semaforo {
 
     /**
      * Nivel de la zona:
-     *  - local: el de las alertas oficiales del departamento (Alertas.nivelDeAlertas). Sin alertas, NORMAL solo con
+     *  - local: el mas alto de lo que cada alerta oficial del departamento pone en tu zona (`nivelAlerta`: Semaforo.zona da
+     *    el de nivelEnZona, con la distancia a la estacion de cada rio de ANA; sin el, Alertas.nivelEnZona, como
+     *    Alertas.nivelDeAlertas). Sin alertas, NORMAL solo con
      *    cobertura: estaciones de ANA con nivel de alerta medidas en la ventana (`coberturaRios`; null = no se pudieron
      *    leer), en un departamento sin estaciones de ANA (`sinEstacionesAna`) estaciones de lluvia revisadas
      *    (`coberturaLluvia`) o la red hidrometrica de SENAMHI toda en normal (`senamhiCubre`). Si las alertas no se
@@ -826,12 +1088,13 @@ object Semaforo {
         fuentesCaidas: Boolean = false,
         senamhiCubre: Boolean = false,
         esperando: Boolean = false,
+        nivelAlerta: (AlertaActual) -> Nivel = Alertas::nivelEnZona,
     ): Nivel {
         val lluviaCuenta = coberturaRios != null && sinEstacionesAna && coberturaLluvia > 0
         val cubierta = (coberturaRios ?: 0) > 0 || lluviaCuenta || senamhiCubre
         val local = when {
             alertasZona == null -> Nivel.SIN_DATO
-            alertasZona.isNotEmpty() -> Alertas.nivelDeAlertas(alertasZona)
+            alertasZona.isNotEmpty() -> Nivel.maximo(alertasZona.map(nivelAlerta))
             cubierta -> Nivel.NORMAL
             else -> Nivel.SIN_DATO
         }
@@ -873,9 +1136,19 @@ object Semaforo {
         return if (senales == null && aporte == Nivel.NORMAL) Nivel.SIN_DATO else aporte
     }
 
-    /** "Río Mashcón: aviso hidrológico naranja de SENAMHI para el río." con la senal mas alta de su zona. */
-    private fun fraseVigilado(nombre: String, zona: EstadoZona): String? {
-        val s = zona.senales.firstOrNull() ?: return null
+    /**
+     * "Río Mashcón: aviso hidrológico naranja de SENAMHI para el río." con la senal mas alta de su zona (`cuenta`, ya acotada
+     * por la distancia a su estacion). Si la estacion queda a mas de RADIO_LOCAL_KM (`km`) y su alerta o emergencia de ANA
+     * quedo en "atentos", lo dice con las palabras de la web (zonaAhora.js titularCorto, paso 5): "Río Mashcón: está en
+     * alerta en Mashcón (a 74 km), según ANA." (`zona`: la de su estacion, sin acotar).
+     */
+    private fun fraseVigilado(nombre: String, zona: EstadoZona, cuenta: EstadoZona, estacion: String?, km: Double?): String? {
+        val s = cuenta.senales.firstOrNull() ?: return null
+        val real = zona.senales.firstOrNull { it.clave == "ana" }?.nivel
+        if (km != null && km > RADIO_LOCAL_KM && s.clave == "ana" && estacion != null && (real == NivelZona.ALERTA || real == NivelZona.EMERGENCIA)) {
+            val que = if (real == NivelZona.EMERGENCIA) "emergencia" else "alerta"
+            return "${nombreRio(nombre)}: está en $que en $estacion (a ${Geo.distanciaTexto(km)}), según ANA."
+        }
         return "${nombreRio(nombre)}: ${s.titulo.replaceFirstChar { it.lowercase() }}."
     }
 
@@ -886,11 +1159,13 @@ object Semaforo {
 
     /**
      * Lo que un rio con trazo dice para la zona (zonaAhora.js estadoLocalTrazado, sin la geometria del rio):
-     *  - su estacion de ANA mas cercana al centro con nivel de alerta (Cauces.lecturaParaOrigen), a RADIO_LOCAL_KM o
-     *    menos, con su zona (Cauces.estadoZona: en alerta, en emergencia o cerca del nivel de alerta); una estacion mas
-     *    lejana no es la de tu tramo, pero si el rio pasa a LEJOS_KM o menos (`cerca`, que se mide solo si hace falta) su
-     *    alerta o emergencia cuenta como "aviso" y lo dice (zonaAhora.js acotarLejana: la misma regla con que ese rio
-     *    puede dar el medidor de Inicio, PrincipalZona.acotarLejana);
+     *  - su estacion de ANA mas cercana al centro con nivel de alerta (Cauces.lecturaParaOrigen entre todas sus lecturas,
+     *    midan hoy o no: la misma estacion del medidor de Inicio, PrincipalZona.trazado), a RADIO_LOCAL_KM o menos, con su
+     *    zona (Cauces.estadoZona: en alerta, en emergencia o cerca del nivel de alerta; una alerta vieja se dice con la
+     *    hora de su ultimo dato y una calma vieja no calma); una estacion mas lejana no es la de tu tramo, pero si el rio
+     *    pasa a LEJOS_KM o menos (`cerca`, que se mide solo si hace falta) su alerta o emergencia cuenta como "aviso" y lo
+     *    dice (zonaAhora.js acotarLejana: la misma regla con que ese rio puede dar el medidor de Inicio,
+     *    PrincipalZona.acotarLejana);
      *  - sus avisos hidrologicos de SENAMHI de tu tramo (`tramo`, AvisosHidro.separar; zonaAhora.js estadoLocalTrazado):
      *    el de su estacion a RADIO_LOCAL_KM o menos (o de un rio corto que pasa por tu zona) con su color; uno que no se
      *    pudo ubicar y puede ser de tu tramo, a lo mas "aviso", diciendolo (conAvisosSinUbicar); los de otro tramo no
@@ -917,18 +1192,19 @@ object Semaforo {
     }
 
     /**
-     * La estacion de ANA del rio mas cercana al centro con nivel de alerta (entre las que midieron en la ventana, 30 h o
-     * 3 h con ANA atrasada; si ninguna, entre las ultimas conocidas: una alerta vieja se dice con su hora), si queda a
-     * RADIO_LOCAL_KM o menos y su zona dice algo (aviso o mas). Mas lejos, solo si el rio pasa a LEJOS_KM o menos
-     * (`cerca`) y la estacion esta en alerta o emergencia: "aviso", con las palabras de la web (zonaAhora.js titularCorto,
-     * paso 5): "Río Chicama: está en alerta en Sauzal (a 65 km), según ANA."
+     * La estacion de ANA del rio que decide su nivel en tu zona: la mas cercana al centro con nivel de alerta entre todas
+     * sus lecturas (Cauces.lecturaParaOrigen, midan hoy o no), la misma del medidor de Inicio (PrincipalZona.trazado; la
+     * web: estadoLocalTrazado), con su zona en la ventana de la zona (30 h, o 3 h con ANA atrasada). A RADIO_LOCAL_KM o
+     * menos, si su zona dice algo (aviso o mas): una alerta vieja se dice con la hora de su ultimo dato ("Último dato de ANA
+     * del 16 dic 14:00; puede haber cambiado.", zonaAhora.js titularCorto, paso 1) y una calma vieja (o sin valor) no dice
+     * nada, ni deja que otra estacion del rio hable por ella. Mas lejos, solo si el rio pasa a LEJOS_KM o menos (`cerca`) y
+     * la estacion esta en alerta o emergencia: "aviso", con las palabras de la web (zonaAhora.js titularCorto, paso 5):
+     * "Río Chicama: está en alerta en Sauzal (a 65 km), según ANA."
      */
     private fun anaCercana(
         nombre: String, lecturas: List<CaudalActual>, centro: Coord, ahoraMs: Long, ventanaMs: Long, cerca: () -> Boolean,
     ): AporteRio? {
-        val conValor = lecturas.filter { it.valor != null }
-        val base = conValor.filter { Cauces.medicionAlDia(it, ahoraMs, ventanaMs) }.ifEmpty { conValor }
-        val cercana = Cauces.lecturaParaOrigen(base, centro.lat, centro.lon) ?: return null
+        val cercana = Cauces.lecturaParaOrigen(lecturas, centro.lat, centro.lon) ?: return null
         val zona = Cauces.estadoZona(cercana.lectura, ahoraMs = ahoraMs, ventanaMs = ventanaMs)
         if (cercana.km > RADIO_LOCAL_KM) {
             val real = when (zona.nivel) {
@@ -937,33 +1213,61 @@ object Semaforo {
                 else -> return null
             }
             if (!cerca()) return null
-            return AporteRio(Nivel.AVISO, "$nombre: está en $real en ${cercana.lectura.estacion} (a ${Geo.distanciaTexto(cercana.km)}), según ANA.")
+            return AporteRio(
+                Nivel.AVISO, "$nombre: está en $real en ${cercana.lectura.estacion} (a ${Geo.distanciaTexto(cercana.km)}), según ANA.",
+                estacion = cercana.lectura.estacion,
+            )
         }
         val nivel = aporteRio(zona)
         if (nivel.orden > Nivel.AVISO.orden) return null
         val s = zona.senales.firstOrNull() ?: return null
-        return AporteRio(nivel, "$nombre: ${s.titulo.replaceFirstChar { it.lowercase() }}, en ${cercana.lectura.estacion}, a ${Geo.distanciaTexto(cercana.km)}.")
+        return AporteRio(
+            nivel,
+            "$nombre: ${s.titulo.replaceFirstChar { it.lowercase() }}, en ${cercana.lectura.estacion}, a ${Geo.distanciaTexto(cercana.km)}." +
+                ultimoDato(zona, s, ahoraMs),
+            estacion = cercana.lectura.estacion,
+        )
+    }
+
+    /**
+     * " Último dato de ANA del 16 dic 14:00; puede haber cambiado." si la senal que se dice es de ANA y su lectura no es de la
+     * ventana de la zona (zonaAhora.js titularCorto, paso 1, con la senal `vieja`): lo ultimo que se sabe del rio sigue
+     * avisando, con de cuando es. "" si no.
+     */
+    private fun ultimoDato(zona: EstadoZona, s: SenalZona, ahoraMs: Long): String {
+        val ms = zona.lecturaMs
+        if (s.clave != "ana" || zona.medicionAlDia || ms == null) return ""
+        return " Último dato de ANA ${Tiempo.deCuando(ms, ahoraMs)}; puede haber cambiado."
     }
 
     /**
      * Lo que la estacion suelta del medidor (PrincipalZona.suelta) suma a la zona: su zona si dice algo (aviso o mas), con
-     * su estacion y a cuanto queda, como la de un rio con trazo: "Lago Titicaca: el río pasó su nivel de alerta (ANA), en
-     * Puno, a 3,2 km.". null si no dice nada.
+     * su estacion y a cuanto queda, como la de un rio con trazo, nombrando al rio o al lago como sujeto, como el titular de
+     * la web (zonaAhora.js titularCorto con elRio): "El lago Titicaca pasó su nivel de alerta (ANA), en Muelle Enafer, a
+     * 750 m."; sin rio, "La estación X pasó su nivel de alerta (ANA), a 2 km.". Una alerta vieja, con la hora de su ultimo
+     * dato. null si no dice nada.
      */
-    private fun aporteDeSuelta(s: RioMedidor): AporteRio? {
+    private fun aporteDeSuelta(s: RioMedidor, ahoraMs: Long): AporteRio? {
         val nivel = aporteRio(s.estado)
         if (nivel.orden > Nivel.AVISO.orden) return null
         val senal = s.estado.senales.firstOrNull() ?: return null
-        val donde = s.estacion?.takeIf { it != s.nombre }?.let { ", en $it" } ?: ""
+        val sujeto = if (s.rioAna != null) elRio(s.nombre).replaceFirstChar { it.uppercase() } else "La estación ${s.nombre}"
+        // las senales de ANA hablan del rio ("El río pasó su nivel de alerta (ANA)"): el sujeto ya lo nombra
+        val que = if (senal.titulo.startsWith(EL_RIO)) senal.titulo.removePrefix(EL_RIO) else ": ${senal.titulo.replaceFirstChar { it.lowercase() }}"
+        val donde = s.estacion?.takeIf { s.rioAna != null && it != s.nombre }?.let { ", en $it" } ?: ""
         val km = s.km?.let { ", a ${Geo.distanciaTexto(it)}" } ?: ""
-        return AporteRio(nivel, "${s.nombre}: ${senal.titulo.replaceFirstChar { it.lowercase() }}$donde$km.")
+        val frase = if (que.startsWith(":")) "$sujeto$que$donde$km." else "$sujeto $que$donde$km."
+        return AporteRio(nivel, frase + ultimoDato(s.estado, senal, ahoraMs), estacion = s.estacion)
     }
+
+    private const val EL_RIO = "El río "
 
     /**
      * El aviso hidrologico de tu tramo que mas sube (null si ninguno): el de su estacion a RADIO_LOCAL_KM o menos, con
      * donde queda ("Río Crisnejas: aviso hidrológico naranja de SENAMHI N.º 900, en San Marcos, a 24 km."), o uno que no
-     * se pudo ubicar, a lo mas "aviso" (un rojo tampoco da emergencia): "SIFEC no pudo ubicar la estación Cacao de este
-     * aviso: puede ser de tu tramo." (zonaAhora.js conAvisosSinUbicar). A igual nivel, el ubicado.
+     * se pudo ubicar, a lo mas "aviso" (un rojo tampoco da emergencia): "Río Huayllabamba: aviso hidrológico amarillo de
+     * SENAMHI N.º 1949 en Cacao; SIFEC no pudo ubicar su estación.", con la estacion que dice el aviso, como el titular de la
+     * web, y en el detalle "puede ser de tu tramo" (zonaAhora.js conAvisosSinUbicar). A igual nivel, el ubicado.
      */
     private fun hidroDelTramo(nombre: String, t: AvisosTramo, ahoraMs: Long): AporteRio? {
         val local = Cauces.hidroVigente(t.locales.map { it.aviso }, ahoraMs)?.let { h ->
@@ -971,25 +1275,33 @@ object Semaforo {
             val nivel = Nivel.deZona(h.nivel)
             if (u.km != null && u.nombre != null) {
                 val km = Geo.distanciaTexto(u.km)
-                AporteRio(nivel, "$nombre: ${textoAviso(h)}, en ${u.nombre}, a $km.", "La estación del aviso, ${u.nombre}, queda a $km.")
+                AporteRio(
+                    nivel, "$nombre: ${textoAviso(h)}, en ${u.nombre}, a $km.", "La estación del aviso, ${u.nombre}, queda a $km.",
+                    aviso = h.aviso.numero,
+                )
             } else {
-                AporteRio(nivel, "$nombre: ${textoAviso(h)}.")
+                AporteRio(nivel, "$nombre: ${textoAviso(h, u.nombre)}.", aviso = h.aviso.numero)
             }
         }
         val sinUbicar = Cauces.hidroVigente(t.sinUbicar.map { it.aviso }, ahoraMs)?.let { h ->
             val u = t.sinUbicar.first { it.aviso === h.aviso }
             AporteRio(
-                Nivel.AVISO, "$nombre: ${textoAviso(h)}; SIFEC no pudo ubicar su estación.",
+                Nivel.AVISO, "$nombre: ${textoAviso(h, u.nombre)}; SIFEC no pudo ubicar su estación.",
                 "SIFEC no pudo ubicar la estación${u.nombre?.let { " $it" } ?: ""} de este aviso: puede ser de tu tramo.",
+                aviso = h.aviso.numero,
             )
         }
         return listOfNotNull(local, sinUbicar).minByOrNull { it.nivel?.orden ?: Int.MAX_VALUE }
     }
 
-    /** "aviso hidrológico naranja de SENAMHI N.º 900" (y "; no indica si es crecida o descenso" si SENAMHI no lo dice). */
-    private fun textoAviso(h: HidroVigente): String =
+    /**
+     * "aviso hidrológico naranja de SENAMHI N.º 900" (y "; no indica si es crecida o descenso" si SENAMHI no lo dice); con
+     * `en`, la estacion que nombra el aviso: "... N.º 1949 en Cacao".
+     */
+    private fun textoAviso(h: HidroVigente, en: String? = null): String =
         "aviso hidrológico ${Cauces.colorAviso(h.aviso.nivel) ?: ""} de SENAMHI".replace("  ", " ") +
-            (h.aviso.numero?.let { " N.º $it" } ?: "") + (if (h.indeterminado) "; no indica si es crecida o descenso" else "")
+            (h.aviso.numero?.let { " N.º $it" } ?: "") + (en?.takeIf { it.isNotBlank() }?.let { " en $it" } ?: "") +
+            (if (h.indeterminado) "; no indica si es crecida o descenso" else "")
 
     /** "Río Mashcón" (sin duplicar "Río"; "Quebrada Ingenio" queda igual). */
     fun nombreRio(nombre: String): String {
@@ -1022,24 +1334,29 @@ object Semaforo {
      * Frase de reglas para la zona cuando no sirve el titular (lib/zonaAhora.js, la parte local): que dicen las alertas
      * del departamento o, sin alertas, que revisa SIFEC alli. "No hay avisos de SENAMHI" solo si el lector de avisos
      * leyo todo en su ultima vuelta (latido 'avisos'); si fallo, se dice desde cuando; si no se sabe, no se afirma.
-     * Nunca afirma calma sin cobertura, y dice por que no la hay (rios sin leer, ANA sin enviar, solo nivel bajo...).
+     * Nunca afirma calma sin cobertura, y dice por que no la hay (rios sin leer, ANA sin enviar, solo nivel bajo, el rio del
+     * medidor sin medir...).
      */
     fun fraseZona(z: ZonaAhora): String {
         val d = z.departamento
-        val alertas = z.alertasZona ?: return "No se pudieron leer las alertas oficiales de $d."
+        if (z.alertasZona == null) return "No se pudieron leer las alertas oficiales de $d."
         val fallaAvisos = Salud.textoFalla(z.salud, "avisos", z.ahoraMs)
         val fallaHidro = if (z.conRios) Salud.textoFalla(z.salud, "rios", z.ahoraMs) else null
-        Alertas.describir(alertas, d)?.let { return listOfNotNull("En $d: $it.", fallaAvisos, fallaHidro).joinToString(" ") }
+        fraseAlertas(z)?.let { return listOfNotNull(it, fallaAvisos, fallaHidro).joinToString(" ") }
         // lo que aun se consulta (los trazos, la tabla de estaciones para ubicar un aviso hidrologico): mientras, nada de calma
         z.consultando?.let { if (z.nivel == Nivel.SIN_DATO) return listOfNotNull(fallaAvisos, fallaHidro, it).joinToString(" ") }
+        // el rio del medidor sin una medicion que valga: es lo que falta, aunque el resto del departamento este medido
+        z.rioSinMedir?.let { return listOfNotNull(fallaAvisos, fallaHidro, "${textoSinMedir(it, z.ahoraMs)}.").joinToString(" ") }
         // sin poder confirmar los avisos de SENAMHI no se dice "no hay avisos": lo que fallo y lo que se sabe de los rios
         if (!z.avisosConfirmados) return listOfNotNull(fallaAvisos, fallaHidro, fraseRios(z)).joinToString(" ")
-        val sinAvisos = "En $d no hay avisos de SENAMHI por lluvias"
+        // con un aviso por lluvias que empieza en los proximos dias en el departamento, de los que rigen ahora (zonaAhora.js
+        // hayProximo: la tarjeta lo dice aparte, "SENAMHI prevé lluvias de nivel ...")
+        val sinAvisos = "En $d no hay avisos de SENAMHI por lluvias" + if (z.proximaDepto) " vigentes ahora" else ""
         // con un aviso hidrologico de otro tramo en un rio que cuenta, la calma habla solo de los avisos por lluvias de aqui
-        // (zonaAhora.js hidroOtroTramo); con uno de tu rio que todavia no rige, de los que rigen ahora
+        // (zonaAhora.js hidroOtroTramo); con uno de tu rio o uno por lluvias que todavia no rigen, de los que rigen ahora
         val ningunAviso = when {
             z.hidroOtroTramo -> "no hay avisos de SENAMHI por lluvias aquí"
-            z.proximoTuRio != null -> "no hay avisos de SENAMHI vigentes ahora"
+            z.proximoTuRio != null || z.proximaDepto -> "no hay avisos de SENAMHI vigentes ahora"
             else -> "no hay avisos de SENAMHI"
         }
         // la red hidrometrica de SENAMHI hace las veces de ANA: la calma de la web (zonaAhora.js titularCorto), con la
@@ -1074,6 +1391,80 @@ object Semaforo {
             else -> "$sinAvisos, pero ${problemaRios(z)}: no se puede decir que los ríos estén normales."
         }
         return listOfNotNull(frase, fallaHidro).joinToString(" ")
+    }
+
+    /**
+     * Lo que dicen las alertas del departamento, sin las que `sin` deja fuera; null si no queda ninguna. Un rio de ANA en
+     * alerta cuya estacion queda lejos de tu zona no es tu rio: se dice aparte, con su estacion y a cuanto queda (zonaAhora.js
+     * titularCorto, paso 5b: "Atentos en Cajamarca: el río Mashcon está en alerta en Mashcón (a 166 km), según ANA."); con
+     * otras alertas, despues de ellas. `bajoTuRio`: va debajo de la frase de tu rio, sin repetir "Atentos en ...".
+     */
+    private fun fraseAlertas(z: ZonaAhora, bajoTuRio: Boolean = false, sin: (AlertaActual) -> Boolean = { false }): String? {
+        val d = z.departamento
+        val alertas = z.alertasZona.orEmpty().filterNot(sin)
+        val lejanos = z.riosLejanos.filterNot { sin(it.fila) }
+        val lejos = rioLejos(lejanos)?.let { textoRioLejos(it) }
+        val aparte = lejos?.let { "${it.replaceFirstChar { c -> c.uppercase() }}." }
+        val aqui = if (lejanos.isEmpty()) alertas else alertas.filter { a -> lejanos.none { it.fila == a } }
+        val cerca = Alertas.describir(aqui, d) { z.nivelEnZona(it) }?.let { "En $d: $it." }
+        return when {
+            cerca != null -> listOfNotNull(cerca, aparte).joinToString(" ")
+            bajoTuRio -> aparte
+            else -> lejos?.let { "Atentos en $d: $it." }
+        }
+    }
+
+    /**
+     * Lo que va debajo de la frase de tu rio cuando ella encabeza la tarjeta (`aporte`): las demas alertas del departamento,
+     * sin la fila que ya dice (la misma estacion de ANA o el mismo aviso hidrologico), y los lectores de SENAMHI que fallaron.
+     * null si no queda nada que agregar. Sin alertas, o sin poder leerlas, lo que se sabe de la zona (fraseZona).
+     */
+    fun detalleAlertas(z: ZonaAhora, aporte: AporteRio): String? {
+        if (z.alertasZona.isNullOrEmpty()) return fraseZona(z)
+        val fallaHidro = if (z.conRios) Salud.textoFalla(z.salud, "rios", z.ahoraMs) else null
+        return listOfNotNull(fraseAlertas(z, bajoTuRio = true) { mismaAlerta(z, it, aporte) }, Salud.textoFalla(z.salud, "avisos", z.ahoraMs), fallaHidro)
+            .joinToString(" ").takeIf { it.isNotEmpty() }
+    }
+
+    /** La fila de alerta_actual dice lo mismo que la frase de tu rio: su estacion de ANA o su aviso hidrologico (por su numero). */
+    private fun mismaAlerta(z: ZonaAhora, a: AlertaActual, aporte: AporteRio): Boolean = when (a.tipo) {
+        "caudal" -> {
+            val estacion = z.filasRio.firstOrNull { it.fila == a }?.estacion ?: ESTACION_RIO.find(a.referencia.orEmpty())?.groupValues?.get(1) ?: a.referencia
+            aporte.estacion != null && Cauces.sinTildes(estacion) == Cauces.sinTildes(aporte.estacion)
+        }
+        "aviso_hidro" -> aporte.aviso != null && numeroHidro(a) == aporte.aviso
+        else -> false
+    }
+
+    /**
+     * "Sin medición de ANA del río Crisnejas desde el 16 dic" (sin saber de cuando es su ultima lectura, "Sin medición
+     * reciente de ANA del río Crisnejas"), sin punto final (zonaAhora.js titularCorto, "sin_medicion" con el rio principal).
+     */
+    private fun textoSinMedir(r: RioSinMedir, ahoraMs: Long): String =
+        r.ultimaMs?.let { "Sin medición de ANA ${r.de} ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: "Sin medición reciente de ANA ${r.de}"
+
+    /** De los rios de ANA lejanos, el que se dice: el de nivel mas alto y, entre iguales, el mas cercano (zonaAhora.js rioLejos). */
+    fun rioLejos(lejanos: List<FilaRioUbicada>): FilaRioUbicada? =
+        lejanos.minWithOrNull(compareBy<FilaRioUbicada>({ it.nivel.orden }, { it.km }))
+
+    /**
+     * Un rio de ANA en alerta lejos de tu zona, en palabras (zonaAhora.js: el titular del paso 5b y el chip rio_lejos): "el
+     * río Ucayali está en alerta en Requena (a 412 km), según ANA"; si la alerta la confirmaron telefonos con la app (su
+     * detalle lo dice), "..., según lo que teléfonos con la app SIFEC leyeron de ANA" (lib/lenguaje.js deTelefonos y
+     * SEGUN_TELEFONOS). Sin rio conocido, "la estación X está en alerta (a 80 km), según ANA". De un aviso hidrologico
+     * (ZonaAhora.hidrosLejanos, solo en el chip): "aviso hidrológico naranja de SENAMHI para el río Ucayali en Requena (a 412 km)".
+     */
+    fun textoRioLejos(r: FilaRioUbicada): String {
+        val que = if (r.nivel == Nivel.EMERGENCIA) "emergencia" else "alerta"
+        val km = Geo.distanciaTexto(r.km)
+        if (r.fila.tipo == "aviso_hidro") {
+            val para = r.rio?.let { " para ${elRio(it)}" } ?: ""
+            val en = if (r.estacion.isNotEmpty()) " en ${r.estacion}" else ""
+            return "aviso hidrológico ${Alertas.colorHidro(r.fila)} de SENAMHI$para$en (a $km)"
+        }
+        val segun = if (r.fila.detalle?.contains(DETALLE_TELEFONOS) == true) SEGUN_TELEFONOS else "según ANA"
+        return if (r.rio != null) "${elRio(r.rio)} está en $que en ${r.estacion} (a $km), $segun"
+        else "la estación ${r.estacion} está en $que (a $km), $segun"
     }
 
     /**
@@ -1203,6 +1594,8 @@ object Semaforo {
         if (z.conRios) Salud.textoFallaCorto(z.salud, "rios", z.ahoraMs)?.let { return it }
         // "consultando los avisos hidrológicos de SENAMHI"
         z.consultando?.let { return it.removeSuffix("…").replaceFirstChar { c -> c.lowercase() } }
+        // "sin medición de ANA del río Crisnejas desde el 16 dic"
+        z.rioSinMedir?.let { return textoSinMedir(it, z.ahoraMs).replaceFirstChar { c -> c.lowercase() } }
         return when (z.riosZona) {
             RiosZona.SIN_LEER -> "ríos de ANA sin leer"
             RiosZona.PENDIENTES -> "leyendo los ríos de ANA"

@@ -163,8 +163,9 @@ internal fun MedidorRioVista(m: MedidorInicio, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ultima_lectura_medidor"),
             )
         }
-        // el aviso hidrologico vigente de su rio y el que todavia no rige (zonaRio.js notaCuenca con conHidro), con su enlace
-        // (MedidorCaudal.jsx "Ver el aviso de SENAMHI"): sin color, no cambia el del medidor
+        // lo que pasa en su cuenca (zonaRio.js notaCuenca con conHidro): los avisos por lluvias, la lluvia medida, el aviso
+        // hidrologico vigente de su rio y el que todavia no rige, con el enlace del primero que lo tiene (MedidorCaudal.jsx
+        // "Ver el aviso de SENAMHI"): sin color, no cambia el del medidor
         m.cuenca?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("cuenca_medidor"))
             m.urlCuenca?.let { url ->

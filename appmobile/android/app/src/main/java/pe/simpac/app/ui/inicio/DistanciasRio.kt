@@ -121,6 +121,39 @@ object DistanciasRio {
         return RiosCerca(mejor, dentro.sortedBy { it.metros })
     }
 
+    /** El lado minimo de la caja de "tu y el rio", en grados: unos 300 m a cada lado (zonaAhora.js cajaTuYRio minLado). */
+    const val LADO_MINIMO = 0.0027
+
+    /**
+     * El vertice del cauce mas cercano a (lat, lon), con haversine (zonaAhora.js puntoCercanoDelCauce: para encuadrar "tu y
+     * el rio"); de unos poligonos, el de sus bordes. null sin cauce.
+     */
+    fun puntoCercanoDelCauce(lat: Double, lon: Double, g: Geometria?): Coord? {
+        val puntos: Sequence<Coord> = when (g) {
+            is Geometria.Lineas -> g.partes.asSequence().flatten()
+            is Geometria.Poligonos -> g.poligonos.asSequence().flatten().flatten()
+            is Geometria.Punto -> sequenceOf(g.punto)
+            null -> return null
+        }
+        return puntos.minByOrNull { Geo.distanciaKm(lat, lon, it.lat, it.lon) }
+    }
+
+    /**
+     * La caja que encuadra a la persona en (lat, lon) y el punto mas cercano del cauce (zonaAhora.js cajaTuYRio, la de "Ver
+     * el río en el mapa" de un rio del pais): un margen del 25 % y nunca menos de LADO_MINIMO de lado, asi sobre el rio
+     * igual se ve algo de el; no los 1700 km del Maranon. null sin cauce.
+     */
+    fun cajaTuYRio(lat: Double, lon: Double, g: Geometria?): Caja? {
+        val cerca = puntoCercanoDelCauce(lat, lon, g) ?: return null
+        val s = minOf(lat, cerca.lat)
+        val n = maxOf(lat, cerca.lat)
+        val o = minOf(lon, cerca.lon)
+        val e = maxOf(lon, cerca.lon)
+        val mLat = maxOf((n - s) * 0.25, (LADO_MINIMO - (n - s)) / 2, 0.0)
+        val mLon = maxOf((e - o) * 0.25, (LADO_MINIMO - (e - o)) / 2, 0.0)
+        return Caja(o - mLon, s - mLat, e + mLon, n + mLat)
+    }
+
     /** "río Mashcón" / "quebrada Ingenio" para ir dentro de una frase (zonaAhora.js nombreRio); sin nombre, "el río". */
     fun enFrase(nombre: String?): String =
         (nombre ?: "el río").trim().replace(PREFIJO) { it.value.lowercase() }

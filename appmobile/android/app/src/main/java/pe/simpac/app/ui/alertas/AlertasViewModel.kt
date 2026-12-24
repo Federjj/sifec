@@ -24,9 +24,11 @@ import pe.simpac.app.data.Latido
 import pe.simpac.app.data.Resultado
 import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.CaudalesAna
+import pe.simpac.app.dominio.Proximas
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.ui.CargaUnica
+import pe.simpac.app.ui.inicio.InicioViewModel
 
 data class EstadoAlertas(
     val cargando: Boolean = true,
@@ -58,6 +60,14 @@ data class EstadoAlertas(
     val anaTelefono: List<AlertaActual> = emptyList(),
     /** La linea de esa seccion (AnaDirecta.lineaFuente); null sin lectura del telefono en uso. */
     val lineaAnaTelefono: String? = null,
+    /**
+     * Los avisos de SENAMHI por lluvias que empiezan en los proximos dias, del pais (Repositorio.alertasProximas): van en su
+     * bloque "Próximos días" (proximos) y nunca en la lista, su resumen ni sus cuentas: todavia no rigen. null: aun no se
+     * leyeron, no se pudieron leer o la base no tiene esas columnas.
+     */
+    val proximas: List<AlertaActual>? = null,
+    /** Esa consulta fallo sin filas que mostrar: el bloque lo dice, con su "Reintentar" (conProximas). */
+    val falloProximas: Boolean = false,
 ) {
     /** Lo que se pudo revisar de los rios para un filtro: los del departamento en "Mi zona", los del pais si no. */
     fun revision(soloMiZona: Boolean): RevisionRios? =
@@ -73,6 +83,13 @@ data class EstadoAlertas(
     /** Las tarjetas de lo que leyo el telefono de ANA para un filtro (su seccion aparte), con las mismas reglas. */
     fun tarjetasTelefono(soloMiZona: Boolean): List<TarjetaAlertaVista> =
         TarjetasAlertas.tarjetas(anaTelefono, if (soloMiZona) departamento else null)
+
+    /**
+     * El bloque "Próximos días" de un filtro (ProximosDias.bloque), con la hora en que se leyo la lista (Proximas.corte): un
+     * aviso que empezo despues todavia no esta en ella y sigue aqui hasta que una recarga lo pase. null si no hay nada que decir.
+     */
+    fun proximos(soloMiZona: Boolean, ahoraMs: Long): BloqueProximos? =
+        ProximosDias.bloque(proximas, falloProximas, departamento, soloMiZona, Proximas.corte(obtenidoEn, ahoraMs))
 
     /** De donde habla la lista: "Piura (tu ubicación)", "Cajamarca" o "todo el país". */
     fun ambito(soloMiZona: Boolean): String = when {
@@ -91,9 +108,21 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var fuentes: FuentesRios? = null
     /** La ultima lectura de ANA desde el telefono: mientras llega la de una carga nueva, se publica con esta (mientrasLlega). */
     @Volatile private var ultimaAna: CaudalesAna? = null
+    /** Alertas a la vista (ON_START a ON_STOP): solo entonces se recarga sola. */
+    private val aLaVista = MutableStateFlow(false)
+    /** Cuando empezo la ultima carga: la recarga de 5 min cuenta desde ahi. */
+    @Volatile private var inicioUltimaCarga = 0L
 
     init {
         cargar()
+        // con Alertas a la vista se vuelve a leer cada 5 min, en silencio, y al volver a la pestana enseguida si la ultima carga
+        // empezo hace 5 min o mas (como Inicio; la web vuelve a pedir lo vencido al abrir la pagina): lo que empezo mientras
+        // tanto pasa de "Próximos días" a la lista
+        viewModelScope.launch {
+            InicioViewModel.recargarMientrasSeVe(aLaVista, { inicioUltimaCarga }, System::currentTimeMillis) {
+                if (!carga.activa) cargar(silenciosa = true)
+            }
+        }
         // "Mi zona" es la zona efectiva de Ajustes (android3): con "Usar mi ubicacion", el departamento donde el GPS ubico
         // el telefono (Inicio lo guarda); si no, el elegido. Es la misma zona del tema de FCM y de Inicio, y se sigue en
         // vivo: si cambia, el filtro cambia sin volver a pedir nada (las alertas son las del pais; el filtro es local).
@@ -118,18 +147,37 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
      * dejan dos cargas compitiendo; la reemplazada no escribe (ensureActive) ni se toma como error (la cancelacion se
      * vuelve a lanzar). Con la lista ya en pantalla un fallo la conserva y la pantalla lo avisa abajo. La lista del servidor
      * no espera a ANA: si hace falta leerla desde el telefono, se publica primero con la lectura anterior (o sin ella) y
-     * despues, al llegar, con la nueva (como Inicio).
+     * despues, al llegar, con la nueva (como Inicio). Los avisos por lluvias de los proximos dias (Repositorio.alertasProximas)
+     * se leen aparte, sin frenar la lista ni contar en ella, para el bloque "Próximos días" (conProximas).
      */
-    fun cargar() {
+    fun cargar() = cargar(silenciosa = false)
+
+    /** AlertasScreen avisa si Alertas se ve (ON_START) o no (ON_STOP): solo a la vista se recarga sola. */
+    fun visible(si: Boolean) { aLaVista.value = si }
+
+    /**
+     * Una carga. `silenciosa`: la que se hace sola a la vista; no marca "cargando" (ni esqueleto ni la rueda de tirar para
+     * actualizar) y, si falla, queda lo que se veia sin aviso: la persona no la pidio.
+     */
+    private fun cargar(silenciosa: Boolean) {
+        inicioUltimaCarga = System.currentTimeMillis()
         carga.lanzar {
-            _estado.value = _estado.value.copy(cargando = true, error = null)
+            if (!silenciosa) _estado.value = _estado.value.copy(cargando = true, error = null)
+            // los avisos por lluvias que empiezan en los proximos dias van aparte: no frenan la lista ni la tumban si fallan
+            // (si fallan, quedan los que se veian: conProximas); una carga reemplazada tampoco los escribe
+            launch {
+                val leidas = opcional { contenedor.repositorio.alertasProximas() }
+                ensureActive()
+                _estado.update { e -> conProximas(e, leidas) }
+            }
             try {
                 val repo = contenedor.repositorio
                 // los caudales de ANA y los latidos dicen si se pudo revisar lo que la lista vacia niega (la web:
                 // lib/vacioAlertas.js); su fallo no tumba la lista
                 val (r, fuentes) = coroutineScope {
                     val tCaudales = async { opcional { repo.caudales() } }
-                    val tLatidos = async { opcional { repo.latidos() } }
+                    // la consulta de todos los latidos (la misma de Inicio y el mapa: una sola clave de copia); los de la zona
+                    val tLatidos = async { opcional { Salud.latidosDe(repo.latidos(), Salud.SERVICIOS) } }
                     val r = repo.alertas()
                     r to (tCaudales.await() to tLatidos.await())
                 }
@@ -150,12 +198,12 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
                     // una anterior (la primera carga del proceso), los rios quedan por revisar hasta que llegue la del telefono
                     // ("Revisando los ríos…"): con solo caudal_actual se diria que no se pudieron revisar
                     val previa = if (tAna != null && caudales != null) AnaDirecta.mientrasLlega(caudales.dato, ultimaAna) else null
-                    publicarCarga(r, caudales, latidos, previa, respaldo, paisLeido, anaEnCamino = tAna != null && previa == null)
-                    // despues, al llegar la lectura nueva
+                    publicarCarga(r, caudales, latidos, previa, respaldo, paisLeido, anaEnCamino = anaEnCamino(tAna != null, previa))
+                    // despues, al llegar la lectura nueva: ya no hay nada en camino
                     if (tAna != null) {
                         val ana = tAna.await()
                         ultimaAna = ana
-                        publicarCarga(r, caudales, latidos, ana, respaldo, paisLeido)
+                        publicarCarga(r, caudales, latidos, ana, respaldo, paisLeido, anaEnCamino = false)
                     }
                 }
             } catch (e: CancellationException) {
@@ -163,6 +211,7 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 ensureActive()
                 ErrorConsulta.registrar("alertas", e)
+                if (silenciosa) return@lanzar
                 val base = if (_estado.value.cargadas) "No se pudieron actualizar las alertas." else "No se pudieron leer las alertas."
                 _estado.value = _estado.value.copy(cargando = false, error = ErrorConsulta.paraPersona(e, base))
             }
@@ -177,7 +226,7 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun publicarCarga(
         r: Resultado<List<AlertaActual>>, caudales: Resultado<List<CaudalActual>>?, latidos: Resultado<List<Latido>>?, ana: CaudalesAna?,
-        respaldo: Long?, paisLeido: Boolean, anaEnCamino: Boolean = false,
+        respaldo: Long?, paisLeido: Boolean, anaEnCamino: Boolean,
     ) {
         val ahora = System.currentTimeMillis()
         val f = fuentesRios(caudales, latidos, ana, respaldo, paisLeido)
@@ -224,6 +273,23 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         /**
+         * Si la lista del servidor se publica con la lectura de ANA del telefono en camino y sin una anterior con que
+         * publicarla (`previa`, AnaDirecta.mientrasLlega): entonces los rios quedan por revisar ("Revisando los ríos…") en
+         * lugar de decir que no se pudieron revisar. `pedida`: el telefono esta leyendo ANA (el servidor no la tiene al dia).
+         * Con una anterior, la lista sale con ella; al llegar la nueva, nada queda en camino.
+         */
+        internal fun anaEnCamino(pedida: Boolean, previa: CaudalesAna?): Boolean = pedida && previa == null
+
+        /**
+         * Lo que queda en pantalla con la consulta de los avisos de los proximos dias (`leidas`; null si fallo): las filas
+         * nuevas (null si la base no tiene esas columnas: en silencio, como la web) o, si fallo, las que se veian; sin
+         * ninguna que mostrar, el bloque dice que no se pudo consultar (pages/Alertas.jsx: p.proximas == null con su error).
+         */
+        internal fun conProximas(actual: EstadoAlertas, leidas: Resultado<List<AlertaActual>?>?): EstadoAlertas =
+            if (leidas != null) actual.copy(proximas = leidas.dato, falloProximas = false)
+            else actual.copy(falloProximas = actual.proximas == null)
+
+        /**
          * Lo que revisa los rios de ANA (VacioAlertas.revisionRios) con lo que trajo una carga: con lo que leyo el telefono
          * (`ana`), la union de caudales y el latido del telefono, las mismas reglas que Inicio. `respaldo`: la ultima lectura
          * del historial del pais (si hacia falta); `respaldoPaisLeido` false si hacia falta y su consulta fallo.
@@ -246,13 +312,14 @@ class AlertasViewModel(app: Application) : AndroidViewModel(app) {
          */
         internal fun conCarga(
             actual: EstadoAlertas, alertas: Resultado<List<AlertaActual>>, f: FuentesRios, latidos: Resultado<List<Latido>>?, ana: CaudalesAna?,
-            respaldo: Long?, riosZona: Pair<String, RevisionRios>?, ahora: Long, anaEnCamino: Boolean = false,
+            respaldo: Long?, riosZona: Pair<String, RevisionRios>?, ahora: Long, anaEnCamino: Boolean,
         ): EstadoAlertas {
             val telefono = if (ana != null && ana.enUso) {
                 AnaDirecta.alertas(ana.conAlertas).filterNot { a -> Tiempo.parsearMs(a.hasta)?.let { it < ahora } == true }
             } else emptyList()
             return actual.copy(
-                cargando = false, todas = AnaDirecta.sinReleidas(alertas.dato, ana), obtenidoEn = alertas.obtenidoEn, deCache = alertas.deCache,
+                cargando = false, error = null, todas = AnaDirecta.sinReleidas(alertas.dato, ana), obtenidoEn = alertas.obtenidoEn,
+                deCache = alertas.deCache,
                 cargadas = true, rios = if (anaEnCamino) null else VacioAlertas.revisionRios(f, ahora),
                 riosZona = if (anaEnCamino) null else riosZona ?: actual.riosZona,
                 fallaAvisos = VacioAlertas.fallaAvisos(latidos?.dato, latidos?.obtenidoEn, ahora),

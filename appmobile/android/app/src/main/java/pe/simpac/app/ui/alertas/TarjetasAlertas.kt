@@ -141,6 +141,12 @@ object TarjetasAlertas {
         else -> "$oficiales alertas y avisos oficiales en $ambito"
     }
 
+    // compiladas una vez: titulo corre por cada tarjeta, tambien las de "Próximos días"
+    private val NUMERO = Regex("\\d+")
+    private val NUMERO_HIDRO = Regex("N\\s*\\.?\\s*[º°]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+    /** "Chilete (Jequetepeque)": la estacion y su rio. */
+    private val ESTACION_RIO = Regex("^(.*?)\\s*\\((.*)\\)\\s*$")
+
     /**
      * Titulo en lenguaje claro (lib/alertas.js tituloAlerta): "Aviso de SENAMHI por lluvia en las próximas 24 horas",
      * "Aviso N.º 522 de SENAMHI", "Aviso hidrológico N.º 1935 de SENAMHI · río Pachitea" (la referencia del worker es
@@ -152,16 +158,16 @@ object TarjetasAlertas {
         return when (a.tipo) {
             "aviso" -> when {
                 ref == REFERENCIA_LLUVIA_24H -> "Aviso de SENAMHI por lluvia en las próximas 24 horas"
-                else -> Regex("\\d+").find(ref)?.let { "Aviso N.º ${it.value} de SENAMHI" } ?: "Aviso de SENAMHI"
+                else -> NUMERO.find(ref)?.let { "Aviso N.º ${it.value} de SENAMHI" } ?: "Aviso de SENAMHI"
             }
             "aviso_hidro" -> {
-                val numero = (Regex("N\\s*\\.?\\s*[º°]\\s*(\\d+)", RegexOption.IGNORE_CASE).find(ref) ?: Regex("(\\d+)").find(ref))?.groupValues?.get(1)
+                val numero = NUMERO_HIDRO.find(ref)?.groupValues?.get(1) ?: NUMERO.find(ref)?.value
                 val base = if (numero != null) "Aviso hidrológico N.º $numero de SENAMHI" else "Aviso hidrológico de SENAMHI"
                 Alertas.rioDeHidro(a)?.let { "$base · río $it" } ?: base
             }
             "lluvia" -> Lluvia.nombre(ref.substringBefore('@')).let { if (it.isBlank()) "Estación de SENAMHI" else "Estación $it" }
             else -> {
-                val m = Regex("^(.*?)\\s*\\((.*)\\)\\s*$").find(ref)
+                val m = ESTACION_RIO.find(ref)
                 when {
                     m == null -> ref.ifBlank { "Alerta" }
                     m.groupValues[2].trim() == "Titicaca" -> "Lago Titicaca · estación ${m.groupValues[1].trim()}"

@@ -22,6 +22,7 @@ import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.LecturaAna
 import pe.simpac.app.dominio.ReporteAna
 import pe.simpac.app.dominio.Geo
+import pe.simpac.app.dominio.Proximas
 import pe.simpac.app.dominio.Quebrada
 import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.Salud
@@ -31,6 +32,7 @@ import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.dominio.TrazoRio
 import pe.simpac.app.dominio.UltimasLecturas
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalDate
 
 /**
@@ -89,6 +91,22 @@ class Repositorio(
 
         /** Lo que el medidor de Inicio lee de lectura_caudal (lib/consultasRio.js COLUMNAS). */
         private const val COLUMNAS_LECTURA = "estacion,rio,departamento,fecha,hora,valor,unidad,umbral_alerta,umbral_emergencia,tendencia,estado,lat,lon"
+
+        /** La copia de los avisos por lluvias que empiezan en los proximos dias (alertasProximas; tambien la lee CopiaInicio). */
+        const val CLAVE_PROXIMAS = "alertas_proximas"
+
+        /** El "code" de PostgREST de una columna que la base no tiene (lib/queries.js faltaColumna). */
+        const val FALTA_COLUMNA = "42703"
+
+        /** Lo que alertasProximas guarda en vez de las filas si la base no tiene sus columnas. */
+        private const val SIN_COLUMNA = "null"
+
+        /**
+         * Las filas de alertasProximas como las convierte el Repositorio desde la red o desde su copia en disco (CopiaInicio
+         * las lee con esto): null si la base no tenia sus columnas (SIN_COLUMNA).
+         */
+        fun filasProximas(cuerpo: String): List<AlertaActual>? =
+            if (cuerpo.trim() == SIN_COLUMNA) null else JsonSifec.decodeFromString(ListSerializer(AlertaActual.serializer()), cuerpo)
     }
 
     private suspend fun <T> consultar(clave: String, pedir: suspend () -> String, convertir: (String) -> T): Resultado<T> =
@@ -147,6 +165,33 @@ class Repositorio(
             "order" to "ts.desc", "limit" to "1000")) },
         { lista<AlertaActual>(it) },
     )
+
+    /**
+     * Los avisos de SENAMHI por lluvias que empiezan en los proximos Proximas.DIAS dias (lib/queries.js getAlertasProximas):
+     * las filas vigentes de la tabla alerta con `desde` despues de `ahoraMs` y hasta Proximas.DIAS dias despues (alerta_actual
+     * no muestra una fila antes de su `desde`), en el orden de la web (desde e id, por paginas), con el plazo de los avisos (5
+     * min) y su copia en disco. null si la base no tiene esas columnas (FALTA_COLUMNA: un esquema de antes del modelo por
+     * zona), como la web: no es una falla. Nunca suben el nivel de hoy (Proximas). Convertidas en `calculo` (Alertas la
+     * pide desde el hilo principal; un aviso con muchos departamentos y dias trae cientos de filas).
+     */
+    suspend fun alertasProximas(ahoraMs: Long = System.currentTimeMillis()): Resultado<List<AlertaActual>?> = withContext(calculo) {
+        consultarConPlazo(
+            CLAVE_PROXIMAS, TTL_AVISOS_MS,
+            {
+                try {
+                    porPaginas("alerta", mapOf(
+                        "select" to "tipo,referencia,zona,nivel,detalle,desde,hasta,cobertura,en_capital",
+                        "vigente" to "eq.true", "tipo" to "eq.aviso",
+                        "desde" to "gt.${Instant.ofEpochMilli(ahoraMs)}",
+                        "and" to "(desde.lte.${Instant.ofEpochMilli(ahoraMs + Proximas.DIAS * 24 * 60 * 60_000L)})",
+                        "order" to "desde,id"))
+                } catch (e: ErrorConsulta) {
+                    if (e.codigoBd == FALTA_COLUMNA) SIN_COLUMNA else throw e
+                }
+            },
+            { filasProximas(it) },
+        )
+    }
 
     /** Pronostico de las localidades dentro de la caja (hoy, manana y pasado). */
     suspend fun pronostico(caja: Caja): Resultado<List<PronosticoVigente>> = consultar(
@@ -819,12 +864,14 @@ class Repositorio(
     )
 
     /**
-     * Los latidos de las tareas que deciden lo que Inicio y el mapa pueden afirmar (Salud.SERVICIOS: avisos de SENAMHI,
-     * ingesta, relevo de ANA, pronostico y avisos hidrologicos), en una sola consulta; 5 min. Lo lee Semaforo.zona: con el lector de avisos
-     * caido no se dice "no hay avisos" y la zona no queda en "Normal".
+     * Los latidos de todas las tareas que lee la app (Salud.LATIDOS) en una sola consulta y con una sola clave de copia, la
+     * de CopiaInicio.Claves.latidos; 5 min. Inicio, Alertas y el mapa piden lo mismo: Inicio y Alertas se quedan con los de
+     * la zona (Salud.latidosDe con Salud.SERVICIOS: avisos de SENAMHI, ingesta, relevo de ANA, pronostico y avisos
+     * hidrologicos) y el mapa, ademas, con los de la nota de la capa de SENAMHI (HidroSenamhi.LATIDOS). Los de la zona los
+     * lee Semaforo.zona: con el lector de avisos caido no se dice "no hay avisos" y la zona no queda en "Normal".
      */
-    suspend fun latidos(servicios: List<String> = Salud.SERVICIOS): Resultado<List<Latido>> {
-        val nombres = servicios.sorted()
+    suspend fun latidos(): Resultado<List<Latido>> {
+        val nombres = Salud.LATIDOS.sorted()
         return consultarConPlazo(
             "latidos:${nombres.joinToString("|")}", TTL_AVISOS_MS,
             { supabase.get("latido", mapOf("select" to "servicio,ts,resumen", "servicio" to "in.(${nombres.joinToString(",")})", "limit" to "20")) },

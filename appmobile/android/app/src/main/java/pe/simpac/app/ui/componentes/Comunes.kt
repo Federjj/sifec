@@ -47,10 +47,11 @@ import pe.simpac.app.ui.Intents
  * (14 %, el relleno de siempre). El nombre va en el color de texto del tema: la tinta del nivel sobre su
  * propio fondo suave no llegaba a 4,5:1 (normal 4,1 y aviso 4,5 en claro; ninguna pasaba de 3,1 en
  * oscuro); asi da 13,9:1 o mas en claro y 11:1 o mas en oscuro. El color lo llevan el punto y el fondo; el
- * nivel lo dice el texto (nunca solo el color).
+ * nivel lo dice el texto (nunca solo el color). `texto`: otro rotulo para ese nivel, como el de un aviso de SENAMHI
+ * ("Aviso naranja", la insignia de la web con su etiqueta); por defecto, el nombre del nivel.
  */
 @Composable
-fun EtiquetaNivel(nivel: Nivel, modifier: Modifier = Modifier) {
+fun EtiquetaNivel(nivel: Nivel, modifier: Modifier = Modifier, texto: String = nivel.etiqueta) {
     val relleno = Color(nivel.fondo)
     Row(
         modifier = modifier
@@ -60,7 +61,7 @@ fun EtiquetaNivel(nivel: Nivel, modifier: Modifier = Modifier) {
     ) {
         Box(Modifier.size(8.dp).background(relleno, CircleShape))
         Spacer(Modifier.width(8.dp))
-        Text(nivel.etiqueta, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+        Text(texto, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
     }
 }
 

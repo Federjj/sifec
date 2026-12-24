@@ -41,7 +41,7 @@ class HojaRioSinLecturaTest {
         latidos = bien(emptyList()), hidro = bien(emptyList()), avisos = bien(emptyList()), caudales = bien(emptyList()),
         vigilados = bien(emptyList()), zonasVigilado = bien(emptyList()), senalesVigilado = bien(emptyList()), cauces = bien(cauces),
         senalesCauces = bien(listOf(RioCauceSenal("chunchuca", avisos_hidro = listOf(AVISO)))),
-        senamhiCauces = bien(listOf(RioCauceSenamhi("chunchuca"))), trazos = trazos,
+        senamhiCauces = bien(listOf(RioCauceSenamhi("chunchuca"))), trazos = trazos, latidosHidro = null,
     )
 
     @Test

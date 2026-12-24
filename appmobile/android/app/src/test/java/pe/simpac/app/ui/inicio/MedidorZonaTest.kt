@@ -234,7 +234,7 @@ class MedidorZonaTest {
         var pedidas = 0
         val trabajo = launch(start = CoroutineStart.UNDISPATCHED) {
             InicioViewModel.completarCon(
-                publicada, sinTrazos, null, null,
+                publicada, sinTrazos, null, null, null,
                 ultima = InicioViewModel.UltimaEnCamino(pedido.clave, consulta),
                 pedirUltima = { pedidas++; null },
             ) { aplicados.send(it); true }
@@ -259,7 +259,7 @@ class MedidorZonaTest {
         var veces = 0
         val cambio = launch(start = CoroutineStart.UNDISPATCHED) {
             InicioViewModel.completarCon(
-                conTrazos, trazos, null, null,
+                conTrazos, trazos, null, null, null,
                 ultima = InicioViewModel.UltimaEnCamino("Mashcón|Mashcon", primera),
                 pedirUltima = { if (veces++ == 0) InicioViewModel.UltimaEnCamino("rio:Cajamarca", segunda) else null },
             ) { otros.send(it); true }

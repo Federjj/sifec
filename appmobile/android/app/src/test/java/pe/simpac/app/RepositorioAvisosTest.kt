@@ -31,6 +31,8 @@ import pe.simpac.app.data.CacheDisco
 import pe.simpac.app.data.ClienteApi
 import pe.simpac.app.data.ClienteSupabase
 import pe.simpac.app.data.Repositorio
+import pe.simpac.app.dominio.HidroSenamhi
+import pe.simpac.app.dominio.Salud
 import pe.simpac.app.ui.inicio.CopiaInicio
 
 /**
@@ -383,6 +385,26 @@ class RepositorioAvisosTest {
             guardar(senales = 6 * minuto, caudales = 11 * minuto)
             leer(repositorio(s.base))
             assertEquals(listOf("aviso_vigente", "caudal_actual", "latido", "rio_cauce_senal"), s.pedidos.map { it.tabla }.sorted())
+        }
+    }
+
+    @Test
+    fun los_latidos_de_inicio_alertas_y_el_mapa_salen_de_una_sola_consulta() {
+        Servidor { "[]" }.use { s ->
+            val repo = repositorio(s.base)
+            // Inicio, Alertas y el mapa piden lo mismo: la segunda vez sale de la copia de 5 min, con la misma clave que la copia
+            // del arranque
+            runBlocking {
+                repo.latidos()
+                repo.latidos()
+            }
+            assertEquals(1, s.pedidos.size)
+            val p = s.pedidos.single()
+            assertEquals("latido", p.tabla)
+            // todos los que la app lee: los de la zona (Salud.SERVICIOS) y los de la nota de la capa de SENAMHI del mapa
+            assertEquals("in.(ana,avisos,hidrometria,ingesta,lluvia_nacional,pronostico,rios)", p.params["servicio"])
+            assertEquals(Salud.LATIDOS.toSet(), (Salud.SERVICIOS + HidroSenamhi.LATIDOS).toSet())
+            assertNotNull(runBlocking { CacheDisco(carpeta).leer(CopiaInicio.Claves.latidos()) })
         }
     }
 

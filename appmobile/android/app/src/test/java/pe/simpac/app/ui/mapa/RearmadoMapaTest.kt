@@ -46,6 +46,7 @@ class RearmadoMapaTest {
         hidro = bien(emptyList()), avisos = bien(emptyList()), caudales = bien(listOf(YONAN)), vigilados = bien(emptyList()),
         zonasVigilado = bien(emptyList()), senalesVigilado = bien(emptyList()), cauces = bien(listOf(JEQUETEPEQUE)),
         senalesCauces = bien(listOf(RioCauceSenal("jequetepeque"))), senamhiCauces = bien(listOf(RioCauceSenamhi("jequetepeque"))),
+        latidosHidro = null,
     )
 
     @Test

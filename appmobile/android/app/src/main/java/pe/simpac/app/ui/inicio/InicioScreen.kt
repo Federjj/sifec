@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Create
+import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LocationOn
@@ -101,7 +102,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import pe.simpac.app.dominio.Alertas
 import pe.simpac.app.dominio.Departamentos
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Pronostico
@@ -178,8 +178,8 @@ fun InicioScreen(irAlertas: () -> Unit, irReportar: () -> Unit, irMapa: (Encuadr
         irReportar = irReportar,
         seccionAcudir = { AcudirResumen(vmAcudir) },
         verRioEnMapa = {
-            val rio = estado.rioDestacado ?: estado.rios.firstOrNull()
-            irMapa(EncuadreMapa(rio?.rioAna, estado.centroLat, estado.centroLon))
+            // el rio mas cercano con su encuadre (ArmadoInicio.verRioDe): tu y el tramo mas cercano, o el cauce del vigilado
+            estado.verRio?.let { v -> irMapa(EncuadreMapa(v.rioAna, estado.centroLat, estado.centroLon, v.caja, v.zoomMax)) }
         },
         onAccionGps = { gps ->
             when (gps) {
@@ -564,7 +564,8 @@ private fun BotonesLlamar(principal: Boolean) {
 
 /**
  * "Tu zona ahora": el resumen de SIFEC si esta al dia y dice el mismo nivel que el disco; si no, la frase de reglas
- * (por que el disco dice lo que dice). Debajo, los chips de alertas y del rio, y los enlaces.
+ * (por que el disco dice lo que dice). Debajo, la nota de un corte de ANA, lo que SENAMHI preve para los proximos dias, los
+ * chips (cuantas alertas hay y lo que el texto no dice de los rios) y los enlaces.
  */
 @Composable
 private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit, huaicos: Boolean = false) {
@@ -599,9 +600,30 @@ private fun TarjetaZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMap
                 Spacer(Modifier.height(8.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("nota_ana"))
             }
+            // lo que SENAMHI preve para los proximos dias (TuZona.jsx): una linea con su calendario, sin color de nivel
+            estado.proxima?.let { LineaProxima(it) }
             Spacer(Modifier.height(12.dp))
             ChipsZona(estado, irAlertas, verRioEnMapa, huaicos)
         }
+    }
+}
+
+/**
+ * "SENAMHI prevé lluvias de nivel naranja el jueves 24 (rojo en parte de Cajamarca).": lo que viene, con un calendario en
+ * el color tenue del texto (la web: el icono CalendarClock) y sin color de nivel, porque todavia no rige.
+ */
+@Composable
+private fun LineaProxima(texto: String) {
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.testTag("proxima_zona")) {
+        Icon(
+            Icons.Outlined.DateRange,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp).size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(texto, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -636,10 +658,11 @@ private fun DetalleDesplegable(detalle: String) {
 }
 
 /**
- * Chips de la zona: cuantas alertas oficiales hay y el rio destacado (con cuando y donde se midio). Sin rio destacado,
- * lo que se sabe de los rios, diciendo de cuales (Rios.lineaSinDestacado: "ANA no envía mediciones del río Ichu (última:
- * ...)", "ANA no envía mediciones de los ríos Mashcón, Cajamarca y 15 más (última: ...)"; en un corte largo de ANA, "Sin
- * caudales de ANA de los ríos ..."), nunca "sin señales"; si no se pudieron leer, se dice.
+ * Chips de la zona (TuZona.jsx DetalleZona): cuantas alertas oficiales hay y lo que el texto de la zona no dice de los
+ * rios: otra estacion de tu rio (con un aviso hidrologico o en alerta), el aviso hidrologico de tu rio y un rio de ANA
+ * del departamento en alerta lejos de ti, cada uno con su color (la zona no sube por ellos). Debajo, la nota del rio del
+ * medidor sin medicion reciente (o que los rios no se pudieron leer) y los enlaces: las alertas, "Ver el río ... en el
+ * mapa" (el rio mas cercano, con su encuadre) y el proximo aviso hidrologico.
  */
 @Composable
 private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa: () -> Unit, huaicos: Boolean = false) {
@@ -647,19 +670,12 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
     val contexto = LocalContext.current
     val oscuro = temaOscuro()
     val chipAlertas: Pair<String, Nivel?>? = if (!estado.alertasLeidas) null else {
-        // el color es el nivel que la alerta pone en tu zona (Alertas.nivelEnZona, el del disco): un aviso hidrologico de
-        // otro tramo del departamento no pinta el chip de rojo
-        val peor = estado.alertasZona.filter { Alertas.esOficial(it) }.map { Alertas.nivelEnZona(it) }.minByOrNull { it.orden }
-        ArmadoInicio.chipAlertas(estado.alertasZona, estado.avisosSinLeer, huaicos) to peor
-    }
-    val r = estado.rioDestacado
-    val chipRio: Pair<String, Nivel>? = r?.let {
-        // con una senal de lluvia sobre la cuenca, el chip dice lo que mide ANA y la linea de abajo lo que puede pasar
-        val nombre = ArmadoInicio.nombreRio(it.nombre)
-        (if (it.cuenca != null && it.medicion != null) "$nombre · ${it.medicion}" else "$nombre: ${it.texto}") to it.nivelDestacar
+        // el color es el nivel que la alerta pone en tu zona (ZonaAhora.nivelEnZona, el del disco): un aviso hidrologico de
+        // otro tramo del departamento o un rio de ANA con su estacion lejos no pintan el chip de rojo
+        ArmadoInicio.chipAlertas(estado.alertasZona, estado.avisosSinLeer, huaicos) to estado.colorAlertas
     }
     val hayAlertas = estado.alertasLeidas && estado.alertasZona.isNotEmpty()
-    val hayRios = estado.rios.isNotEmpty()
+    val verRio = estado.verRio
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (chipAlertas != null) {
@@ -669,48 +685,30 @@ private fun ChipsZona(estado: EstadoInicio, irAlertas: () -> Unit, verRioEnMapa:
             } else if (!estado.cargando) {
                 ChipZona("No se pudieron leer las alertas oficiales", Modifier.testTag("chip_alertas"))
             }
-            if (chipRio != null) {
-                AnimatedContent(targetState = chipRio, transitionSpec = { fundido() }, label = "chipRio") { (texto, nivel) ->
-                    ChipZona(texto, Modifier.testTag("chip_rio"), color = tintaNivel(nivel, oscuro), maxLines = 2)
-                }
-            }
-            // un aviso hidrologico de otro tramo de tu rio: con el color del aviso, pero la zona no sube (zonaAhora.js
+            // otra estacion de tu rio, con un aviso hidrologico o en alerta: con su color, pero la zona no sube (zonaAhora.js
             // chipOtraEstacion)
             estado.otraEstacion?.let { o -> ChipZona(o.texto, Modifier.testTag("chip_otra_estacion"), color = tintaNivel(o.nivel, oscuro), maxLines = 2) }
+            // el aviso hidrologico de tu rio cuando el texto habla de otra cosa: un aviso oficial nunca queda escondido
+            estado.hidroTuRio?.let { h -> ChipZona(h.texto, Modifier.testTag("chip_hidro"), color = tintaNivel(h.nivel, oscuro), maxLines = 2) }
+            // un rio de ANA del departamento en alerta lejos de ti, si el texto no lo dice
+            estado.rioLejos?.let { l -> ChipZona(l.texto, Modifier.testTag("chip_rio_lejos"), color = tintaNivel(l.nivel, oscuro), maxLines = 2) }
             // lo que marca la red hidrometrica de SENAMHI: su color no es una alerta de SIFEC (no cambia el nivel), sin tinta
             estado.marcaSenamhi?.let { ChipZona(it, Modifier.testTag("chip_senamhi"), maxLines = 2) }
             // el aviso hidrologico de tu rio que todavia no rige: punteado y sin color, no sube ningun nivel
             estado.proximoHidro?.let { ChipProximo(it, Modifier.testTag("chip_hidro_proximo")) }
         }
-        if (r != null) {
-            estado.metaDestacado?.let { LineaFuente(it, Modifier.testTag("rio_medido")) }
-            if (estado.atrasoDestacado) LineaFuente("Hace más de 3 h: ANA publica por horas y a veces con atraso.")
-            estado.detalleDestacado?.let { LineaFuente(it) }
-            r.otraEstacion?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            // la senal de la cuenca: punto ambar de "atentos" + texto (el color nunca va solo)
-            r.cuenca?.let { c ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.padding(top = 4.dp).size(8.dp).background(Color(Nivel.AVISO.fondo), CircleShape))
-                    Spacer(Modifier.width(8.dp))
-                    Text(c.linea, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = tintaNivel(Nivel.AVISO, oscuro), modifier = Modifier.testTag("cuenca_rio"))
-                }
-            }
-        } else {
-            // en la copia del arranque los rios pueden no estar guardados: se dice que se consultan, no se calla
-            val linea = estado.avisoRios ?: estado.lineaRios ?: if (estado.cargando && !estado.riosLeidos) "Consultando los ríos de ANA…" else null
-            linea?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("linea_rios")) }
-        }
+        // lo que no se pudo leer de los rios y la nota del rio del medidor, las dos (la web las lista). Sin ninguna, en la copia
+        // del arranque los rios pueden no estar guardados: se dice que se consultan, no se calla
+        val linea = listOfNotNull(estado.avisoRios, estado.notaMedicion).joinToString(" ").takeIf { it.isNotEmpty() }
+            ?: if (estado.cargando && !estado.riosLeidos) "Consultando los ríos de ANA…" else null
+        linea?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("linea_rios")) }
         estado.notaRios?.let { LineaFuente(it) }
-        val urlCuenca = r?.cuenca?.url?.takeIf { it.startsWith("https://") }
-        val urlHidro = r?.urlAvisoHidro?.takeIf { it.startsWith("https://") }
-        val urlProximo = estado.urlProximoHidro?.takeIf { estado.proximoHidro != null && it.startsWith("https://") && it != urlHidro }
-        if (hayAlertas || hayRios || urlCuenca != null || urlHidro != null || urlProximo != null) {
+        val urlProximo = estado.urlProximoHidro?.takeIf { estado.proximoHidro != null && it.startsWith("https://") }
+        if (hayAlertas || verRio != null || urlProximo != null) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (hayAlertas) EnlacePestana("Ver las alertas de ${estado.departamento}") { Haptica.toque(vista); irAlertas() }
-                if (hayRios) EnlacePestana("Ver el río en el mapa") { Haptica.toque(vista); verRioEnMapa() }
-                urlHidro?.let { url -> EnlacePestana("Ver el aviso hidrológico") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
+                verRio?.let { v -> EnlacePestana(v.texto, Modifier.testTag("ver_rio_mapa")) { Haptica.toque(vista); verRioEnMapa() } }
                 urlProximo?.let { url -> EnlacePestana("Ver el próximo aviso hidrológico") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
-                urlCuenca?.takeIf { it != urlHidro && it != urlProximo }?.let { url -> EnlacePestana("Ver el aviso oficial") { Haptica.toque(vista); Intents.abrirNavegador(contexto, url) } }
             }
         }
     }
@@ -794,24 +792,26 @@ private val IconoOla: ImageVector =
 
 /** Enlace a otra pestana: texto sin relleno y flecha de 16 dp al final. */
 @Composable
-private fun EnlacePestana(texto: String, onClick: () -> Unit) {
+private fun EnlacePestana(texto: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     BotonEnlace(
         texto,
+        modifier = modifier,
         iconoFinal = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp)) },
         onClick = onClick,
     )
 }
 
 /**
- * Lo medido cerca: el medidor de la estacion de ANA del rio de la zona, a cuanto queda el rio mas cercano (un vigilado o
- * un rio del pais con trazo) y su zona, lo que no se pudo consultar de eso, y la estacion de lluvia de SENAMHI mas
- * cercana. No se muestra si no hay nada de eso.
+ * Lo medido cerca: el medidor de la estacion de ANA del rio de la zona (mientras se consulta, su esqueleto), a cuanto queda
+ * el rio mas cercano (un vigilado o un rio del pais con trazo) y su zona, lo que no se pudo consultar de eso, y la
+ * estacion de lluvia de SENAMHI mas cercana. No se muestra si no hay nada de eso.
  */
 @Composable
 private fun TarjetaMediciones(estado: EstadoInicio) {
     val m = estado.medidor
     val l = estado.lluvia
-    if (m == null && estado.distancias.isEmpty() && estado.notasDistancias.isEmpty() && l == null && estado.notaLluvia == null) return
+    val esqueleto = m == null && estado.medidorCargando
+    if (m == null && !esqueleto && estado.distancias.isEmpty() && estado.notasDistancias.isEmpty() && l == null && estado.notaLluvia == null) return
     val oscuro = temaOscuro()
     Seccion("Medido cerca") {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -819,6 +819,18 @@ private fun TarjetaMediciones(estado: EstadoInicio) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     MedidorRioVista(m)
                     if (m.atrasada) LineaFuente("Hace más de 3 h: ANA publica por horas y a veces con atraso.")
+                }
+            } else if (esqueleto) {
+                // la copia del arranque sin caudal_actual: el medidor espera su lectura (nunca "sin medición reciente")
+                Column(
+                    Modifier.fillMaxWidth().testTag("medidor_cargando").semantics(mergeDescendants = true) {
+                        contentDescription = "Consultando la medición del río"
+                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Marcador(0.5f, 14.dp)
+                    Marcador(1f, 12.dp)
+                    Marcador(0.7f, 12.dp)
                 }
             }
             if (estado.distancias.isNotEmpty()) {

@@ -351,8 +351,10 @@ object HidroSenamhi {
     const val ATRASADA = "No se pudieron actualizar las estaciones de río de SENAMHI: lo que ves puede estar atrasado."
 
     /**
-     * Los latidos que pide la capa al prenderse: el de la red ('hidrometria') y los de las tareas que, viejas, dicen que el
-     * worker entero no corre (salud.js NUCLEO), para el texto de siempre. La web lee todos los latidos.
+     * Los latidos de la nota de la capa: el de la red ('hidrometria') y los de las tareas que, viejas, dicen que el worker
+     * entero no corre (salud.js NUCLEO), para el texto de siempre. La capa no hace su propia consulta: salen de la de todos
+     * los latidos de la app (Salud.LATIDOS, la misma de Inicio y Alertas) que hace cada carga del mapa (lecturasDeCarga).
+     * La web lee todos los latidos.
      */
     val LATIDOS: List<String> = listOf("hidrometria", "ingesta", "lluvia_nacional", "avisos", "rios", "pronostico")
 
@@ -596,8 +598,9 @@ object HidroSenamhi {
     }
 
     /**
-     * fallas con los latidos que pidio la capa (LATIDOS), medidos a la hora en que se leyeron (`leidosEnMs`; null: ahora),
-     * como Semaforo.zona. Sin latidos (la consulta fallo), [].
+     * fallas con los latidos de la capa (LATIDOS, de la consulta de latidos de la carga del mapa: LecturasMapa.latidosHidro),
+     * medidos a la hora en que se leyeron (`leidosEnMs`; null: ahora), como Semaforo.zona. Sin latidos (la consulta fallo),
+     * [].
      */
     fun fallasDeLatidos(latidos: List<Latido>?, leidosEnMs: Long?, ahoraMs: Long): List<FallaFuente> =
         if (latidos == null) emptyList() else fallas(Salud.deLatidos(latidos, leidosEnMs ?: ahoraMs), ahoraMs)

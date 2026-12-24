@@ -858,6 +858,14 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { ajustes.guardarCapasMapa(Capa.aClaves(e.capas, ops)) }
     }
 
+    /**
+     * "Ver el río en el mapa" desde Inicio enciende las capas de los rios y de sus zonas si estaban apagadas (App.jsx verRio:
+     * mostrar("rio") y mostrar("zona")): el rio que se pide ver se ve.
+     */
+    fun encenderCapasDelRio() {
+        listOf(Capa.RIOS, Capa.ZONAS).filter { it !in _estado.value.capas }.forEach { alternarCapa(it) }
+    }
+
     /** Apaga o prende una capa y lo recuerda en Ajustes; al prender, pide lo suyo (si aun no esta). */
     fun alternarCapa(capa: Capa) {
         val prende = capa !in _estado.value.capas
@@ -1431,8 +1439,9 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
     ): Pair<LecturasMapa, Deferred<CaudalesAna?>?> = coroutineScope {
         val tAlertas = async { runCatching { repo.alertas() } }
         val tLluvia = async { runCatching { repo.lluviaAhora() } }
-        // una sola consulta de latidos: los de la zona (como Inicio) y los de la nota de la capa de SENAMHI (LATIDOS_CARGA)
-        val tLatidos = async { runCatching { repo.latidos(LATIDOS_CARGA) } }
+        // la consulta de todos los latidos de la app (la misma de Inicio y Alertas, con una sola clave de copia): los de la
+        // zona (como Inicio) y los de la nota de la capa de SENAMHI los reparte lecturasDeCarga
+        val tLatidos = async { runCatching { repo.latidos() } }
         val tHidro = async { runCatching { repo.hidroSenamhi() } }
         val tAvisos = async { runCatching { repo.avisosVigentes() } }
         val tCaudales = async { runCatching { repo.caudales() } }
@@ -1469,16 +1478,12 @@ class MapaViewModel(app: Application) : AndroidViewModel(app) {
         val respaldoPais = respaldoDe(caudalesLeidos?.takeIf { Salud.sinLecturaConUmbral(it) }?.let { runCatching { repo.ultimaLecturaCaudal() } })
         val pedirDepto = caudalesLeidos != null && Salud.sinLecturaConUmbral(caudalesLeidos, departamento)
         val respaldoDepto = respaldoDe(if (pedirDepto) runCatching { repo.ultimaLecturaCaudal(departamento) } else null)
-        LecturasMapa(
-            departamento = departamento, centro = centro, alertas = tAlertas.await(), lluvia = tLluvia.await(), latidos = rLatidos,
+        lecturasDeCarga(
+            departamento = departamento, centro = centro, alertas = tAlertas.await(), lluvia = tLluvia.await(), latidosTodos = rTodos,
             hidro = tHidro.await(), avisos = tAvisos.await(), caudales = rCaudales, vigilados = tVigilados.await(),
-            zonasVigilado = tZonasVig.await(), senalesVigilado = tSenalesVig.await(), cauces = rCauces,
-            senalesCauces = rSenalesCauces, senamhiCauces = rRios.fold({ it.senamhi }, { Result.failure(it) }),
-            respaldoPais = respaldoPais, respaldoDepto = respaldoDepto, estaciones = tEstaciones?.await(),
-            latidosHidro = latidosDe(rTodos, HidroSenamhi.LATIDOS),
-        )
-            .conAnaDirecta(mientras)   // mientras llega la lectura nueva, la de la pantalla unida a lo nuevo del servidor
-            .conRios(rRios) to tAna    // las filas sin geometria con sus trazos ya convertidos (riosPais): livianas no los vuelve a convertir
+            zonasVigilado = tZonasVig.await(), senalesVigilado = tSenalesVig.await(), rios = rRios, senalesCauces = rSenalesCauces,
+            respaldoPais = respaldoPais, respaldoDepto = respaldoDepto, estaciones = tEstaciones?.await(), mientras = mientras,
+        ) to tAna
     }
 
     /**

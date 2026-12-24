@@ -5,7 +5,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,10 +16,13 @@ import pe.simpac.app.data.AlertaActual
 import pe.simpac.app.data.ComunicadoEnfen
 import pe.simpac.app.data.PronosticoVigente
 import pe.simpac.app.data.TitularZona
+import pe.simpac.app.dominio.Caja
 import pe.simpac.app.dominio.Nivel
+import pe.simpac.app.ui.inicio.ChipRioZona
 import pe.simpac.app.ui.inicio.EstadoInicio
 import pe.simpac.app.ui.inicio.Fuente
 import pe.simpac.app.ui.inicio.InicioContenido
+import pe.simpac.app.ui.inicio.VerRio
 import pe.simpac.app.ui.theme.SifecTheme
 
 /** Prueba de Compose UI de la pantalla Inicio con datos falsos (sin red ni Supabase). */
@@ -64,6 +70,30 @@ class InicioScreenTest {
         regla.onNodeWithText("Alerta de El Niño Costero").assertIsDisplayed()
         regla.onNodeWithText("Llamar 105").assertIsDisplayed()
         regla.onNodeWithText("Llamar 116").assertIsDisplayed()
+    }
+
+    @Test
+    fun los_chips_de_los_rios_y_el_enlace_al_rio_mas_cercano() {
+        // lo que el texto no dice de los rios va en sus chips y "Ver el río X en el mapa" lleva al rio mas cercano
+        var alMapa = 0
+        regla.setContent {
+            SifecTheme {
+                InicioContenido(
+                    estado = estadoFalso.copy(
+                        hidroTuRio = ChipRioZona("Aviso hidrológico amarillo de SENAMHI para el río Mashcón", Nivel.AVISO),
+                        rioLejos = ChipRioZona("El río Crisnejas está en alerta en San Marcos (a 72 km), según ANA", Nivel.AVISO),
+                        verRio = VerRio("Ver el río Mashcón en el mapa", "mashcon", Caja(-78.53, -7.17, -78.47, -7.10), 14.0),
+                    ),
+                    onReintentar = {}, onUsarGps = {}, onSinGps = {}, onElegirDepartamento = {}, irAlertas = {},
+                    verRioEnMapa = { alMapa++ },
+                )
+            }
+        }
+        regla.onNodeWithTag("chip_hidro").performScrollTo().assertIsDisplayed()
+        regla.onNodeWithText("El río Crisnejas está en alerta en San Marcos (a 72 km), según ANA").performScrollTo().assertIsDisplayed()
+        regla.onNodeWithText("Ver el río Mashcón en el mapa").assertExists()
+        regla.onNodeWithTag("ver_rio_mapa").performScrollTo().performClick()
+        regla.runOnIdle { assertEquals(1, alMapa) }
     }
 
     @Test

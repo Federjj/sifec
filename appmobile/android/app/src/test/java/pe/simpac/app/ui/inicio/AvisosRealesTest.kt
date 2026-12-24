@@ -18,6 +18,7 @@ import pe.simpac.app.data.Latido
 import pe.simpac.app.data.LecturaCaudalBreve
 import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioCauceSenal
+import pe.simpac.app.data.TitularZona
 import pe.simpac.app.dominio.ChipOtraEstacion
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Nivel
@@ -107,7 +108,9 @@ class AvisosRealesTest {
     private fun <T> bien(x: T, ahora: Long): Consulta<T> = Consulta.Bien(Resultado(x, ahora, false))
 
     /** Inicio con lo que pide InicioViewModel: los rios del pais, sus senales, sus trazos y la tabla de estaciones. */
-    private fun inicio(c: Caso): EstadoInicio = ArmadoInicio.armar(
+    private fun inicio(c: Caso): EstadoInicio = ArmadoInicio.armar(datosDe(c), c.ahora)
+
+    private fun datosDe(c: Caso): DatosInicio =
         DatosInicio(
             departamento = c.departamento, centro = c.centro, titular = bien(null, c.ahora), alertas = bien(emptyList(), c.ahora),
             caudales = bien(c.caudales, c.ahora), vigilados = bien(emptyList(), c.ahora), senalesVigilados = bien(emptyList(), c.ahora),
@@ -120,9 +123,7 @@ class AvisosRealesTest {
             estacionesPendientes = c.tabla == Tabla.EN_CAMINO,
             lluvia = bien(emptyList(), c.ahora), latidos = bien(latidos(c.ahora), c.ahora), hidroSenamhi = bien(emptyList(), c.ahora),
             ultimaPais = bien(ultima("Cajamarca"), c.ahora), ultimaDepto = bien(ultima(c.departamento), c.ahora),
-        ),
-        c.ahora,
-    )
+        )
 
     /** El nivel del chip de tu zona en el mapa, con lo que lee MapaViewModel (la tabla, leida o caida: el mapa la espera). */
     private fun mapa(c: Caso): Nivel = runBlocking {
@@ -139,6 +140,7 @@ class AvisosRealesTest {
                 Tabla.LEIDA -> ok(AvisosReales.tabla())
                 else -> Result.failure(IOException("sin red"))
             },
+            latidosHidro = null,
         )
         armarMapa(l, c.ahora).estado.chip!!.nivel
     }
@@ -153,7 +155,7 @@ class AvisosRealesTest {
 
     /** Nada en Inicio dice que un aviso no se pudo ubicar. */
     private fun sinNoPudoUbicar(e: EstadoInicio) {
-        val textos = listOfNotNull(e.frase, e.fraseDetalle, e.detalleDestacado, e.otraEstacion?.texto) + e.rios.map { it.texto }
+        val textos = listOfNotNull(e.frase, e.fraseDetalle, e.hidroTuRio?.texto, e.otraEstacion?.texto) + e.rios.map { it.texto }
         assertFalse(textos.toString(), textos.any { it.contains("no pudo ubicar") })
     }
 
@@ -191,19 +193,20 @@ class AvisosRealesTest {
         // hoy, con ANA en corte, a 38 km del trazo: ni la tabla ni ANA ubican la estacion Cacao, que puede ser de tu tramo
         val donde = A_38_KM_DEL_HUAYLLABAMBA
         val e = mismoNivel(Nivel.AVISO, caso("Cajamarca", donde, emptyList(), tabla = Tabla.CAIDA))
-        assertEquals("Río Huayllabamba: aviso hidrológico amarillo de SENAMHI N.º 1949; SIFEC no pudo ubicar su estación.", e.frase)
-        assertEquals("SIFEC no pudo ubicar la estación Cacao de este aviso: puede ser de tu tramo.", e.detalleDestacado)
+        assertEquals("Río Huayllabamba: aviso hidrológico amarillo de SENAMHI N.º 1949 en Cacao; SIFEC no pudo ubicar su estación.", e.frase)
+        // a 38 km no es tu rio (el medidor no es suyo): ni el chip del aviso de tu rio ni el de otra estacion
+        assertNull(e.hidroTuRio)
         assertNull(e.otraEstacion)
         // un rojo sin ubicar tampoco da emergencia (ni alerta)
         val rojo = senales(mapOf("chunchuca" to listOf(A1949.copy(nivel = 4))))
         val r = mismoNivel(Nivel.AVISO, caso("Cajamarca", donde, emptyList(), rojo, Tabla.CAIDA))
-        assertEquals("Río Huayllabamba: aviso hidrológico rojo de SENAMHI N.º 1949; SIFEC no pudo ubicar su estación.", r.frase)
+        assertEquals("Río Huayllabamba: aviso hidrológico rojo de SENAMHI N.º 1949 en Cacao; SIFEC no pudo ubicar su estación.", r.frase)
         assertNull(r.accion)
         // en calma, con la lectura de Cacao sin posicion: tampoco se puede ubicar y la calma no se afirma
         val sinPosicion = enCalma().map { if (it.estacion == "Cacao") it.copy(lat = null, lon = null) else it }
         mismoNivel(Nivel.NORMAL, caso("Cajamarca", donde, sinPosicion, SIN_AVISOS, Tabla.CAIDA))
         val calma = mismoNivel(Nivel.AVISO, caso("Cajamarca", donde, sinPosicion, tabla = Tabla.CAIDA))
-        assertEquals("SIFEC no pudo ubicar la estación Cacao de este aviso: puede ser de tu tramo.", calma.detalleDestacado)
+        assertTrue(calma.frase.orEmpty(), calma.frase.orEmpty().contains("SIFEC no pudo ubicar su estación"))
         // con la tabla leida, otro tramo (Cacao a 72 km): la calma vuelve
         sinNoPudoUbicar(mismoNivel(Nivel.NORMAL, caso("Cajamarca", donde, sinPosicion)))
     }
@@ -279,7 +282,8 @@ class AvisosRealesTest {
     fun en_requena_el_1924_si_sube_la_zona_porque_su_estacion_queda_a_3_km() {
         val e = mismoNivel(Nivel.AVISO, caso("Loreto", REQUENA, requenaTranquila()))
         assertEquals("Río Ucayali: aviso hidrológico amarillo de SENAMHI N.º 1924, en Requena, a 3,0 km.", e.frase)
-        assertEquals("La estación del aviso, Requena, queda a 3,0 km.", e.detalleDestacado)
+        // la frase ya dice el aviso de tu rio y su estacion: no va otra vez en un chip
+        assertNull(e.hidroTuRio)
         sinNoPudoUbicar(e)
         // hoy, con ANA en corte, igual
         mismoNivel(Nivel.AVISO, caso("Loreto", REQUENA, emptyList()))
@@ -296,7 +300,7 @@ class AvisosRealesTest {
     @Test
     fun junto_al_huayllabamba_el_aviso_de_cacao_es_el_chip_de_otra_estacion_de_tu_rio() {
         val e = mismoNivel(Nivel.NORMAL, caso("Cajamarca", JUNTO_AL_HUAYLLABAMBA, enCalma()))
-        assertEquals(ChipOtraEstacion("En Cacao (a 57 km) rige un aviso hidrológico amarillo de SENAMHI para el río Huayllabamba", Nivel.AVISO), e.otraEstacion)
+        assertEquals(ChipOtraEstacion("En Cacao (a 57 km) rige un aviso hidrológico amarillo de SENAMHI para el río Huayllabamba", Nivel.AVISO, "Cacao"), e.otraEstacion)
         // el chip es del mismo rio del medidor (PrincipalZona: el principal de la zona)
         assertEquals("Río Huayllabamba", e.medidor?.rio)
         sinNoPudoUbicar(e)
@@ -336,6 +340,32 @@ class AvisosRealesTest {
         // sin la tabla (caida) y sin nombre que buscar en ANA: no se puede ubicar
         val caida = mismoNivel(Nivel.AVISO, caso("Loreto", REQUENA, requenaTranquila(), senal, Tabla.CAIDA))
         assertEquals("Río Ucayali: aviso hidrológico amarillo de SENAMHI N.º 1924; SIFEC no pudo ubicar su estación.", caida.frase)
-        assertEquals("SIFEC no pudo ubicar la estación de este aviso: puede ser de tu tramo.", caida.detalleDestacado)
+        // la frase ya lo dice (sin estacion que nombrar): sin chip
+        assertNull(caida.hidroTuRio)
+    }
+
+    /** El resumen del servidor al dia, del mismo nivel que la zona, que habla de los avisos por lluvias (no del rio). */
+    private fun titularDeLluvias(nivel: String, ahora: Long = AHORA) = TitularZona(
+        departamento = "Loreto", nivel = nivel, titular_corto = "Atentos en Loreto: aviso amarillo de SENAMHI por lluvias en parte del departamento.",
+        generado_en = isoPeru(ahora - 20 * 60_000L), revisado_en = isoPeru(ahora - 10 * 60_000L), origen = "reglas",
+    )
+
+    @Test
+    fun con_el_resumen_hablando_de_las_lluvias_el_aviso_hidrologico_de_tu_rio_va_en_su_chip() {
+        // zonaAhora.js, chip "hidro": un aviso oficial para tu rio nunca queda escondido detras de lo que dice el texto
+        val c = caso("Loreto", REQUENA, requenaTranquila())
+        val d0 = inicio(c)
+        assertEquals(Nivel.AVISO, d0.nivel)
+        val e = ArmadoInicio.armar(datosDe(c).copy(titular = bien(titularDeLluvias("aviso"), c.ahora)), c.ahora)
+        assertTrue(e.titularUsable)
+        // Requena queda a 3 km: sin su distancia (la web la dice a mas de 15 km)
+        assertEquals(ChipRioZona("Aviso hidrológico amarillo de SENAMHI para el río Ucayali en Requena", Nivel.AVISO), e.hidroTuRio)
+        // con la tabla caida y un titulo sin estacion, se dice que no se pudo ubicar
+        val sinTitulo = AvisosReales.aviso(1924).copy(titulo = "AVISO HIDROLÓGICO")
+        val caida = caso("Loreto", REQUENA, requenaTranquila(), senales(mapOf("ucayali" to listOf(sinTitulo))), Tabla.CAIDA)
+        val ec = ArmadoInicio.armar(datosDe(caida).copy(titular = bien(titularDeLluvias("aviso"), caida.ahora)), caida.ahora)
+        assertEquals(ChipRioZona("Aviso hidrológico amarillo de SENAMHI para el río Ucayali; SIFEC no pudo ubicar su estación", Nivel.AVISO), ec.hidroTuRio)
+        // nunca sube nada: el nivel es el mismo con o sin el chip
+        assertEquals(d0.nivel, e.nivel)
     }
 }

@@ -80,39 +80,25 @@ class RiosTest {
         assertEquals("tranquilo en Mashcón (0,13 m³/s)", sinCuenca.texto)
         assertEquals("Estación Mashcón (ANA): tranquila (0,13 m³/s)", sinCuenca.medicion)
         assertNull(sinCuenca.cuenca)
-        assertEquals(Nivel.NORMAL, sinCuenca.nivelDestacar)
 
         val conCuenca = Rios.resumir(RioCauceSenal("mashcon", listOf(MASHCON), avisos_lluvia = listOf(NARANJA_HOY)), "Río Mashcón", AHORA)
         assertEquals(Nivel.NORMAL, conCuenca.nivel)                 // la medicion no cambia: el rio esta bajo ahora
         assertEquals(sinCuenca.medicion, conCuenca.medicion)
         assertEquals("Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir.", conCuenca.cuenca?.linea)
-        assertEquals(Nivel.AVISO, conCuenca.nivelDestacar)          // pero se destaca como "aviso" (atentos)
 
-        // sin lectura, solo la senal de la cuenca: no hay medicion, pero el rio igual se destaca
+        // sin lectura, solo la senal de la cuenca: no hay medicion
         val soloCuenca = Rios.resumir(RioCauceSenal("x", avisos_lluvia = listOf(NARANJA_HOY)), "Río X", AHORA)
         assertEquals(Nivel.SIN_DATO, soloCuenca.nivel)
         assertNull(soloCuenca.medicion)
         assertNotNull(soloCuenca.cuenca)
-        assertEquals(Nivel.AVISO, soloCuenca.nivelDestacar)
     }
 
     @Test
-    fun destacado_prefiere_el_rio_con_senal_de_cuenca_entre_los_tranquilos() {
-        val tranquilo = Rios.resumir(RioCauceSenal("a", listOf(MASHCON.copy(estacion = "A"))), "Río A", AHORA)
-        val conCuenca = Rios.resumir(RioCauceSenal("b", listOf(MASHCON.copy(estacion = "B")), avisos_lluvia = listOf(NARANJA_HOY)), "Río B", AHORA)
+    fun resumir_dice_la_estacion_en_alerta_y_la_de_nivel_bajo() {
         val crecido = Rios.resumir(RioCauceSenal("c", listOf(MASHCON.copy(estacion = "C", valor = 15.0, estado = "alerta"))), "Río C", AHORA)
-        assertEquals("b", Rios.destacado(listOf(tranquilo, conCuenca))?.rioAna)
-        assertEquals("c", Rios.destacado(listOf(tranquilo, conCuenca, crecido))?.rioAna)   // una alerta de ANA manda
         assertEquals("Estación C (ANA): en alerta (15 m³/s)", crecido.medicion)
-        assertNull(Rios.destacado(listOf(Rios.resumir(RioCauceSenal("d"), "Río D", AHORA))))
-        // empate en "aviso" entre un rio muy bajo (vaciante) y uno tranquilo con aviso sobre su cuenca: manda la cuenca,
-        // que es el rio que nombra el titular; el orden de la lista no decide
         val muyBajo = Rios.resumir(RioCauceSenal("e", listOf(BORJA)), "Río E", AHORA)
-        assertEquals(Nivel.AVISO, muyBajo.nivelDestacar)
         assertEquals("muy bajo en Borja (163,8 m s. n. m.)", muyBajo.texto)
-        assertEquals("b", Rios.destacado(listOf(muyBajo, conCuenca))?.rioAna)
-        assertEquals("b", Rios.destacado(listOf(conCuenca, muyBajo))?.rioAna)
-        assertEquals("e", Rios.destacado(listOf(muyBajo, tranquilo))?.rioAna)
     }
 
     @Test
@@ -126,7 +112,6 @@ class RiosTest {
         assertEquals(Nivel.NORMAL, r.nivel)
         assertEquals("Estación Mashcón (ANA): tranquila (0,34 m³/s)", r.medicion)
         assertEquals("Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir.", r.cuenca?.linea)
-        assertEquals(Nivel.AVISO, r.nivelDestacar)
         // sin fila en rio_senal ni lectura de ANA no se inventa nada
         val vacio = Rios.deVigilado(VIGILADO, null, listOf(CAUDAL_BORJA))
         assertTrue(vacio.lecturas.isEmpty())
@@ -146,9 +131,6 @@ class RiosTest {
         assertEquals("Estación Mashcón (ANA): tranquila (0,34 m³/s)", rios[0].medicion)   // la lectura de caudal_actual, no la del trazo repetido
         assertNotNull(rios[0].cuenca)
         assertEquals("muy bajo en Borja (163,8 m s. n. m.)", rios[1].texto)
-        assertEquals(Nivel.AVISO, rios[1].nivelDestacar)
-        // el chip dice el mismo rio que el titular: en empate de "aviso" manda la senal de cuenca
-        assertEquals("mashcon", Rios.destacado(rios)?.rioAna)
         // en otro departamento el vigilado no entra; el nombre del departamento va sin tildes ni mayusculas
         assertEquals(listOf("maranon", "mashcon"), Rios.resumirZona("Loreto", listOf(VIGILADO), senales, caudales, cauces, nombres, AHORA).map { it.rioAna })
         assertEquals("mashcon", Rios.resumirZona("cajamarca", listOf(VIGILADO), senales, caudales, cauces, nombres, AHORA).first().rioAna)
@@ -156,7 +138,6 @@ class RiosTest {
         val aSecas = Rios.resumirZona("Cajamarca", listOf(VIGILADO), emptyList(), emptyList(), cauces, nombres, AHORA)
         assertEquals("mashcon", aSecas.first().rioAna)
         assertNull(aSecas.first().cuenca)
-        assertEquals("maranon", Rios.destacado(aSecas)?.rioAna)
     }
 
     @Test

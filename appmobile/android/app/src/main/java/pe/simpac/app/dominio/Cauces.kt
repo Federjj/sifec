@@ -80,6 +80,11 @@ data class TextosSinLectura(val meta: String, val trazo: String)
  * `sinAnaDesdeMs`: la fecha de la ultima lectura de su estacion que esa mencion dice (null si no dice una).
  * `urlMencion`: el enlace de la primera mencion que tiene uno (un aviso de SENAMHI).
  * `proximoHidro`: el aviso hidrologico que todavia no rige (Cauces.proximoHidro), el mismo de su mencion; no sube nada.
+ * Los avisos de lluvias sobre la cuenca y la lluvia medida, con su color y sus fechas, para la linea "Cuenca:" del medidor
+ * (zonaRio.js notaCuenca arma con los datos de las senales y menciones, no con sus textos): `lluviaHoy`, el naranja o rojo
+ * en curso (la senal "aviso_lluvia"); `lluviaLuego`, el naranja o rojo que todavia no empieza (su mencion "Desde ...");
+ * `lluviaAmarilla`, el amarillo en curso sin uno mas fuerte (su mencion "Hay un aviso amarillo..."); `lluviaMedida`, las
+ * estaciones de la cuenca que pasan su referencia (la senal "lluvia_medida").
  */
 data class EstadoZona(
     val nivel: NivelZona,
@@ -95,6 +100,10 @@ data class EstadoZona(
     val urlMencion: String? = null,
     val proximoHidro: ProximoHidro? = null,
     val otroHidro: OtroHidro? = null,
+    val lluviaHoy: AvisoLluviaSenal? = null,
+    val lluviaLuego: AvisoLluviaSenal? = null,
+    val lluviaAmarilla: AvisoLluviaSenal? = null,
+    val lluviaMedida: List<LluviaCuenca> = emptyList(),
 )
 
 /**
@@ -654,7 +663,7 @@ object Cauces {
         return EstadoZona(
             nivel, t, senales, menciones, hidro, vigente, alDia, lecturaMs,
             sinAna = sinAna, sinAnaDesdeMs = sinAnaDesde, urlMencion = urls.firstOrNull { !it.isNullOrBlank() }, proximoHidro = proximo,
-            otroHidro = otroHidro,
+            otroHidro = otroHidro, lluviaHoy = fuerteHoy, lluviaLuego = manana, lluviaAmarilla = amarilloHoy, lluviaMedida = pasan,
         )
     }
 
@@ -1323,7 +1332,7 @@ object Cauces {
         return (listOf(base) + fallas.filter { it.isNotBlank() && it != base }).joinToString(" ")
     }
 
-    /** "del río Mashcón", "de la quebrada Ingenio" (dentro de una frase; tambien la linea de rios de Inicio, Rios.lineaSinDestacado). */
+    /** "del río Mashcón", "de la quebrada Ingenio" (dentro de una frase). */
     fun delNombre(nombre: String): String {
         val el = Semaforo.elRio(nombre)
         return if (el.startsWith("el ")) "del ${el.removePrefix("el ")}" else "de $el"

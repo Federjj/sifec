@@ -28,6 +28,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import pe.simpac.app.SifecApp
 import pe.simpac.app.data.AjustesApp
+import pe.simpac.app.data.AlertaActual
 import pe.simpac.app.data.CacheDisco
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.data.FilaQuebrada
@@ -89,14 +90,15 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Lo que leerTodo deja corriendo en la carga sin esperarlo: el aviso de huaicos, los trazos de los rios, la tabla de
-     * estaciones de SENAMHI y la lectura de ANA desde el telefono (null: no se pidio). Inicio se publica sin ellos y los
-     * aplica cuando llegan.
+     * estaciones de SENAMHI, la lectura de ANA desde el telefono (null: no se pidio) y los avisos por lluvias de los
+     * proximos dias. Inicio se publica sin ellos y los aplica cuando llegan.
      */
     private class EnCamino(
         val quebrada: Deferred<Consulta<FilaQuebrada?>>?,
         val trazos: Deferred<Consulta<Map<String, TrazoRio>>>,
         val estaciones: Deferred<Consulta<TablaEstaciones>>?,
-        val ana: Deferred<CaudalesAna?>? = null,
+        val ana: Deferred<CaudalesAna?>?,
+        val proximas: Deferred<Consulta<List<AlertaActual>?>>,
     )
 
     /** Las zonas pedidas de un rio del pais (`id`, su rio_ana) y su consulta en camino (completarCon). */
@@ -222,10 +224,14 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             // con la lectura de ANA aun en camino, la que ya estaba en pantalla (la de la carga anterior o la de la copia; en
             // una zona sin copia, la ultima que se publico) unida a lo nuevo del servidor: la union no desaparece unos
             // segundos en cada recarga (conAnaPublicada). Las zonas del rio cercano que ya se veian siguen mientras se
-            // vuelven a pedir (conZonasPublicadas), y la ultima lectura del historial del medidor (conUltimaPublicada)
+            // vuelven a pedir (conZonasPublicadas), y la ultima lectura del historial del medidor (conUltimaPublicada) y los
+            // avisos de los proximos dias (conProximasPublicadas)
             val enPantalla = publicado.value?.datos
             val datos = conUltimaPublicada(
-                conZonasPublicadas(conAnaPublicada(conLlegados(conQuebrada, enCamino), enPantalla, ultimaAna), enPantalla), enPantalla,
+                conZonasPublicadas(
+                    conProximasPublicadas(conAnaPublicada(conLlegados(conQuebrada, enCamino), enPantalla, ultimaAna), enPantalla), enPantalla,
+                ),
+                enPantalla,
             )
             // solo hace falta saberlo si el resumen o las alertas no llegaron de la red (copia en disco o error)
             val sinRed = listOf(datos.titular, datos.alertas).any { it.deCache || it is Consulta.Fallo }
@@ -259,12 +265,17 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** `d` con los trazos, la tabla de estaciones y la lectura de ANA que ya llegaron (conLlegados y conAnaLlegada). */
-    private suspend fun conLlegados(d: DatosInicio, e: EnCamino): DatosInicio = conAnaLlegada(conLlegados(d, e.trazos, e.estaciones), e.ana)
+    /**
+     * `d` con los trazos, la tabla de estaciones, la lectura de ANA y los avisos de los proximos dias que ya llegaron
+     * (conLlegados, conAnaLlegada y conProximasLlegadas).
+     */
+    private suspend fun conLlegados(d: DatosInicio, e: EnCamino): DatosInicio =
+        conProximasLlegadas(conAnaLlegada(conLlegados(d, e.trazos, e.estaciones), e.ana), e.proximas)
 
     /**
-     * Los trazos, la tabla de estaciones y la lectura de ANA de una carga ya publicada, a medida que llegan (completarCon:
-     * cada uno apenas llega, sin esperar a los otros): cada uno vuelve a armar lo publicado (fuera del hilo principal) si
+     * Los trazos, la tabla de estaciones, la lectura de ANA y los avisos de los proximos dias de una carga ya publicada, a
+     * medida que llegan (completarCon: cada uno apenas llega, sin esperar a los otros): cada uno vuelve a armar lo
+     * publicado (fuera del hilo principal) si
      * sigue siendo lo que esta en pantalla; si otra carga lo reemplazo, nada. Cuando lo armado ya sabe cual es el rio del
      * pais mas cercano (`armado0` o un armado de aqui, con los trazos), se piden sus zonas (ArmadoInicio.zonasPorPedir) y
      * se aplican igual al llegar; si otra carga u otra zona reemplazo la pantalla, la respuesta se descarta. Lo mismo la
@@ -298,7 +309,7 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             return UltimaEnCamino(pedido.clave, c)
         }
         completarCon(
-            p0.datos, e.trazos, e.estaciones, e.ana, pedir(p0.datos), { d -> pedir(d) }, pedirUltima(p0.datos), { d -> pedirUltima(d) },
+            p0.datos, e.trazos, e.estaciones, e.ana, e.proximas, pedir(p0.datos), { d -> pedir(d) }, pedirUltima(p0.datos), { d -> pedirUltima(d) },
         ) { datos ->
             val armadoEn = System.currentTimeMillis()
             var siguio = false
@@ -383,8 +394,8 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Todas las consultas de Inicio, en paralelo con la posicion; el resumen se vuelve a pedir solo si el GPS cambia el
      * departamento. Las consultas convierten sus respuestas fuera del hilo principal (Dispatchers.Default). El aviso de
-     * huaicos, los trazos de los rios y la tabla de estaciones de SENAMHI salen en `externo` (la carga) y se devuelven
-     * aparte, sin esperarlos: Inicio no se frena por ellos.
+     * huaicos, los trazos de los rios, la tabla de estaciones de SENAMHI y los avisos por lluvias de los proximos dias salen
+     * en `externo` (la carga) y se devuelven aparte, sin esperarlos: Inicio no se frena por ellos.
      */
     private suspend fun leerTodo(
         app: Application, conf: AjustesApp, respaldo: String, externo: CoroutineScope, silenciosa: Boolean,
@@ -400,9 +411,12 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
         val tResumenes = async(fuera) { consulta { repo.rioResumenes() } }
         val tSenalesRios = async(fuera) { consulta { repo.senalesCauces() } }
         val tTrazos = externo.async(fuera) { consulta { repo.trazosPais() } }
+        // los avisos por lluvias que empiezan en los proximos dias (del pais): la linea de lo que viene no frena a Inicio
+        val tProximas = externo.async(fuera) { consulta { repo.alertasProximas() } }
         val tSnapshot = async(fuera) { consulta { repo.snapshot(conf.apiUrl) } }
         val tLluvia = async(fuera) { consulta { repo.lluviaAhora() } }
-        val tLatidos = async(fuera) { consulta { repo.latidos() } }
+        // la consulta de todos los latidos (la misma de Alertas y el mapa: una sola clave de copia); la zona, solo los suyos
+        val tLatidos = async(fuera) { consulta { Salud.latidosDe(repo.latidos(), Salud.SERVICIOS) } }
         val tHidro = async(fuera) { consulta { repo.hidroSenamhi() } }
         var tTitular = async(fuera) { consulta { repo.titular(respaldo) } }
         // sin GPS el centro ya se sabe: el pronostico sale con el resto
@@ -478,7 +492,9 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             puntoQuebrada = puntoQuebrada,
             // el margen de la posicion: con mas de Quebrada.PRECISION_M el aviso habla de tu ubicacion aproximada
             margenQuebradaM = if (porGps) gps.posicion?.precisionM?.toDouble() else null,
-        ) to EnCamino(tQuebrada, tTrazos, tEstaciones, tAna)
+            // los avisos de los proximos dias se aplican al llegar (conProximasLlegadas)
+            proximasPendiente = true,
+        ) to EnCamino(tQuebrada, tTrazos, tEstaciones, tAna, tProximas)
     }
 
     /**
@@ -676,11 +692,38 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
 
         /**
          * Lo que una carga publicada aun espera: los trazos, la tabla de estaciones, la lectura de ANA, las zonas del rio
-         * del pais mas cercano o la ultima lectura del historial del medidor. Con algo de eso, la carga sigue (completar) y
-         * vuelve a armar al llegar cada uno.
+         * del pais mas cercano, la ultima lectura del historial del medidor o los avisos de los proximos dias. Con algo de
+         * eso, la carga sigue (completar) y vuelve a armar al llegar cada uno.
          */
         internal fun quedaPendiente(d: DatosInicio): Boolean =
-            d.trazosPendientes || d.estacionesPendientes || d.anaPendiente || d.zonasCercanoPendiente || d.ultimaPendiente
+            d.trazosPendientes || d.estacionesPendientes || d.anaPendiente || d.zonasCercanoPendiente || d.ultimaPendiente ||
+                d.proximasPendiente
+
+        /**
+         * `d` con los avisos por lluvias de los proximos dias si ya llegaron (`proximas`: su consulta en camino). Si fallaron
+         * y `d` ya traia los que se veian (conProximasPublicadas), se quedan esos (no se borra una linea que se ve por una
+         * recarga que fallo); si no, el fallo (sin linea). Si siguen en camino, `d` tal cual (se vuelve a armar al llegar);
+         * sin consulta, sin pendiente.
+         */
+        internal suspend fun conProximasLlegadas(d: DatosInicio, proximas: Deferred<Consulta<List<AlertaActual>?>>?): DatosInicio {
+            if (!d.proximasPendiente) return d
+            if (proximas == null) return d.copy(proximasPendiente = false)
+            if (!proximas.isCompleted) return d
+            val c = proximas.await()
+            val llegadas = if (c is Consulta.Fallo && d.proximas is Consulta.Bien) d.proximas else c
+            return d.copy(proximas = llegadas, proximasPendiente = false)
+        }
+
+        /**
+         * `d` (una carga nueva con los avisos de los proximos dias aun en camino) con los que estan en pantalla (`publicado`),
+         * si `d` no trae otros: la linea de lo que viene no desaparece por unos segundos en cada recarga. Son del pais: valen
+         * para cualquier zona. Al llegar los nuevos, conProximasLlegadas los reemplaza.
+         */
+        internal fun conProximasPublicadas(d: DatosInicio, publicado: DatosInicio?): DatosInicio {
+            if (!d.proximasPendiente || d.proximas !is Consulta.NoPedida) return d
+            val previas = publicado?.proximas as? Consulta.Bien ?: return d
+            return d.copy(proximas = previas)
+        }
 
         /**
          * `d` esperando la ultima lectura del historial de `u`: la que ya traia de ese mismo pedido se sigue viendo mientras
@@ -755,16 +798,16 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
 
         /**
          * Espera lo primero que llegue de lo que `d` aun espera (los trazos, la tabla de estaciones, la lectura de ANA, las
-         * zonas del rio cercano, la ultima lectura del historial); si algo ya llego, o lo pendiente no se pidio, vuelve
-         * enseguida.
+         * zonas del rio cercano, la ultima lectura del historial, los avisos de los proximos dias); si algo ya llego, o lo
+         * pendiente no se pidio, vuelve enseguida.
          */
         internal suspend fun esperarLoPrimero(
-            d: DatosInicio, trazos: Deferred<Any?>, estaciones: Deferred<Any?>?, ana: Deferred<Any?>?, zonas: Deferred<Any?>? = null,
-            ultima: Deferred<Any?>? = null,
+            d: DatosInicio, trazos: Deferred<Any?>, estaciones: Deferred<Any?>?, ana: Deferred<Any?>?, proximas: Deferred<Any?>?,
+            zonas: Deferred<Any?>? = null, ultima: Deferred<Any?>? = null,
         ) {
             val pendientes = listOfNotNull(
                 trazos.takeIf { d.trazosPendientes }, estaciones?.takeIf { d.estacionesPendientes }, ana?.takeIf { d.anaPendiente },
-                zonas?.takeIf { d.zonasCercanoPendiente }, ultima?.takeIf { d.ultimaPendiente },
+                proximas?.takeIf { d.proximasPendiente }, zonas?.takeIf { d.zonasCercanoPendiente }, ultima?.takeIf { d.ultimaPendiente },
             )
             if (pendientes.isEmpty() || pendientes.any { it.isCompleted }) return
             select<Unit> { for (t in pendientes) t.onAwait { } }
@@ -772,18 +815,21 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
 
         /**
          * Lo que completar hace con lo que sigue en camino de una carga publicada (`d0`): cada vez que llega algo (lo primero
-         * que llegue: esperarLoPrimero), arma `d` con todo lo llegado (conLlegados, conAnaLlegada y conZonasLlegadas) y lo
-         * aplica (`aplicar`; false: la pantalla ya es otra y termina, y lo que siga en camino se descarta). Asi ANA se aplica
-         * apenas llega, sin esperar los trazos. `zonas`: las del rio cercano ya pedidas; despues de cada vuelta,
-         * `pedirZonas` pide las del rio cercano si con lo aplicado hacen falta (los trazos que llegaron dicen cual es). Lo
-         * mismo `ultima` y `pedirUltima` con la ultima lectura del historial del rio del medidor (el rio puede cambiar con
-         * lo que llega: la respuesta del pedido anterior ya no entra). Cada vuelta aplica al menos uno.
+         * que llegue: esperarLoPrimero), arma `d` con todo lo llegado (conLlegados, conAnaLlegada, conProximasLlegadas y
+         * conZonasLlegadas) y lo aplica (`aplicar`; false: la pantalla ya es otra y termina, y lo que siga en camino se
+         * descarta). Asi ANA se aplica apenas llega, sin esperar los trazos. `proximas`: la consulta de los avisos de los
+         * proximos dias (sin valor por defecto: quien completa una carga la tiene que pasar). `zonas`: las del rio cercano ya
+         * pedidas; despues de cada vuelta, `pedirZonas` pide las del rio cercano si con lo aplicado hacen falta (los trazos
+         * que llegaron dicen cual es). Lo mismo `ultima` y `pedirUltima` con la ultima lectura del historial del rio del
+         * medidor (el rio puede cambiar con lo que llega: la respuesta del pedido anterior ya no entra). Cada vuelta aplica
+         * al menos uno.
          */
         internal suspend fun completarCon(
             d0: DatosInicio,
             trazos: Deferred<Consulta<Map<String, TrazoRio>>>,
             estaciones: Deferred<Consulta<TablaEstaciones>>?,
             ana: Deferred<CaudalesAna?>?,
+            proximas: Deferred<Consulta<List<AlertaActual>?>>?,
             zonas: ZonasEnCamino? = null,
             pedirZonas: (DatosInicio) -> ZonasEnCamino? = { null },
             ultima: UltimaEnCamino? = null,
@@ -794,8 +840,10 @@ class InicioViewModel(app: Application) : AndroidViewModel(app) {
             var u = ultima
             var d = conUltimaPedida(conZonasPedidas(d0, z), u)
             while (quedaPendiente(d)) {
-                esperarLoPrimero(d, trazos, estaciones, ana, z?.consulta, u?.consulta)
-                val siguiente = conUltimaLlegada(conZonasLlegadas(conAnaLlegada(conLlegados(d, trazos, estaciones), ana), z), u)
+                esperarLoPrimero(d, trazos, estaciones, ana, proximas, z?.consulta, u?.consulta)
+                val siguiente = conUltimaLlegada(
+                    conZonasLlegadas(conProximasLlegadas(conAnaLlegada(conLlegados(d, trazos, estaciones), ana), proximas), z), u,
+                )
                 if (!aplicar(siguiente)) return
                 d = siguiente
                 pedirZonas(d)?.let { nuevas ->

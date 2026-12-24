@@ -110,6 +110,27 @@ class AlertasAnaTelefonoTest {
     }
 
     @Test
+    fun una_lista_que_llega_borra_el_aviso_de_la_carga_que_fallo() {
+        // la recarga que Alertas hace sola no toca el aviso al empezar (no parpadea); si llega, ya no hay nada que avisar
+        val conError = EstadoAlertas(departamento = "Cajamarca", zonaLeida = true, error = "No se pudo actualizar.")
+        assertNull(estado("Cajamarca", antes = conError).error)
+    }
+
+    @Test
+    fun los_rios_quedan_por_revisar_solo_con_ana_en_camino_y_sin_una_lectura_anterior() {
+        // lo que AlertasViewModel.cargar decide al publicar la lista del servidor (anaEnCamino): el telefono esta leyendo ANA
+        // (el servidor no la tiene al dia) y no hay una lectura anterior con la que publicarla
+        assertTrue(AlertasViewModel.anaEnCamino(pedida = true, previa = null))
+        // con una lectura anterior (unida a lo nuevo del servidor), la lista ya la usa: los rios se revisan con ella
+        assertFalse(AlertasViewModel.anaEnCamino(pedida = true, previa = AnaDirecta.mientrasLlega(emptyList(), NOCHE)))
+        // el telefono no lee ANA (el servidor la tiene al dia): nada en camino
+        assertFalse(AlertasViewModel.anaEnCamino(pedida = false, previa = null))
+        // y lo que se publica con esa decision: por revisar, o revisados con lo del servidor
+        assertNull(estado("Cajamarca", ana = null, enCamino = AlertasViewModel.anaEnCamino(pedida = true, previa = null)).rios)
+        assertFalse(estado("Cajamarca", ana = null, enCamino = AlertasViewModel.anaEnCamino(pedida = false, previa = null)).rios!!.revisados)
+    }
+
+    @Test
     fun lo_que_leyo_el_telefono_deja_de_verse_7_h_despues_de_leido() {
         // leido a las 23:25 del 21 dic; el telefono ya no llego a ANA despues: a las 06:25 del 22 su seccion queda vacia
         val leida = AHORA - 5 * 60_000L

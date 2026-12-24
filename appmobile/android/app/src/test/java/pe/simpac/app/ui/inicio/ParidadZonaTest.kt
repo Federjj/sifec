@@ -231,7 +231,7 @@ class ParidadZonaTest {
             "no llegan datos nuevos de ANA desde las 08:00",
             e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora,
         )
-        assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.lineaRios).any { it.contains("ANA no envía") })
+        assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.notaMedicion).any { it.contains("ANA no envía") })
     }
 
     @Test
@@ -293,10 +293,10 @@ class ParidadZonaTest {
         assertEquals(frase, e.frase)
         // la frase ya lo dice: la nota del corte no se repite; los rios, sin fecha ni culpa
         assertNull(e.notaAna)
-        // dice de que rios habla por su nombre, sin repetir la frase de la zona ("En Cajamarca: ... de sus ríos")
-        assertEquals("Sin caudales de ANA de los ríos Mashcón y Crisnejas", e.lineaRios)
+        // en el corte largo lo dicen el texto y el medidor: sin la nota del rio sin medicion (zonaAhora.js notas)
+        assertNull(e.notaMedicion)
         assertEquals("sin caudales de ANA", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
-        assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.lineaRios).any { it.contains("ANA no envía") })
+        assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.notaMedicion).any { it.contains("ANA no envía") })
     }
 
     @Test
@@ -542,6 +542,22 @@ class ParidadZonaTest {
         // si esa estacion marca naranja, no calma (y la marca va aparte)
         val marcada = p.copy(hidro = p.hidro!! + sanJuan.copy(nivel_alerta = "naranja"))
         mismoNivel(Nivel.SIN_DATO, marcada)
+    }
+
+    @Test
+    fun tu_rio_sin_medir_no_se_da_por_tranquilo_aunque_el_resto_del_departamento_este_medido() {
+        // el Mashcon (vigilado junto al centro) con su ultima lectura de anteayer y otra estacion del departamento al dia: el
+        // disco y el chip del mapa sin datos, y los dos dicen de que rio (zonaAhora.js titularCorto, paso 7)
+        val vigilado = VIGILADO.copy(centro_lat = -7.16, centro_lon = -78.51)
+        val mashcon = BASE.caudales!!.first { it.estacion == "Mashcón" }
+        val otra = mashcon.copy(estacion = "Chilete", rio = "Jequetepeque", lat = -7.22, lon = -78.84)
+        val p = BASE.copy(caudales = BASE.caudales.filter { it.estacion != "Mashcón" } + mashcon.copy(fecha = "2026-12-16") + otra, vigilados = listOf(vigilado))
+        val z = mismoNivel(Nivel.SIN_DATO, p)
+        assertEquals("Sin medición de ANA del río Mashcón desde el 16 dic.", Semaforo.fraseZona(z))
+        assertEquals("Sin medición de ANA del río Mashcón desde el 16 dic.", inicio(p).frase)
+        assertEquals("Sin datos de Cajamarca: sin medición de ANA del río Mashcón desde el 16 dic", chip(z))
+        // medido hoy, la calma
+        mismoNivel(Nivel.NORMAL, p.copy(caudales = BASE.caudales + otra))
     }
 
     // ---- tu rio se mide hasta su trazo (zonaAhora.js candidatosZona): con ANA cortada, la red de SENAMHI del departamento
@@ -808,7 +824,7 @@ class ParidadZonaTest {
         assertEquals("sin caudales de ANA", e.fuentes.first { it.nombre == "Ríos (ANA)" }.hora)
         // cada rio con la fecha de su propia ultima lectura, sin "ANA no envía"
         assertTrue(e.rios.all { it.texto.startsWith("sin datos de ANA") || it.texto.startsWith("sin caudales de ANA") })
-        assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.lineaRios, e.notaAna).any { it.contains("ANA no envía") })
+        assertFalse(listOfNotNull(e.frase, e.fraseDetalle, e.notaMedicion, e.notaAna).any { it.contains("ANA no envía") })
         // el medidor, como en el corte (zonaAhora.js anaLarga incluye el de la zona sola): la estacion y su fecha
         assertEquals("Estación Mashcón (ANA): sin datos desde ayer a las 00:00.", e.medidor?.sinMedicion)
         assertEquals("Última lectura: 0,34 m³/s", e.medidor?.ultimaLinea)

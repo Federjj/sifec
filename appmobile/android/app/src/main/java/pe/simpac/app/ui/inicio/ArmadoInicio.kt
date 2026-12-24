@@ -10,6 +10,7 @@ import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.dominio.Alertas
 import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.AvisosMapa
+import pe.simpac.app.dominio.AvisosTramo
 import pe.simpac.app.dominio.Cauces
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Departamentos
@@ -17,6 +18,7 @@ import pe.simpac.app.dominio.EntradaZona
 import pe.simpac.app.dominio.EstadoCauce
 import pe.simpac.app.dominio.EstadoTabla
 import pe.simpac.app.dominio.EstadoZona
+import pe.simpac.app.dominio.FilaRioUbicada
 import pe.simpac.app.dominio.Geo
 import pe.simpac.app.dominio.GeoJson
 import pe.simpac.app.dominio.Geometria
@@ -25,6 +27,7 @@ import pe.simpac.app.dominio.Lluvia
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Pronostico
 import pe.simpac.app.dominio.PronosticoMapa
+import pe.simpac.app.dominio.Proximas
 import pe.simpac.app.dominio.ProximoDelRio
 import pe.simpac.app.dominio.ProximoHidro
 import pe.simpac.app.dominio.RioResumen
@@ -32,6 +35,7 @@ import pe.simpac.app.dominio.Rios
 import pe.simpac.app.dominio.RiosZona
 import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Semaforo
+import pe.simpac.app.dominio.Senamhi
 import pe.simpac.app.dominio.TextoRio
 import pe.simpac.app.dominio.Tiempo
 import pe.simpac.app.dominio.ZonaAhora
@@ -47,7 +51,8 @@ import java.time.LocalDate
  *    rios con trazo (a Semaforo.RADIO_LOCAL_KM o menos del centro), la cobertura de ANA y de la lluvia, y los latidos de
  *    los lectores de SENAMHI y ANA.
  *  - El titular de la BD solo pone el texto, si es fresco y dice el mismo nivel (Semaforo.titularUsable); si no, una
- *    frase de reglas: la del rio si un rio sube el nivel por encima de las alertas, y si no Semaforo.fraseZona.
+ *    frase de reglas: la de tu rio si sube el nivel por encima de las alertas o si las dos dicen alerta o emergencia (con
+ *    las demas alertas debajo), y si no Semaforo.fraseZona.
  *  - Nada que falte (una consulta caida, ANA sin medir, un lector de SENAMHI caido, una copia guardada vieja) se dice
  *    como calma.
  *  - El aviso de huaicos de SENAMHI (quebrada_en) va aparte (QuebradaInicio): no cambia el nivel ni la frase.
@@ -112,6 +117,8 @@ object ArmadoInicio {
         // con los caudales de ANA que leyo el telefono (d.caudales ya es la union: AnaDirecta.unir), sus alertas de rio entran
         // como las del servidor y el telefono hace de relevo de ANA en los latidos: las mismas reglas con lo que se ve
         val ana = d.anaDirecta
+        // lo que viene se corta a la hora en que se leyeron las alertas: lo que empezo despues no esta entre ellas
+        val corteProximas = Proximas.corte(d.alertas.obtenidoEn, ahoraMs)
         val z = Semaforo.zona(
             EntradaZona(
                 departamento = depto, centro = d.centro, alertas = AnaDirecta.alertasCon(d.alertas.dato, ana, resumenes, d.trazos.dato),
@@ -128,6 +135,8 @@ object ArmadoInicio {
                 trazos = d.trazos.dato, trazosPendientes = d.trazosPendientes,
                 // la tabla de estaciones de SENAMHI que ubica la estacion de cada aviso hidrologico
                 estaciones = d.estaciones.dato, estadoEstaciones = estadoEstaciones(d, copia),
+                // los avisos por lluvias que empiezan en los proximos dias: nunca suben el nivel, solo cambian lo que dice la calma
+                proximas = d.proximas.dato, proximasCorteMs = corteProximas,
             ),
         )
         val alertasZona = z.alertasZona
@@ -148,7 +157,7 @@ object ArmadoInicio {
         val calmaVieja = copiaVieja && z.nivel == Nivel.NORMAL
         val nivel = if (calmaVieja) Nivel.SIN_DATO else z.nivel
 
-        // ---- el texto: el titular si sirve; si no, la frase de reglas (con el rio, si un rio sube el nivel) ----
+        // ---- el texto: el titular si sirve; si no, la frase de reglas (mas abajo, con el medidor) ----
         val titular = d.titular.dato
         val generadoMs = Tiempo.parsearMs(titular?.generado_en)
         val revisadoMs = Tiempo.parsearMs(titular?.revisado_en) ?: generadoMs
@@ -156,29 +165,24 @@ object ArmadoInicio {
         // va en la tarjeta (podria decir que no llegan los caudales o calmar con lo que no midio); va la frase de reglas
         val resumenSinAna = titular != null && ana?.enUso == true
         val usable = !resumenSinAna && Semaforo.titularUsable(titular, nivel, ahoraMs)
-        val nivelAlertas = alertasZona?.takeIf { it.isNotEmpty() }?.let { Alertas.nivelDeAlertas(it) }
+        // lo que las alertas ponen en tu zona (ZonaAhora.nivelEnZona: un rio de ANA con su estacion lejos, a lo mas "aviso"),
+        // lo mismo que el disco
+        val nivelAlertas = alertasZona?.takeIf { it.isNotEmpty() }?.let { a -> Nivel.maximo(a.map { z.nivelEnZona(it) }) }
         val peorRio = causas.minByOrNull { it.nivel?.orden ?: Int.MAX_VALUE }
         val nivelRio = peorRio?.nivel
         val fraseRio = peorRio?.frase
-        // Alertas.describir ya nombra los avisos hidrologicos (con su color oficial, que el detalle trae aunque la fila
-        // diga "aviso", y si su estacion queda en otra parte del departamento)
-        val local = Semaforo.fraseZona(z)
-        val rioManda = nivelRio != null && (nivelAlertas == null || nivelRio.orden < nivelAlertas.orden)
-        val frase = when {
-            calmaVieja -> "Estos datos de $depto se guardaron ${cuandoGuardado(alertasGuardadas, ahoraMs)}: no dicen cómo está ahora."
-            rioManda && fraseRio != null -> fraseRio
-            else -> local
-        }
-        val fraseDetalle = when {
-            calmaVieja -> null
-            rioManda -> local
-            else -> fraseRio
-        }
+        // que va primero (zonaAhora.js titularCorto): lo mas grave. A igual nivel de alerta o emergencia, tu rio (paso 1) antes
+        // que las alertas del departamento (paso 2); en "atentos", tu rio (paso 5) solo antes que un rio de ANA lejano (paso
+        // 5b), si las alertas no dicen nada mas: un aviso de SENAMHI que rige aqui va primero
+        val soloLejanos = nivelAlertas == Nivel.AVISO && z.riosLejanos.isNotEmpty() &&
+            alertasZona.orEmpty().all { a -> z.riosLejanos.any { it.fila == a } }
+        val rioManda = nivelRio != null && (nivelAlertas == null || nivelRio.orden < nivelAlertas.orden ||
+            (nivelRio == nivelAlertas && (nivelRio == Nivel.ALERTA || nivelRio == Nivel.EMERGENCIA || soloLejanos)))
 
         // ---- que hacer en alerta o emergencia (la frase del rio si la causa es un rio; la del aviso si no) ----
         val fuerte = nivel == Nivel.ALERTA || nivel == Nivel.EMERGENCIA
         val causaRio = fuerte && (nivelRio == nivel ||
-            alertasZona.orEmpty().any { (it.tipo == "caudal" || it.tipo == "aviso_hidro") && Alertas.nivelEnZona(it) == nivel })
+            alertasZona.orEmpty().any { (it.tipo == "caudal" || it.tipo == "aviso_hidro") && z.nivelEnZona(it) == nivel })
         val accion = when {
             !fuerte -> null
             causaRio -> if (nivel == Nivel.EMERGENCIA) Cauces.ACCION_EMERGENCIA else Cauces.ACCION_ALERTA
@@ -186,11 +190,6 @@ object ArmadoInicio {
         }
 
         // ---- los rios en pantalla ----
-        val destacado = Rios.destacado(rios)
-        val fallaRios = d.rios.fallo ?: d.senalesRios.fallo ?: d.caudales.fallo ?: d.vigilados.fallo
-            ?: (if (vigDepto.isNotEmpty()) d.senalesVigilados.fallo else null)
-        val avisoRios = fallaRios?.let { ErrorConsulta.paraPersona(it, "No se pudieron leer todos los ríos de $depto") }
-        val lineaRios = if (destacado == null && fallaRios == null) Rios.lineaSinDestacado(rios, z.faltaAna) else null
         // "Hace más de 3 h" (la hora del rio en rojo) solo si los rios de ANA no se actualizan por SIFEC: la ingesta detenida
         // sin el relevo de ANA al dia, o el worker entero (zonaAhora.js riosDesactualizados)
         val riosDesactualizados = (z.salud?.get("ingesta")?.viejo == true && !Salud.relevoAlDia(z.salud)) ||
@@ -229,29 +228,58 @@ object ArmadoInicio {
         // estacion (zonaAhora.js lineaOtroRio)
         val otroRio = if (cercano == null || distancias.isEmpty() || principal == null || armadoMedidor == null) null
         else otroRioDe(principal, eleccion.candidatos, armadoMedidor.medidor, cercano)
-        // la linea "Cuenca:" del medidor dice el aviso hidrologico vigente de su rio y el que todavia no rige, con su enlace
-        // (zonaRio.js notaCuenca con conHidro). Si su rio es el destacado y ya tiene su linea "Cuenca:" (un aviso de lluvias
-        // o la lluvia medida), el que viene va como otra oracion de esa linea y el vigente lo dicen el chip del rio y su
-        // enlace: la web dice una sola
+        // ---- la frase de reglas, si el titular no sirve: la de tu rio si va primero y, si no, la de la zona ----
+        // sin la hora de la ultima lectura del rio del medidor en caudal_actual, la que llego del historial (zonaAhora.js
+        // principal.ultima)
+        val conUltima = z.rioSinMedir?.takeIf { it.ultimaMs == null }?.let { r -> armadoMedidor?.ultimaMs?.let { ms -> z.copy(rioSinMedir = r.copy(ultimaMs = ms)) } }
+        val frase = when {
+            calmaVieja -> "Estos datos de $depto se guardaron ${cuandoGuardado(alertasGuardadas, ahoraMs)}: no dicen cómo está ahora."
+            rioManda && fraseRio != null -> fraseRio
+            // Alertas.describir ya nombra los avisos hidrologicos (con su color oficial, que el detalle trae aunque la fila
+            // diga "aviso", y si su estacion queda en otra parte del departamento)
+            else -> Semaforo.fraseZona(conUltima ?: z)
+        }
+        // debajo: con tu rio primero, las demas alertas, sin la fila de su misma estacion o aviso; con las alertas primero, la
+        // de tu rio, salvo que sea la del rio lejano que la frase ya dice con su estacion
+        val fraseDetalle = when {
+            calmaVieja -> null
+            rioManda -> peorRio?.let { Semaforo.detalleAlertas(z, it) }
+            else -> fraseRio?.takeUnless { misma(Semaforo.rioLejos(z.riosLejanos)?.estacion, peorRio?.estacion) }
+        }
+        // la linea "Cuenca:" del medidor dice lo de la zona de su rio, con su enlace (zonaRio.js notaCuenca con conHidro): su
+        // aviso hidrologico vigente, los avisos por lluvias y la lluvia medida sobre su cuenca y lo que todavia no rige
         val proximoMedidor = principal?.estado?.proximoHidro
-        val cuencaDestacado = destacado?.cuenca
-        val juntas = destacado != null && cuencaDestacado != null && armadoMedidor != null && esElRio(destacado, principal)
-        val rioDestacado = if (juntas && proximoMedidor != null) {
-            destacado.copy(cuenca = cuencaDestacado.copy(linea = "${cuencaDestacado.linea} ${oracionProximo(proximoMedidor)}"))
-        } else destacado
-        val cuenca = if (juntas) null else principal?.let { cuencaMedidor(it.estado) }
-        val medidor = armadoMedidor?.medidor
+        val cuenca = principal?.let { cuencaMedidor(it.estado, ahoraMs) }
+        // la frase de la zona ya dice una falla (zonaAhora.js titularCorto con origen "error"): las alertas sin leer o, sin
+        // alertas, los rios de ANA sin leer, sin un rio que mande. Las notas de lo que falta no la repiten
+        val fraseFalla = !(rioManda && fraseRio != null) && (alertasZona == null || (alertasZona.isEmpty() && z.riosZona == RiosZona.SIN_LEER))
+        // sin una lectura que mostrar, el medidor no se dibuja vacio si la medicion de ANA no se pudo consultar (la nota lo
+        // dice) o si la frase ya dice que los rios no se pudieron leer porque fallo la lista de rios o sus trazos: no es
+        // "sin medición reciente" (PanelZona.jsx ocultarMedidor, con titularDiceRios para "caudales" y "cauces"). En la
+        // copia del arranque sin caudal_actual guardado, mientras se consulta, va su esqueleto (medidorCargando): tampoco es
+        // "sin medición reciente"
+        val sinLectura = armadoMedidor?.medidor?.lectura == null
+        val caudalesPendientes = copia && d.caudales is Consulta.NoPedida
+        val fraseDiceRios = fraseFalla && alertasZona != null && (d.rios is Consulta.Fallo || d.trazos is Consulta.Fallo)
+        val ocultarMedidor = sinLectura && (d.caudales is Consulta.Fallo || fraseDiceRios || caudalesPendientes)
+        val medidorCargando = armadoMedidor != null && sinLectura && caudalesPendientes
+        val medidor = armadoMedidor?.medidor?.takeUnless { ocultarMedidor }
             ?.let { m -> if (m.atrasada && !riosDesactualizados) m.copy(atrasada = false) else m }
             ?.copy(otroRio = otroRio, cuenca = cuenca?.linea, urlCuenca = cuenca?.url)
         // el aviso hidrologico de tu rio que todavia no rige: un chip punteado, sin color (no sube ningun nivel). El del rio
         // principal, el mismo del medidor y de su linea "Cuenca:"; sin rio principal, el de tu rio de la zona
         val proximo = if (principal != null) proximoMedidor?.let { ProximoDelRio(principal.nombre, it) } else z.proximoTuRio
-        // el aviso hidrologico de otro tramo de tu rio (zonaAhora.js chipOtraEstacion): tambien del rio del medidor, con sus
-        // avisos por tramo; de un vigilado, ninguno; sin rio principal, el de tu rio de la zona
+        // otra estacion de tu rio (zonaAhora.js chipOtraEstacion): el aviso hidrologico de otro tramo o la estacion de ANA en
+        // alerta que no es la del medidor; tambien del rio del medidor, con sus avisos por tramo y sus lecturas; de un
+        // vigilado, ninguno; sin rio principal, el de tu rio de la zona
         val otraEstacion = when {
             principal == null -> z.otraEstacion
             !principal.trazado -> null
-            else -> principal.id?.let { z.tramos[it] }?.let { Semaforo.chipOtraEstacion(principal.nombre, it, ahoraMs) }
+            else -> principal.id?.let { id ->
+                Semaforo.chipOtraEstacion(
+                    principal.nombre, z.tramos[id] ?: AvisosTramo(), ahoraMs, z.lecturasTrazo[id].orEmpty(), principal.lectura, d.centro,
+                )
+            }
         }
         val origenDistancias = when {
             distancias.isEmpty() -> null
@@ -339,25 +367,26 @@ object ArmadoInicio {
         if (d.titular is Consulta.Fallo && d.alertas.leida) avisos += ErrorConsulta.paraPersona(d.titular.error, "No se pudo leer el resumen de SIFEC para $depto")
         if (d.alertas is Consulta.Fallo && d.titular.leida) avisos += ErrorConsulta.paraPersona(d.alertas.error, "No se pudieron leer las alertas oficiales")
         d.lluvia.fallo?.let { avisos += ErrorConsulta.paraPersona(it, "No se pudo leer la lluvia de SENAMHI") }
-        // la frase de la zona ya dice una falla (zonaAhora.js titularCorto con origen "error"): las alertas sin leer o, sin
-        // alertas, los rios de ANA sin leer, sin un rio que mande. Las notas de lo que falta no la repiten
-        val fraseFalla = !(rioManda && fraseRio != null) && (alertasZona == null || (alertasZona.isEmpty() && z.riosZona == RiosZona.SIN_LEER))
         // lo que deja el medidor y los chips de distancia a medias, con el texto y las condiciones de la web (zonaAhora.js
         // notas): la medicion del rio del medidor (con estacion de ANA y sin una lectura que valga), las zonas estimadas del
         // rio del pais mas cercano (las de un vigilado que fallan no tienen nota en la web: el chip solo da la distancia) y,
-        // sin los trazos de los rios ni medidor, la distancia
+        // sin los trazos de los rios ni rio para el medidor, la distancia. Con el medidor del rio, aunque no se dibuje
         val notasDistancias = buildList {
             val conEstacion = principal != null && (!principal.trazado || principal.estaciones.isNotEmpty() || principal.lectura != null)
-            if (d.caudales is Consulta.Fallo && conEstacion && medidor?.alDia != true && !fraseFalla) {
-                add("No se pudo consultar la medición de ANA. Revisa tu conexión.")
-            }
+            if (d.caudales is Consulta.Fallo && conEstacion && armadoMedidor?.medidor?.alDia != true && !fraseFalla) add(SIN_MEDICION_ANA)
             if (cercano != null && cercano.trazado && zonasCercano?.fallaron == true && cercano.metros <= DistanciasRio.LEJOS_M) {
                 add("No se pudo consultar la zona que podría inundarse ${DistanciasRio.delRio(cercano.nombre)}.")
             }
-            if (d.trazos is Consulta.Fallo && medidor == null && !fraseFalla) {
+            if (d.trazos is Consulta.Fallo && armadoMedidor == null && !fraseFalla) {
                 add("No se pudo consultar los ríos cercanos: falta la distancia al río y su medidor. Revisa tu conexión.")
             }
         }
+        // lo demas que no se pudo leer de los rios: no si la frase ya dice la falla (zonaAhora.js, titular con origen "error"),
+        // y la de los caudales tampoco si ya va en su nota
+        val fallaRios = if (fraseFalla) null else d.rios.fallo ?: d.senalesRios.fallo
+            ?: d.caudales.fallo?.takeUnless { SIN_MEDICION_ANA in notasDistancias } ?: d.vigilados.fallo
+            ?: (if (vigDepto.isNotEmpty()) d.senalesVigilados.fallo else null)
+        val avisoRios = fallaRios?.let { ErrorConsulta.paraPersona(it, "No se pudieron leer todos los ríos de $depto") }
 
         // ---- la copia en disco: el aviso principal (solo resumen y alertas) y una nota en cada seccion ----
         val todas = listOf(
@@ -380,9 +409,39 @@ object ArmadoInicio {
         // lo que se ve de entrada como texto de la zona: el titular corto de la BD si sirve (su detalle va plegado y puede
         // no verse); si no, la frase de reglas (zonaAhora.js compara con titular.texto)
         val textos = if (usable) listOf(titular?.titular_corto ?: titular?.titular) else listOf(frase, fraseDetalle)
+        val dichos = textos.filterNotNull().map { Cauces.sinTildes(it) }
+        // los mismos textos oracion por oracion (sinTildes borra los puntos): lo que se dice de un rio va en su oracion
+        val oraciones = textos.filterNotNull().flatMap { it.split(FIN_DE_ORACION) }.map { Cauces.sinTildes(it) }
+        // el rio del medidor con estacion de ANA y sin una medicion que valga, si el texto no lo dice ya (zonaAhora.js notas,
+        // con tieneEstacion y titularDiceRio): no si fallo la consulta de caudales (su nota va con el medidor), mientras se
+        // consulta (tampoco si la frase dice que se consultan los rios: titular.origen "cargando"), con la frase diciendo una
+        // falla ni en un corte largo (lo dicen el medidor y la nota del corte)
+        val conEstacion = principal != null && (!principal.trazado || principal.estaciones.isNotEmpty() || principal.lectura != null)
+        val diceConsultando = textos.any { t -> t != null && (Semaforo.CONSULTANDO_RIOS in t || Semaforo.CONSULTANDO_HIDRO in t) }
+        val notaMedicion = principal?.takeIf {
+            conEstacion && armadoMedidor?.medidor?.alDia != true && d.caudales is Consulta.Bien && !caudalesPendientes && !fraseFalla &&
+                !diceConsultando && !z.corteLargo && !z.deptoSinDatos && !diceMedicion(dichos, oraciones, it.nombre)
+        }?.let { p ->
+            "Sin medición reciente de ANA ${DistanciasRio.delRio(p.nombre)}${armadoMedidor?.ultimaMs?.let { " ${Tiempo.desdeCuando(it, ahoraMs)}" } ?: ""}."
+        }
+        // lo que el texto no dice de los rios (zonaAhora.js, paso 8): el aviso hidrologico de tu rio y un rio del departamento
+        // en alerta de ANA o con un aviso hidrologico naranja o rojo lejos de ti; ni ese rio ni la otra estacion de tu rio
+        // repiten una estacion que ya se dice
+        val hidroTuRio = principal?.let { chipHidro(it, z, ahoraMs, dichos, oraciones) }
+        val lejana = Semaforo.rioLejos(z.riosLejanos + z.hidrosLejanos)
+        val lejanaDicha = lejana != null && diceLejana(dichos, oraciones, lejana)
+        val otra = otraEstacion?.takeUnless { o -> lejanaDicha && misma(o.estacion, lejana?.estacion) }
+        val rioLejos = lejana?.takeUnless { lejanaDicha || misma(otra?.estacion, it.estacion) }
+            ?.let { ChipRioZona(Semaforo.textoRioLejos(it).replaceFirstChar { c -> c.uppercase() }, Nivel.AVISO) }
         // la nota del corte largo de ANA (o del de un solo departamento), una sola vez: no si el texto ya lo dice
         // (zonaAhora.js notaAna)
         val notaAna = if (calmaVieja) null else Semaforo.notaCorte(z, *textos.toTypedArray())
+        // lo que SENAMHI preve para los proximos dias (zonaAhora.js proximaLinea): solo si sube el nivel de la tarjeta y el
+        // texto de la zona no lo dice ya (el filtro /prevé/i de la web, que el titular del servidor puede traer); una linea
+        // aparte que nunca cambia el nivel ni cuenta en el chip de alertas
+        val proxima = Proximas.zona(d.proximas.dato, depto, nivel, corteProximas)
+            ?.takeIf { textos.none { t -> t?.contains("prevé", ignoreCase = true) == true } }
+            ?.let { "${it.texto}." }
         // lo que marca la red hidrometrica de SENAMHI en tu rio (zonaAhora.js senamhiDelRio) o, si tu rio no marca nada, en
         // el departamento, salvo que el texto visible ya diga, sin distinguir mayusculas, la misma estacion con el mismo
         // color en su forma larga o corta (zonaAhora.js marcaDicha; titular.py _con_marca): con otro color, o en otro rio
@@ -392,15 +451,18 @@ object ArmadoInicio {
             val dicho = textos.filterNotNull().joinToString(" ").lowercase()
             marca.takeIf { formas.none { f -> dicho.contains(f) } }
         }
-        // el detalle del titular, sin lo que la tarjeta ya dice: su titular, el chip del rio y el de lo que marca SENAMHI, las
-        // lineas de los rios y la nota del corte de ANA; en un corte largo, tampoco la oracion que lo dice con otras palabras
-        // (zonaAhora.js resumenServidor: "SENAMHI marca en naranja su estación Huallape..." iba en el chip y en el detalle)
-        val chipRio = destacado?.let { r -> if (r.cuenca != null && r.medicion != null) "${nombreRio(r.nombre)} · ${r.medicion}" else "${nombreRio(r.nombre)}: ${r.texto}" }
+        // el detalle del titular, sin lo que la tarjeta ya dice: su titular, los chips de los rios y el de lo que marca
+        // SENAMHI, las lineas de los rios, la de lo que viene y la nota del corte de ANA; en un corte largo, tampoco la oracion
+        // que lo dice con otras palabras (zonaAhora.js resumenServidor: "SENAMHI marca en naranja su estación Huallape..." iba
+        // en el chip y en el detalle)
         val detalleResumen = if (!usable) null else ResumenSifec.sinRepetir(
             titular?.detalle,
-            listOf(titular?.titular_corto ?: titular?.titular, chipRio, marcaSenamhi, notaAna, lineaRios, avisoRios),
+            listOf(
+                titular?.titular_corto ?: titular?.titular, otra?.texto, hidroTuRio?.texto, rioLejos?.texto, marcaSenamhi, notaAna,
+                notaMedicion, avisoRios, proxima,
+            ),
             // en el corte largo o en el de la zona sola la tarjeta ya dice el corte (zonaAhora.js zona.anaLarga)
-        omitirCorte = z.corteLargo || z.deptoSinDatos,
+            omitirCorte = z.corteLargo || z.deptoSinDatos,
         )
 
         val ambasFallaron = d.titular is Consulta.Fallo && d.alertas is Consulta.Fallo
@@ -427,25 +489,25 @@ object ArmadoInicio {
             accion = accion,
             causaRio = causaRio,
             alertasZona = alertasZona ?: emptyList(),
+            nivelAlertas = alertasZona?.filter { Alertas.esOficial(it) }?.map { z.nivelEnZona(it) }?.minByOrNull { it.orden },
             alertasLeidas = alertasZona != null,
             rios = rios,
-            rioDestacado = rioDestacado,
-            detalleDestacado = destacado?.let { trazados[it.rioAna]?.detalle },
-            metaDestacado = destacado?.let { metaRio(it, ahoraMs) },
-            atrasoDestacado = riosDesactualizados &&
-                destacado?.let { it.fuente != "SENAMHI" && it.lecturaMs != null && !it.sinMedicion && Tiempo.desactualizado(it.lecturaMs, ahoraMs) } == true,
-            otraEstacion = otraEstacion,
+            otraEstacion = otra,
+            hidroTuRio = hidroTuRio,
+            rioLejos = rioLejos,
             proximoHidro = proximo?.let { (rio, p) -> chipProximo(rio, p) },
             urlProximoHidro = proximo?.proximo?.url?.takeIf { it.startsWith("https://") },
-            lineaRios = lineaRios,
+            notaMedicion = notaMedicion,
             avisoRios = avisoRios,
             riosLeidos = d.rios.leida && d.caudales.leida,
             medidor = medidor,
+            medidorCargando = medidorCargando,
             pedirUltima = armadoMedidor?.pedido,
             distancias = distancias,
             origenDistancias = origenDistancias,
             notasDistancias = notasDistancias,
             rioCercano = cercano,
+            verRio = cercano?.let { verRioDe(it, d, caucesVigilados, vigDepto) },
             riosCerca = cerca.trazados,
             lluvia = lluvia,
             enfen = snapshot?.enfen,
@@ -473,6 +535,7 @@ object ArmadoInicio {
             avisosSinLeer = avisosSinLeer,
             marcaSenamhi = marcaSenamhi,
             notaAna = notaAna,
+            proxima = proxima,
             // el aviso de huaicos va aparte: no entra en el nivel ni en la frase de la zona (Semaforo no lo lee)
             quebrada = QuebradaInicio.desde(
                 d.quebrada, d.puntoQuebrada, d.porGps, Departamentos.porNombre(depto)?.capital ?: depto, ahoraMs,
@@ -512,18 +575,6 @@ object ArmadoInicio {
 
     // ---- rios ----
 
-    /**
-     * "Medido hoy 18:00 · estación a 2,3 km" para el chip del rio; null si no se sabe cuando se midio o si el chip dice un
-     * aviso hidrologico de SENAMHI (la hora de ANA no es la del aviso: donde queda su estacion lo dice detalleDestacado).
-     */
-    fun metaRio(r: RioResumen, ahoraMs: Long): String? {
-        if (r.fuente == "SENAMHI") return null
-        val cuando = Rios.cuandoMedido(r, ahoraMs)?.takeIf { it.isNotBlank() } ?: return null
-        val donde = r.km?.let { " · estación a ${Geo.distanciaTexto(it)}" } ?: ""
-        val fuente = if (r.sinMedicion) "Última medición de ANA" else "Medido"
-        return "$fuente $cuando$donde"
-    }
-
     /** "Río Mashcón" (sin duplicar "Río"; "Quebrada Ingenio" queda igual): Semaforo.nombreRio. */
     fun nombreRio(nombre: String): String = Semaforo.nombreRio(nombre)
 
@@ -561,24 +612,171 @@ object ArmadoInicio {
     data class CuencaMedidor(val linea: String, val url: String?)
 
     /**
-     * La linea "Cuenca:" del medidor con la zona de su rio (zonaRio.js notaCuenca con conHidro, MedidorCaudal.jsx): primero
-     * su aviso hidrologico vigente, con su color, si no dice si es crecida o descenso y, si dice crecida, que el rio puede
-     * subir ("aviso hidrológico rojo de SENAMHI para el río; el río puede subir."; "el caudal" o "el nivel" con una lectura
-     * de ANA, "seguir subiendo" si ya paso su nivel de alerta); despues el que todavia no rige ("Desde las 18:00, aviso
-     * hidrológico naranja de SENAMHI para el río."). El enlace, el del vigente o, sin el, el del que viene. Lo de las lluvias
-     * sobre la cuenca lo dice la fila del rio. null sin ninguno de los dos.
+     * La linea "Cuenca:" del medidor con la zona de su rio (zonaRio.js notaCuenca con conHidro, MedidorCaudal.jsx), con lo
+     * que dicen sus senales y menciones (Cauces.estadoZona). Primero, juntos con "y": su aviso hidrologico vigente ("aviso
+     * hidrológico rojo de SENAMHI para el río", con " (no indica si es crecida o descenso)" si no lo dice), el aviso naranja
+     * o rojo por lluvias sobre su cuenca en curso ("aviso naranja de SENAMHI por lluvias vigente hoy (hasta el 24 dic
+     * 08:00)") o, sin el, el amarillo ("aviso amarillo de SENAMHI por lluvias vigente hoy"), y la lluvia medida sobre su
+     * referencia ("la estación Chota midió más lluvia que su referencia de SENAMHI"); si alguno dice que el rio puede subir
+     * (el naranja o rojo de hoy, la lluvia medida o un aviso hidrologico de crecida), "; el caudal puede subir" ("el nivel"
+     * o "el río" segun su lectura, "seguir subiendo" si ya paso su nivel de alerta). Despues, el naranja o rojo por lluvias
+     * que todavia no empieza ("Desde mañana, aviso rojo."; con el color del de hoy, "Mañana sigue con aviso naranja.") y el
+     * aviso hidrologico que todavia no rige ("Desde las 18:00, aviso hidrológico naranja de SENAMHI para el río."). El
+     * enlace, el del primero que lo tiene en ese orden. null sin nada de eso. De un rio con trazo llegan solo sus avisos
+     * hidrologicos: rio_cauce_senal no trae avisos por lluvias ni lluvia medida.
      */
-    fun cuencaMedidor(estado: EstadoZona): CuencaMedidor? {
+    fun cuencaMedidor(estado: EstadoZona, ahoraMs: Long): CuencaMedidor? {
         val hidro = estado.senales.firstOrNull { it.clave == "hidro" }
+        val hoy = estado.lluviaHoy
+        val amarillo = estado.lluviaAmarilla
+        val medida = estado.lluviaMedida
+        val luego = estado.lluviaLuego
         val proximo = estado.proximoHidro
-        if (hidro == null && proximo == null) return null
-        val vigente = hidro?.let { s ->
-            val sube = if (s.indeterminado) "" else "; ${subida(estado.t)}"
-            "Aviso hidrológico${s.color?.let { " $it" } ?: ""} de SENAMHI para el río${if (s.indeterminado) SIN_SENTIDO else ""}$sube."
+        if (hidro == null && hoy == null && amarillo == null && medida.isEmpty() && luego == null && proximo == null) return null
+        val partes = buildList {
+            hidro?.let { add("aviso hidrológico${it.color?.let { c -> " $c" } ?: ""} de SENAMHI para el río${if (it.indeterminado) SIN_SENTIDO else ""}") }
+            if (hoy != null) {
+                val hasta = Tiempo.parsearMs(hoy.fin)?.let { " (hasta el ${Tiempo.diaMesHora(it, ahoraMs)})" } ?: ""
+                add("aviso ${Cauces.colorAviso(hoy.nivel)} de SENAMHI por lluvias vigente hoy$hasta")
+            } else if (amarillo != null) {
+                add("aviso amarillo de SENAMHI por lluvias vigente hoy")
+            }
+            if (medida.size == 1) {
+                add(medida[0].nombre?.takeIf { it.isNotBlank() }?.let { "la estación $it midió más lluvia que su referencia de SENAMHI" }
+                    ?: "una estación de la cuenca midió más lluvia que su referencia de SENAMHI")
+            }
+            else if (medida.size > 1) add("${medida.size} estaciones de la cuenca midieron más lluvia que su referencia de SENAMHI")
         }
-        val oraciones = listOfNotNull(vigente, proximo?.let { oracionProximo(it) }).joinToString(" ")
-        val url = (hidro?.url ?: proximo?.url)?.takeIf { it.startsWith("https://") }
-        return CuencaMedidor("Cuenca: ${oraciones.replaceFirstChar { it.lowercase() }}", url)
+        val sube = hoy != null || medida.isNotEmpty() || (hidro != null && !hidro.indeterminado)
+        val oraciones = buildList {
+            if (partes.isNotEmpty()) add("${partes.joinToString(" y ")}${if (sube) "; ${subida(estado.t)}" else ""}.")
+            if (luego != null) {
+                val cuando = cuandoEmpieza(Tiempo.parsearMs(luego.inicio), ahoraMs)
+                val color = Cauces.colorAviso(luego.nivel)
+                add(
+                    if (hoy != null && hoy.nivel == luego.nivel) "${cuando.replaceFirstChar { it.uppercase() }} sigue con aviso $color."
+                    else "Desde $cuando, aviso $color.",
+                )
+            }
+            proximo?.let { add(oracionProximo(it)) }
+        }
+        val url = listOf(
+            hidro?.url,
+            hoy?.let { Senamhi.urlAvisoLluvia(it.tipo, it.url) },
+            luego?.let { Senamhi.urlAvisoLluvia(it.tipo, it.url) },
+            amarillo?.let { Senamhi.urlAvisoLluvia(it.tipo, it.url) },
+            proximo?.url,
+        ).firstOrNull { !it.isNullOrBlank() }?.takeIf { it.startsWith("https://") }
+        return CuencaMedidor("Cuenca: ${oraciones.joinToString(" ").replaceFirstChar { it.lowercase() }}", url)
+    }
+
+    /**
+     * Desde cuando rige un aviso por lluvias que todavia no empieza (zonaRio.js desdeCuando): "mañana", "hoy" o "el 26 dic";
+     * sin un inicio que se entienda, "mañana" (Cauces.estadoZona: "Desde mañana rige ...").
+     */
+    private fun cuandoEmpieza(inicioMs: Long?, ahoraMs: Long): String {
+        if (inicioMs == null) return "mañana"
+        val dia = java.time.Instant.ofEpochMilli(inicioMs).atZone(Tiempo.ZONA_PERU).toLocalDate()
+        return when (dia.toEpochDay() - Tiempo.hoyPeru(ahoraMs).toEpochDay()) {
+            1L -> "mañana"
+            0L -> "hoy"
+            else -> Tiempo.elDia(inicioMs, ahoraMs)
+        }
+    }
+
+    /** Lo que esta a mas de esto de tu zona se dice con su distancia en el chip del aviso de tu rio (zonaAhora.js ESTACION_LEJOS_KM). */
+    private const val ESTACION_LEJOS_KM = 15.0
+
+    /**
+     * El chip del aviso hidrologico de tu rio (zonaAhora.js, chip "hidro"): "Aviso hidrológico amarillo de SENAMHI para el
+     * río Ucayali en Requena", con su distancia si su estacion queda a mas de ESTACION_LEJOS_KM ("en Cacao (a 57 km)") y " (no
+     * indica si es crecida o descenso)" si no lo dice; de uno que SIFEC no pudo ubicar, "...en Requena; SIFEC no pudo
+     * ubicar su estación". Con el nivel que pone en tu tramo (el de su senal). null si el rio no tiene uno o si el texto de
+     * la zona (`dichos`, sin tildes; `oraciones`, lo mismo por oracion) ya lo dice: una oracion con un aviso hidrologico y el
+     * rio, y su estacion si la tiene (la web lo calla si su titular es el de ese aviso, que nombra la estacion).
+     */
+    private fun chipHidro(p: RioMedidor, z: ZonaAhora, ahoraMs: Long, dichos: List<String>, oraciones: List<String>): ChipRioZona? {
+        val s = p.estado.senales.firstOrNull { it.clave == "hidro" } ?: return null
+        val tramo = if (p.trazado) p.id?.let { z.tramos[it] } else null
+        val vigente = p.estado.hidro
+        // sin un aviso vigente de tu tramo, la senal es la del aviso que no se pudo ubicar (PrincipalZona.conAvisosSinUbicar)
+        val sinUbicar = if (vigente == null && tramo != null) {
+            Cauces.hidroVigente(tramo.sinUbicar.map { it.aviso }, ahoraMs)?.let { h -> tramo.sinUbicar.firstOrNull { it.aviso === h.aviso } }
+        } else null
+        val ubicado = if (sinUbicar == null) tramo?.locales?.firstOrNull { it.aviso === vigente?.aviso } else null
+        val estacion = (sinUbicar ?: ubicado)?.nombre?.takeIf { it.isNotBlank() }
+        val rio = nombreSuelto(p.nombre)
+        val dicho = rio.isNotEmpty() && oraciones.any { it.contains(AVISO_HIDROLOGICO) && it.contains(rio) } &&
+            (estacion == null || dichos.any { it.contains(Cauces.sinTildes(estacion)) })
+        if (dicho) return null
+        val lejos = ubicado?.km?.takeIf { it > ESTACION_LEJOS_KM }?.let { " (a ${Geo.distanciaTexto(it)})" } ?: ""
+        val enDonde = estacion?.let { " en $it$lejos" } ?: ""
+        val extra = when {
+            sinUbicar != null -> "; SIFEC no pudo ubicar su estación"
+            s.indeterminado -> SIN_SENTIDO
+            else -> ""
+        }
+        return ChipRioZona(
+            "Aviso hidrológico ${s.color ?: "amarillo"} de SENAMHI para ${Semaforo.elRio(p.nombre)}$enDonde$extra",
+            Nivel.deZona(s.nivel),
+        )
+    }
+
+    /** "Río Mashcón" -> "mashcon", "Río Chancay (Huaral)" -> "chancay": como el texto de la zona nombra al rio, sin tildes. */
+    private fun nombreSuelto(nombre: String): String =
+        Cauces.sinTildes(nombre).replace(PREFIJO_CAUCE, "").substringBefore("(").trim()
+
+    // compiladas una vez: corren en cada armado de Inicio
+    private val PREFIJO_CAUCE = Regex("^(rio|quebrada|lago|laguna)\\s+")
+    /** Un punto y un espacio: "N.º 900" y "3809.4" no cortan. */
+    private val FIN_DE_ORACION = Regex("\\.\\s+")
+
+    /**
+     * El texto de la zona ya dice que el rio no tiene una medicion que valga (zonaAhora.js titularDiceRio: el titular
+     * "sin_medicion" o el que dice de cuando es su ultimo dato): una de sus `oraciones` con el rio y "sin medición", "sin
+     * datos" o "no sabemos cómo está", o un texto entero (`dichos`) con el rio y "Último dato de ANA del 16 dic; puede haber
+     * cambiado.", que va en su propia oracion despues de la alerta del rio (Semaforo.ultimoDato).
+     */
+    private fun diceMedicion(dichos: List<String>, oraciones: List<String>, nombre: String): Boolean {
+        val rio = nombreSuelto(nombre).takeIf { it.isNotEmpty() } ?: return false
+        return oraciones.any { o -> o.contains(rio) && SIN_MEDICION.any { o.contains(it) } } ||
+            dichos.any { it.contains(rio) && it.contains("ultimo dato de ana") }
+    }
+
+    private val SIN_MEDICION = listOf("sin medicion", "sin datos", "no sabemos como esta")
+
+    /**
+     * El texto de la zona ya nombra ese rio lejano (Semaforo.rioLejos): su estacion de ANA o, de un aviso hidrologico, una
+     * oracion que habla de uno con su rio o con su estacion.
+     */
+    private fun diceLejana(dichos: List<String>, oraciones: List<String>, l: FilaRioUbicada): Boolean {
+        val estacion = Cauces.sinTildes(l.estacion)
+        if (l.fila.tipo != "aviso_hidro") return dichos.any { it.contains(estacion) }
+        val nombres = listOf(estacion, l.rio?.let { nombreSuelto(it) }.orEmpty()).filter { it.isNotEmpty() }
+        return oraciones.any { o -> o.contains(AVISO_HIDROLOGICO) && nombres.any { o.contains(it) } }
+    }
+
+    private const val AVISO_HIDROLOGICO = "aviso hidrologico"
+
+    /** La nota del medidor si fallo la consulta de caudales (zonaAhora.js notas). */
+    private const val SIN_MEDICION_ANA = "No se pudo consultar la medición de ANA. Revisa tu conexión."
+
+    /** La misma estacion (sin tildes ni mayusculas); dos null no son la misma. */
+    private fun misma(a: String?, b: String?): Boolean = a != null && b != null && Cauces.sinTildes(a) == Cauces.sinTildes(b)
+
+    /** Hasta donde se acerca el mapa al encuadrar a la persona y el tramo mas cercano de un rio del pais (zonaAhora.js rioParaVer). */
+    const val ZOOM_TU_Y_RIO = 16.0
+
+    /**
+     * "Ver el río Rímac en el mapa" (TuZona.jsx, con zonaAhora.js rioParaVer y App.jsx verRio) del rio mas cercano `c`: de un
+     * rio del pais, la caja de tu punto y el tramo mas cercano de su trazo (DistanciasRio.cajaTuYRio), hasta el zoom 16;
+     * de un vigilado, su cauce entero, hasta su zoom (al menos 14).
+     */
+    internal fun verRioDe(c: RioCerca, d: DatosInicio, cauces: Map<String, Geometria?>, vigDepto: List<RioVigiladoMapa>): VerRio {
+        val texto = "Ver ${DistanciasRio.elRio(c.nombre)} en el mapa"
+        if (c.trazado) return VerRio(texto, c.id, DistanciasRio.cajaTuYRio(d.centro.lat, d.centro.lon, d.trazos.dato?.get(c.id)?.lineas), ZOOM_TU_Y_RIO)
+        val zoom = maxOf(vigDepto.firstOrNull { it.id == c.id }?.zoom ?: 13, 14)
+        return VerRio(texto, c.id, cauces[c.id]?.let { GeoJson.caja(it) }, zoom.toDouble())
     }
 
     /** "el río puede subir", "el caudal puede subir" o "el nivel puede seguir subiendo" (zonaRio.js notaCuenca `que` y `yaSubio`). */
@@ -633,9 +831,6 @@ object ArmadoInicio {
         val clave = pedidoDe(p)?.clave ?: return null
         return d.ultimaMedidor.dato?.takeIf { d.claveUltima == clave }
     }
-
-    /** El rio de la fila destacada es el principal (el mismo vigilado o el mismo rio con trazo). */
-    private fun esElRio(r: RioResumen, p: RioMedidor): Boolean = p.id != null && r.rioAna == p.id && r.vigilado == !p.trazado
 
     /**
      * El rio del medidor sin lectura que valga pide su ultima lectura al historial (EstadoInicio.pedirUltima) en un segundo
@@ -760,8 +955,11 @@ object ArmadoInicio {
         return listOf(HidroSenamhi.textoMarca(peor, n), corta)
     }
 
-    /** El medidor armado y lo que falta pedir al historial para el (null si nada). */
-    internal class MedidorArmado(val medidor: MedidorInicio, val pedido: PedidoUltima?)
+    /**
+     * El medidor armado, lo que falta pedir al historial para el (null si nada) y, sin una medicion que valga, cuando se midio
+     * su ultima lectura conocida (`ultimaMs`; null si no se sabe): la de la nota "Sin medición reciente de ANA ... desde ...".
+     */
+    internal class MedidorArmado(val medidor: MedidorInicio, val pedido: PedidoUltima?, val ultimaMs: Long? = null)
 
     /**
      * El medidor del rio principal `p` (zonaAhora.js calcularZona, pasos 3 y 10; MedidorCaudal.jsx): su lectura si vale
@@ -810,7 +1008,10 @@ object ArmadoInicio {
             sinMedicion = textos?.sinMedicion,
             ultimaLinea = textos?.linea,
         )
-        return MedidorArmado(medidor, if (c != null || ultima != null) null else pedidoDe(p))
+        return MedidorArmado(
+            medidor, if (c != null || ultima != null) null else pedidoDe(p),
+            if (vale) null else ultima?.let { Cauces.lecturaMs(it) },
+        )
     }
 
     /** Lo que dice el medidor sin una medicion que valga: su frase y la linea de su ultima lectura (null si no se sabe). */
@@ -934,7 +1135,8 @@ object ArmadoInicio {
      * termina; las alertas de la copia en disco dejan de valer para la calma a los 90 min (COPIA_VIEJA_MS); el titular deja
      * de usarse a los 90 min (Semaforo.TITULAR_FRESCO_MS) y pasa a desactualizado a las 3 h (Tiempo.DESACTUALIZADO_MS).
      * null si no vence nada. Sin red, Inicio se vuelve a armar a esa hora con lo ya leido (InicioViewModel): un "Tranquilo"
-     * pasa a "sin datos" a tiempo aunque la red no responda.
+     * pasa a "sin datos" a tiempo aunque la red no responda. Un aviso por lluvias de los proximos dias que empieza no cuenta:
+     * lo ya leido no lo tiene entre las alertas, y pasa a ellas con la recarga (Proximas.corte).
      */
     fun proximoVencimiento(d: DatosInicio, desdeMs: Long): Long? = vencimientos(d).firstOrNull { it > desdeMs }
 

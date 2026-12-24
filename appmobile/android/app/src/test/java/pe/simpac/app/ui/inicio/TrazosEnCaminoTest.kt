@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pe.simpac.app.data.AvisoHidro
@@ -18,6 +19,8 @@ import pe.simpac.app.data.LecturaRio
 import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioCauceResumen
 import pe.simpac.app.data.RioCauceSenal
+import pe.simpac.app.data.RioSenal
+import pe.simpac.app.data.RioVigiladoMapa
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Nivel
 import pe.simpac.app.dominio.Semaforo
@@ -79,6 +82,31 @@ class TrazosEnCaminoTest {
     }
 
     @Test
+    fun mientras_se_consultan_los_rios_no_hay_nota_de_que_falta_la_medicion() = runBlocking {
+        // el Mashcon (vigilado, el rio del medidor) medido hace dos dias: con los trazos en camino la frase dice "Consultando
+        // los ríos de ANA…" y la nota espera (zonaAhora.js notas: no con el titular "cargando"); al llegar, se dice
+        val vigilado = RioVigiladoMapa(
+            id = "mashcon", nombre = "Río Mashcón", departamento = "Cajamarca", estacion_ana = "Mashcón", rio_ana = "Mashcon",
+            centro_lat = -7.16, centro_lon = -78.51,
+        )
+        val vieja = SAN_MARCOS.copy(
+            estacion = "Mashcón", rio = "Mashcon", fecha = "2026-12-16", valor = 0.34, umbral_alerta = 14.0, umbral_emergencia = 18.0,
+            lat = -7.165, lon = -78.4783,
+        )
+        val datos = DATOS.copy(
+            vigilados = bien(listOf(vigilado)), senalesVigilados = bien(listOf(RioSenal("mashcon"))), caudales = bien(listOf(SAN_MARCOS, vieja)),
+        )
+        val trazos = CompletableDeferred<Consulta<Map<String, TrazoRio>>>()
+        val pendiente = withTimeout(2_000) { InicioViewModel.conLlegados(datos, trazos, null) }
+        val e = ArmadoInicio.armar(pendiente, AHORA)
+        assertEquals(Semaforo.CONSULTANDO_RIOS, e.frase)
+        assertNull(e.notaMedicion)
+        trazos.complete(bien(TRAZOS))
+        val llego = ArmadoInicio.armar(InicioViewModel.conLlegados(pendiente, trazos, null), AHORA)
+        assertEquals("Sin medición de ANA del río Mashcón desde el 16 dic.", llego.frase)
+    }
+
+    @Test
     fun con_la_tabla_lista_el_aviso_sin_ubicar_de_un_rio_corto_espera_los_trazos() = runBlocking {
         // un rio corto de Cajamarca (40 km) con un aviso cuya estacion no esta en la tabla (9 de 87 ce faltan en estacion) ni
         // en ANA: mientras llegan los trazos no se sabe si pasa por tu zona. Antes decia "puede ser de tu tramo" y subia la
@@ -100,7 +128,7 @@ class TrazosEnCaminoTest {
         val e = ArmadoInicio.armar(pendiente, AHORA)
         assertEquals(Nivel.SIN_DATO, e.nivel)
         assertEquals(Semaforo.CONSULTANDO_RIOS, e.frase)
-        val textos = listOfNotNull(e.frase, e.fraseDetalle, e.detalleDestacado) + e.rios.map { it.texto }
+        val textos = listOfNotNull(e.frase, e.fraseDetalle, e.hidroTuRio?.texto, e.otraEstacion?.texto) + e.rios.map { it.texto }
         assertFalse(textos.toString(), textos.any { it.contains("no pudo ubicar") })
         // llegan los trazos y el Llaucano pasa a mas de 50 km: el aviso es de otro tramo y la calma vuelve
         val lejano = TrazoRio.de("llaucano", JsonSifec.parseToJsonElement("""{"type":"LineString","coordinates":[[-78.95,-6.00],[-78.90,-5.95]]}"""))!!

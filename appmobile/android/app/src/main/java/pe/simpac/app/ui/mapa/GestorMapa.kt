@@ -1129,9 +1129,14 @@ class GestorMapa(
         mapa.controller.animateTo(GeoPoint(p.lat, p.lon), zoom, MOVIMIENTO_MS)
     }
 
-    fun encuadrar(c: Caja) {
+    /** Vuela hasta la caja `c` con un borde de 24 dp; con `zoomMax`, sin acercarse mas que eso (la web: fitBounds con maxZoom). */
+    fun encuadrar(c: Caja, zoomMax: Double? = null) {
         val bb = BoundingBox(c.norte, c.este, c.sur, c.oeste)
-        mapa.post { mapa.zoomToBoundingBox(bb, true, (24 * densidad).toInt()) }
+        val borde = (24 * densidad).toInt()
+        mapa.post {
+            if (zoomMax != null) mapa.zoomToBoundingBox(bb, true, borde, zoomMax, null)
+            else mapa.zoomToBoundingBox(bb, true, borde)
+        }
     }
 
     /** Al parar el mapa: detalle de los rios, nombres, que avisos tocan la vista, El Nino a la vista, rombos y aviso al ViewModel. */

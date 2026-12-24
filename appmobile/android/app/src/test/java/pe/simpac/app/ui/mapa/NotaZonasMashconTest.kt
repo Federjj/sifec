@@ -63,7 +63,7 @@ class NotaZonasMashconTest {
         latidos = bien(LATIDOS_OK), hidro = bien(emptyList()), avisos = bien(emptyList()), caudales = bien(listOf(MASHCON, YONAN)),
         vigilados = bien(listOf(VIGILADO)), zonasVigilado = bien(listOf(ZONA)), senalesVigilado = bien(listOf(RioSenal("mashcon"))),
         cauces = bien(listOf(JEQUETEPEQUE)), senalesCauces = bien(listOf(RioCauceSenal("jequetepeque"))),
-        senamhiCauces = bien(listOf(RioCauceSenamhi("jequetepeque"))),
+        senamhiCauces = bien(listOf(RioCauceSenamhi("jequetepeque"))), latidosHidro = null,
     )
 
     private suspend fun nota(l: LecturasMapa): String? = armarMapa(l, LEIDO).estado.notaVigilados

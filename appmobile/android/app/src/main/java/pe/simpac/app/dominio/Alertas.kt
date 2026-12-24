@@ -314,14 +314,15 @@ object Alertas {
     /**
      * Los rios de ANA en crecida (nivel.js textosRios; titular.py _textos_rios): por nivel, "2 ríos en emergencia según
      * ANA" si llegan enteros, y los lejanos aparte (cuentan como aviso): "río Ucayali en alerta según ANA en Requena, a
-     * 412 km de Pucallpa" o "3 ríos en alerta según ANA en otras partes de Ucayali".
+     * 412 km de Pucallpa" o "3 ríos en alerta según ANA en otras partes de Ucayali". Llega entero el que cuenta con su nivel
+     * para `enZona`.
      */
-    private fun textosRios(alertas: List<AlertaActual>, departamento: String?): List<String> {
+    private fun textosRios(alertas: List<AlertaActual>, departamento: String?, enZona: (AlertaActual) -> Nivel): List<String> {
         val rios = alertas.filter { it.tipo == "caudal" }
         val partes = mutableListOf<String>()
         for (nivel in listOf("emergencia", "alerta")) {
             val delNivel = rios.filter { it.nivel == nivel }
-            val (lejanos, enteros) = delNivel.partition { nivelTexto(nivelEnZona(it)) != nivel }
+            val (lejanos, enteros) = delNivel.partition { nivelTexto(enZona(it)) != nivel }
             if (enteros.isNotEmpty()) partes += "${n(enteros.size, "río", "ríos")} en $nivel según ANA"
             val d = donde(departamento, lejanos.mapNotNull { it.zona?.takeIf { z -> z.isNotBlank() } }.distinct())
             if (lejanos.size == 1) {
@@ -342,15 +343,17 @@ object Alertas {
      * de SENAMHI por lluvias, aviso hidrológico rojo de SENAMHI por el río Pachitea, 1 río en emergencia según ANA, 2 ríos
      * muy bajos según ANA y lluvia por encima de la referencia de SENAMHI en 3 estaciones". Lo que llega solo a una
      * parte del departamento lo dice ("en parte de Lima", "a 120 km de Pucallpa"). Sin `departamento`, "en parte de"
-     * nombra los departamentos de cada caso. null sin alertas.
+     * nombra los departamentos de cada caso. `enZona`: lo que cada rio de ANA pone en la zona (ZonaAhora.nivelEnZona, por la
+     * distancia a su estacion: uno a pocos km de ti cuenta entero aunque no llegue a la capital); sin el, la regla del
+     * departamento. null sin alertas.
      */
-    fun describir(alertas: List<AlertaActual>, departamento: String? = null): String? {
+    fun describir(alertas: List<AlertaActual>, departamento: String? = null, enZona: (AlertaActual) -> Nivel = ::nivelEnZona): String? {
         val partes = mutableListOf<String>()
         val avisos = agruparAvisos(alertas, "aviso")
         if (avisos.isNotEmpty()) partes += textoAvisos(avisos, departamento)
         val hidro = agruparAvisos(alertas, "aviso_hidro")
         if (hidro.isNotEmpty()) partes += textoHidro(hidro, departamento)
-        partes += textosRios(alertas, departamento)
+        partes += textosRios(alertas, departamento, enZona)
         val bajos = alertas.count { it.tipo == "nivel_bajo" }
         if (bajos > 0) partes += "${n(bajos, "río muy bajo", "ríos muy bajos")} según ANA"
         val lluvia = alertas.filter { it.tipo == "lluvia" }.map { it.referencia }.toSet().size

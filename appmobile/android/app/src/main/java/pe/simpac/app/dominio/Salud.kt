@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import pe.simpac.app.data.CaudalActual
 import pe.simpac.app.data.Latido
+import pe.simpac.app.data.Resultado
 
 /**
  * Lo que dice el latido de una tarea del worker (tabla latido) en su ultima vuelta.
@@ -77,11 +78,23 @@ object Salud {
     )
 
     /**
-     * Los latidos que leen Inicio, el mapa y Alertas: los avisos de SENAMHI, la ingesta y el relevo de ANA ('ana'), el
-     * pronostico (Inicio no culpa a SENAMHI de un pronostico viejo si el que fallo fue el lector de SIFEC) y los avisos
-     * hidrologicos.
+     * Los latidos con que Inicio, el mapa y Alertas deciden lo que pueden afirmar de la zona: los avisos de SENAMHI, la
+     * ingesta y el relevo de ANA ('ana'), el pronostico (Inicio no culpa a SENAMHI de un pronostico viejo si el que fallo
+     * fue el lector de SIFEC) y los avisos hidrologicos. Salen de la consulta de todos (LATIDOS) con latidosDe.
      */
     val SERVICIOS: List<String> = listOf("ana", "avisos", "ingesta", "pronostico", "rios")
+
+    /**
+     * Todos los latidos que lee la app, en una sola consulta y con una sola clave de copia (Repositorio.latidos y
+     * CopiaInicio.Claves.latidos): los de la zona (SERVICIOS) y los de la nota de la capa «Estaciones de SENAMHI (ríos)»
+     * del mapa (HidroSenamhi.LATIDOS). Inicio, Alertas y el mapa piden lo mismo y cada uno se queda con los suyos
+     * (latidosDe): la zona nunca ve latidos que Inicio no lee.
+     */
+    val LATIDOS: List<String> = (SERVICIOS + HidroSenamhi.LATIDOS).distinct()
+
+    /** De los latidos leidos (Repositorio.latidos), solo los de `servicios`, con la hora en que se leyeron y su origen. */
+    fun latidosDe(r: Resultado<List<Latido>>, servicios: List<String>): Resultado<List<Latido>> =
+        r.copy(dato = r.dato.filter { it.servicio in servicios })
 
     /** Las tareas cuyo latido viejo dice que se cayo el worker entero si son dos o mas (salud.js NUCLEO). */
     private val NUCLEO = listOf("ingesta", "lluvia_nacional", "avisos", "rios", "pronostico")

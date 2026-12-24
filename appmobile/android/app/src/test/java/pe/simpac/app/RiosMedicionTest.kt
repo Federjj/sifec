@@ -38,15 +38,11 @@ class RiosMedicionTest {
         assertEquals("ANA no envía mediciones (última: 1 dic, 18:00)", r.texto)
         assertEquals("Estación Picota (ANA): sin medición desde el 1 dic, 18:00", r.medicion)
         assertEquals(Tiempo.fechaHoraMs("2026-12-01", "18:00"), r.lecturaMs)
-        assertEquals("1 dic, 18:00", Rios.cuandoMedido(r, AHORA))
-        assertNull(Rios.destacado(listOf(r)))
-        // la linea suelta bajo los chips nombra el rio: "de este río" no decia cual
-        assertEquals("ANA no envía mediciones del río Huallaga (última: 1 dic, 18:00)", Rios.lineaSinDestacado(listOf(r)))
         // la misma lectura de hace una hora si es tranquilo
         val hoy = Rios.resumir(RioCauceSenal("huallaga", listOf(l("Picota", 938.54, "normal"))), "Río Huallaga", AHORA)
         assertEquals(Nivel.NORMAL, hoy.nivel)
         assertFalse(hoy.sinMedicion)
-        assertEquals("hoy 14:00", Rios.cuandoMedido(hoy, AHORA))
+        assertEquals(Tiempo.fechaHoraMs("2026-12-18", "14:00"), hoy.lecturaMs)
     }
 
     @Test
@@ -66,38 +62,12 @@ class RiosMedicionTest {
         val sinEstacion = Rios.resumir(RioCauceSenal("y"), "Río Y", AHORA, sinEstacion = true)
         assertEquals(MedicionAna.SIN_ESTACION, sinEstacion.medicionAna)
         assertEquals("ANA no tiene estaciones en este río", sinEstacion.texto)
-        assertEquals("ANA no tiene estaciones en el río Y", Rios.lineaSinDestacado(listOf(sinEstacion)))
-        // varios: tambien por su nombre, no "de sus ríos" (la lista no trae todas las estaciones de ANA del departamento, y
-        // la frase de la zona ya habla del departamento)
-        assertEquals("ANA no envía mediciones de los ríos X y Y", Rios.lineaSinDestacado(listOf(sinLecturas, sinEstacion)))
-        val otroSinEstacion = Rios.resumir(RioCauceSenal("w"), "Quebrada W", AHORA, sinEstacion = true)
-        assertEquals("ANA no tiene estaciones en el río Y y la quebrada W", Rios.lineaSinDestacado(listOf(sinEstacion, otroSinEstacion)))
-        assertEquals("ANA no tiene estaciones en la quebrada W", Rios.lineaSinDestacado(listOf(otroSinEstacion)))
-        assertNull(Rios.lineaSinDestacado(emptyList()))
-        // uno medido hoy sin nivel de alerta publicado y dos sin medicion: nunca "sin señales"
+        // uno medido hoy sin nivel de alerta publicado: nunca "sin señales"
         val sinUmbral = Rios.resumir(RioCauceSenal("z", listOf(l("Z", 12.0, null, ua = null, ue = null))), "Río Z", AHORA)
         assertEquals(MedicionAna.AL_DIA, sinUmbral.medicionAna)
         assertEquals(Nivel.SIN_DATO, sinUmbral.nivel)
         val viejo = Rios.resumir(RioCauceSenal("v", listOf(l("V", 1.0, "normal", fecha = "2026-12-01", hora = "18:00"))), "Río V", AHORA)
-        assertEquals(
-            "1 río medido por ANA, sin nivel de alerta publicado; ANA no envía mediciones de los otros 2 (última: 1 dic, 18:00)",
-            Rios.lineaSinDestacado(listOf(sinUmbral, sinLecturas, viejo)),
-        )
         assertEquals(Tiempo.fechaHoraMs("2026-12-18", "14:00"), Rios.ultimaLectura(listOf(sinUmbral, viejo)))
-    }
-
-    @Test
-    fun con_varios_rios_sin_medicion_la_linea_dice_cuales_y_no_repite_la_frase_de_la_zona() {
-        // la frase de la zona ya dice "En Cajamarca ... no llegan mediciones de ANA de sus ríos desde ayer a las 08:00":
-        // la linea de abajo nombra los rios de la lista, hasta dos y cuantos mas (Cauces.lista)
-        val ayer = { id: String, nombre: String -> Rios.resumir(RioCauceSenal(id, listOf(l("E$id", 1.0, "normal", fecha = "2026-12-17", hora = "08:00"))), nombre, AHORA, falta = FaltaAna.SIN_LECTOR) }
-        val rios = listOf(ayer("m", "Río Mashcón"), ayer("c", "Río Cajamarca"), ayer("h", "Chonta"), ayer("n", "Río Namora"))
-        val linea = Rios.lineaSinDestacado(rios, FaltaAna.SIN_LECTOR)
-        assertEquals("No llegan mediciones de ANA de los ríos Mashcón, Cajamarca y 2 más (última: 17 dic, 08:00)", linea)
-        assertFalse(linea!!.contains("sus ríos"))
-        assertEquals("ANA no envía mediciones de los ríos Mashcón y Cajamarca (última: 17 dic, 08:00)", Rios.lineaSinDestacado(rios.take(2)))
-        // un nombre sin "Río" se nombra igual ("Chonta" es "el río Chonta")
-        assertEquals("ANA no envía mediciones de los ríos Chonta y Namora (última: 17 dic, 08:00)", Rios.lineaSinDestacado(rios.drop(2)))
     }
 
     @Test
@@ -109,33 +79,19 @@ class RiosMedicionTest {
         assertEquals(Nivel.SIN_DATO, r.nivel)
         assertEquals("sin datos de ANA desde el 1 dic 18:00", r.texto)
         assertEquals("Estación Picota (ANA): sin datos desde el 1 dic 18:00", r.medicion)
-        assertEquals("Sin caudales de ANA del río Huallaga", Rios.lineaSinDestacado(listOf(r), FaltaAna.CORTE_LARGO))
         val sinLecturas = Rios.resumir(RioCauceSenal("x"), "Río X", AHORA, falta = FaltaAna.CORTE_LARGO)
         assertEquals("sin caudales de ANA", sinLecturas.texto)
-        // "Sin caudales de ANA de estos ríos" salia suelta bajo los chips sin decir de que rios
-        assertEquals("Sin caudales de ANA de los ríos Huallaga y X", Rios.lineaSinDestacado(listOf(r, sinLecturas), FaltaAna.CORTE_LARGO))
-        val sinUmbral = Rios.resumir(RioCauceSenal("z", listOf(l("Z", 12.0, null, ua = null, ue = null))), "Río Z", AHORA)
-        assertEquals(
-            "1 río medido por ANA, sin nivel de alerta publicado; sin caudales de ANA de los otros 2",
-            Rios.lineaSinDestacado(listOf(sinUmbral, sinLecturas, r), FaltaAna.CORTE_LARGO),
-        )
         // una alerta vieja se sigue diciendo con su hora, tambien en un corte largo
         val alerta = Rios.resumir(RioCauceSenal("huallaga", listOf(l("Picota", 8500.0, "alerta", fecha = "2026-12-16"))), "Río Huallaga", AHORA, falta = FaltaAna.CORTE_LARGO)
         assertEquals("alerta en Picota en su última medición (16 dic, 14:00)", alerta.texto)
         // con el relevo de ANA o la ingesta de SIFEC detenidos, la falla es de SIFEC: nunca "ANA no envía"
         val sifec = Rios.resumir(viejo, "Río Huallaga", AHORA, falta = FaltaAna.SIFEC)
         assertEquals("sin medición reciente de ANA (última: 1 dic, 18:00)", sifec.texto)
-        assertEquals("Sin medición reciente de ANA del río Huallaga (última: 1 dic, 18:00)", Rios.lineaSinDestacado(listOf(sifec), FaltaAna.SIFEC))
         val sifecX = Rios.resumir(RioCauceSenal("x"), "Río X", AHORA, falta = FaltaAna.SIFEC)
         assertEquals("sin medición reciente de ANA", sifecX.texto)
-        assertEquals("Sin medición reciente de ANA de los ríos Huallaga y X (última: 1 dic, 18:00)", Rios.lineaSinDestacado(listOf(sifec, sifecX), FaltaAna.SIFEC))
         // ANA atrasada sin que quien la lee anotara que no respondio: sin culpar a nadie (zonaAhora.js SIN_LECTOR)
         val sinLector = Rios.resumir(viejo, "Río Huallaga", AHORA, falta = FaltaAna.SIN_LECTOR)
-        assertEquals("No llegan mediciones de ANA del río Huallaga (última: 1 dic, 18:00)", Rios.lineaSinDestacado(listOf(sinLector), FaltaAna.SIN_LECTOR))
-        assertEquals(
-            "No llegan mediciones de ANA de los ríos Huallaga y X (última: 1 dic, 18:00)",
-            Rios.lineaSinDestacado(listOf(sinLector, Rios.resumir(RioCauceSenal("x"), "Río X", AHORA, falta = FaltaAna.SIN_LECTOR)), FaltaAna.SIN_LECTOR),
-        )
+        assertEquals("sin medición reciente de ANA desde el 1 dic", sinLector.texto)
     }
 
     @Test
@@ -180,12 +136,10 @@ class RiosMedicionTest {
         assertEquals(Geo.distanciaKm(tarapoto.lat, tarapoto.lon, -6.92, -76.33), r.km!!, 1e-9)
         val otra = r.otraEstacion ?: ""
         assertTrue(otra, otra.startsWith("En Chazuta (a ") && otra.endsWith(" km) el río Huallaga está en alerta (ANA)."))
-        assertEquals(Nivel.AVISO, r.nivelDestacar)   // se destaca como "atentos"
         // en Huanuco: Tingo Maria; Chazuta queda a casi 300 km (es de otra zona)
         val h = Rios.resumir(SENAL, "Río Huallaga", AHORA, Coord(-9.93, -76.24), CAUDALES, "Huallaga")
         assertEquals("tranquilo en Tingo Maria (159,9 m³/s)", h.texto)
         assertNull(h.otraEstacion)
-        assertEquals(Nivel.NORMAL, h.nivelDestacar)
     }
 
     @Test
@@ -202,7 +156,6 @@ class RiosMedicionTest {
         assertTrue((rios[0].km ?: 99.0) < 10.0)
         assertEquals("Río Crisnejas", rios[1].nombre)   // sin nombre en el mapa, el del resumen
         assertEquals(MedicionAna.SIN_ESTACION, rios[1].medicionAna)
-        assertEquals("mashcon", Rios.destacado(rios)?.rioAna)
     }
 
     @Test

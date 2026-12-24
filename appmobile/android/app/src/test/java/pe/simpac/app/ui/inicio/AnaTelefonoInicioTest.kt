@@ -84,7 +84,7 @@ class AnaTelefonoInicioTest {
 
     /** Todo lo que la tarjeta y las fuentes dicen de los rios y de ANA. */
     private fun textos(e: EstadoInicio): List<String> = listOfNotNull(
-        e.frase, e.fraseDetalle, e.lineaRios, e.avisoRios, e.notaAna, e.notaRios, e.detalleDestacado, e.metaDestacado,
+        e.frase, e.fraseDetalle, e.notaMedicion, e.avisoRios, e.notaAna, e.notaRios, e.otraEstacion?.texto, e.hidroTuRio?.texto, e.rioLejos?.texto,
         e.medidor?.sinMedicion, e.medidor?.ultimaLinea, e.titular?.titular_corto?.takeIf { e.titularUsable }, e.detalleResumen,
     ) + e.fuentes.map { "${it.nombre}: ${it.hora}" } + e.avisos + e.rios.map { it.texto }
 
@@ -99,7 +99,7 @@ class AnaTelefonoInicioTest {
         assertTrue(m.alDia)
         assertFalse(m.atrasada)
         assertEquals("hoy 18:00", m.cuando)
-        assertEquals("Río Mashcón", e.rioDestacado?.nombre)
+        assertEquals("Río Mashcón", m.rio)
         // nada dice que los caudales no llegan, que ANA no responde ni que no se sabe como estan los rios
         val dichos = textos(e)
         for (t in NO_LLEGA) assertFalse("$t: $dichos", dichos.any { it.contains(t) })
@@ -221,7 +221,7 @@ class AnaTelefonoInicioTest {
             hidro = ok(emptyList()), avisos = ok(emptyList()), caudales = ok(emptyList()), vigilados = ok(listOf(VIGILADO)),
             zonasVigilado = ok(emptyList()), senalesVigilado = ok(listOf(RioSenal("mashcon"))), cauces = ok(emptyList()),
             senalesCauces = ok(emptyList()), senamhiCauces = ok(emptyList()), respaldoPais = Respaldo(ALAMOR_MS, true),
-            respaldoDepto = Respaldo(null, true),
+            respaldoDepto = Respaldo(null, true), latidosHidro = null,
         ).conAnaDirecta(ana)
         val leyo = armarMapa(lecturas(LEYO), AHORA).estado
         val inicio = ArmadoInicio.armar(conTelefono(servidor(), LEYO), AHORA)
@@ -291,7 +291,7 @@ class AnaTelefonoInicioTest {
         val aplicados = Channel<DatosInicio>(Channel.UNLIMITED)
         // completar ya esta esperando las dos (UNDISPATCHED: corre hasta suspenderse en esperarLoPrimero) cuando llega ANA
         val trabajo = launch(start = CoroutineStart.UNDISPATCHED) {
-            InicioViewModel.completarCon(publicada, trazos, null, ana) { aplicados.send(it); true }
+            InicioViewModel.completarCon(publicada, trazos, null, ana, null) { aplicados.send(it); true }
         }
         assertTrue(aplicados.isEmpty)
         assertTrue(trabajo.isActive)
@@ -311,7 +311,7 @@ class AnaTelefonoInicioTest {
         // si otra carga ya reemplazo la pantalla (aplicar no siguio), no se aplica nada mas
         val otraVez = CompletableDeferred<Consulta<Map<String, TrazoRio>>>()
         var veces = 0
-        val corta = launch { InicioViewModel.completarCon(publicada, otraVez, null, CompletableDeferred(LEYO)) { veces++; false } }
+        val corta = launch { InicioViewModel.completarCon(publicada, otraVez, null, CompletableDeferred(LEYO), null) { veces++; false } }
         withTimeout(5_000) { corta.join() }
         assertEquals(1, veces)
     }
@@ -331,7 +331,7 @@ class AnaTelefonoInicioTest {
         val listos = CompletableDeferred(Consulta.Bien(Resultado(emptyMap<String, TrazoRio>(), AHORA, false)))
         val aplicados = Channel<DatosInicio>(Channel.UNLIMITED)
         val trabajo = launch(start = CoroutineStart.UNDISPATCHED) {
-            InicioViewModel.completarCon(soloAna, listos, null, ana) { aplicados.send(it); true }
+            InicioViewModel.completarCon(soloAna, listos, null, ana, null) { aplicados.send(it); true }
         }
         assertTrue(aplicados.isEmpty)
         ana.complete(LEYO)

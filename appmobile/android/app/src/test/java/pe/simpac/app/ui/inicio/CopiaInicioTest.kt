@@ -13,15 +13,18 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import pe.simpac.app.CopiasAna
+import pe.simpac.app.ProximasReales
 import pe.simpac.app.RiosCercanosReales
 import pe.simpac.app.data.CacheDisco
 import pe.simpac.app.data.ClienteAna
 import pe.simpac.app.data.ClienteApi
 import pe.simpac.app.data.ClienteSupabase
 import pe.simpac.app.data.Repositorio
+import pe.simpac.app.data.Resultado
 import pe.simpac.app.dominio.AnaDirecta
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.Geo
+import pe.simpac.app.dominio.Salud
 import pe.simpac.app.dominio.Tiempo
 
 /**
@@ -46,7 +49,8 @@ class CopiaInicioTest {
     private val VIGILADOS = """[{"id":"mashcon","nombre":"Río Mashcón","departamento":"Cajamarca","estacion_ana":"Mashcón","rio_ana":"Mashcon"}]"""
     private val SENALES_VIGILADO = """[{"rio":"mashcon","avisos_hidro":[{"numero":1854,"nivel":3,"sentido":"crecida","inicio":"2026-12-18T05:00:00Z","url":"https://www.senamhi.gob.pe/aviso-1854"}]}]"""
     private val LLUVIA = """[{"clave":"x1","nombre":"AUGUSTO WEBERBAUER","departamento":"Cajamarca","pp_1h":2.1,"umbral_1h":10.0,"pp_6h":5.0,"umbral_6h":20.0,"medido_en":"2026-12-18T19:00:00Z","lat":-7.17,"lon":-78.49}]"""
-    private val LATIDOS = """[{"servicio":"avisos","ts":"2026-12-18T19:50:00Z","resumen":{"fallas":[]}},{"servicio":"ingesta","ts":"2026-12-18T19:55:00Z","resumen":{"fallas":["ana:timeout"],"fallando_desde":{"ana":"2026-12-02T14:00:00Z"}}}]"""
+    /** Los latidos como los guarda Repositorio.latidos (todos los de la app: tambien el de la red de SENAMHI del mapa). */
+    private val LATIDOS = """[{"servicio":"avisos","ts":"2026-12-18T19:50:00Z","resumen":{"fallas":[]}},{"servicio":"ingesta","ts":"2026-12-18T19:55:00Z","resumen":{"fallas":["ana:timeout"],"fallando_desde":{"ana":"2026-12-02T14:00:00Z"}}},{"servicio":"hidrometria","ts":"2026-12-18T19:00:00Z","resumen":{"fallas":[]}}]"""
     private val HIDRO = """[{"codigo":"230801","estacion":"HUALLAPE","rio":"Chinchipe","cuenca":"Chinchipe","departamento":"Cajamarca","lat":-5.3,"lon":-78.9,"fecha_hora":"2026-12-18T13:00:00Z","valor":2.4,"unidad":"m","nivel_alerta":"naranja","variable":"nivel"}]"""
     private val ULTIMA_PAIS = """[{"estacion":"Alamor","rio":"Alamor","departamento":"Piura","fecha":"2026-12-19","hora":"00:00"}]"""
     private val ULTIMA_CAJAMARCA = """[{"estacion":"Mashcón","rio":"Mashcon","departamento":"Cajamarca","fecha":"2026-12-18","hora":"23:00"}]"""
@@ -113,8 +117,11 @@ class CopiaInicioTest {
         assertEquals(repo.senalesRioVigilado().dato, copia.senalesVigilados.dato)
         assertEquals(repo.lluviaAhora().dato, copia.lluvia.dato)
         assertEquals(repo.zonasRioVigilado().dato, copia.zonasVigilado.dato)
-        // los latidos de los lectores (lo que se puede afirmar): la misma clave que Repositorio.latidos
-        assertEquals(repo.latidos().dato, copia.latidos.dato)
+        // los latidos de los lectores (lo que se puede afirmar): la misma clave y la misma consulta que Repositorio.latidos,
+        // la unica de la app (Inicio, Alertas y el mapa); Inicio se queda con los de la zona (Salud.SERVICIOS), sin el de la
+        // red de SENAMHI que lee la capa del mapa
+        assertEquals(listOf("avisos", "ingesta", "hidrometria"), repo.latidos().dato.map { it.servicio })
+        assertEquals(Salud.latidosDe(repo.latidos(), Salud.SERVICIOS).dato, copia.latidos.dato)
         assertEquals(listOf("avisos", "ingesta"), copia.latidos.dato?.map { it.servicio })
         // la red hidrometrica de SENAMHI y la ultima lectura de ANA del historial (pais y departamento)
         assertEquals(repo.hidroSenamhi().dato, copia.hidroSenamhi.dato)
@@ -265,5 +272,41 @@ class CopiaInicioTest {
         cache.guardar(CopiaInicio.Claves.zonasCauces(listOf("mantaro")), "[]", guardado)
         val lejos = CopiaInicio(cache).leer("Ayacucho", RiosCercanosReales.AYACUCHO, API, ahoraMs = ahora)!!
         assertEquals(Consulta.NoPedida, lejos.zonasCercano)
+    }
+
+    @Test
+    fun los_avisos_de_los_proximos_dias_se_leen_con_la_clave_y_la_conversion_del_repositorio() = runBlocking {
+        // las filas reales del 23 dic (ProximasReales), guardadas como las guarda Repositorio.alertasProximas
+        val cache = CacheDisco(carpeta.newFolder("simpac_cache"))
+        val guardado = System.currentTimeMillis() - 60 * 60_000L
+        cache.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
+        cache.guardar(CopiaInicio.Claves.ALERTAS_PROXIMAS, ProximasReales.json, guardado)
+        val repo = Repositorio(ClienteSupabase("", ""), ClienteApi(), cache)
+        val copia = CopiaInicio(cache).leer("Cajamarca", CENTRO, API)!!
+        // la misma clave y conversion que el Repositorio (sin red, da su copia)
+        assertEquals(Repositorio.CLAVE_PROXIMAS, CopiaInicio.Claves.ALERTAS_PROXIMAS)
+        val r = repo.alertasProximas(ProximasReales.LEIDO)
+        assertTrue(r.deCache)
+        assertEquals(r.dato, copia.proximas.dato)
+        assertEquals(ProximasReales.filas, copia.proximas.dato)
+        assertTrue(copia.proximas.deCache)
+        assertEquals(guardado, copia.proximas.obtenidoEn)
+        assertTrue(!copia.proximasPendiente)
+        // la copia del arranque ya dice lo que viene (sin alertas que rijan)
+        val sinAlertas = copia.copy(alertas = Consulta.Bien(Resultado(emptyList(), guardado, true)))
+        assertEquals(
+            "SENAMHI prevé lluvias de nivel naranja el jueves 24 (rojo en parte de Cajamarca).",
+            ArmadoInicio.armar(sinAlertas, ProximasReales.LEIDO, copia = true).proxima,
+        )
+        // la base sin esas columnas: la copia guarda null y se lee null (leida, sin filas), como el Repositorio
+        cache.guardar(CopiaInicio.Claves.ALERTAS_PROXIMAS, "null", guardado)
+        val sinColumna = CopiaInicio(cache).leer("Cajamarca", CENTRO, API)!!
+        assertTrue(sinColumna.proximas is Consulta.Bien)
+        assertNull(sinColumna.proximas.dato)
+        assertNull(repo.alertasProximas(ProximasReales.LEIDO).dato)
+        // sin copia, sin pedir
+        val sin = CacheDisco(carpeta.newFolder("sin_proximas"))
+        sin.guardar(CopiaInicio.Claves.ALERTAS, ALERTAS, guardado)
+        assertEquals(Consulta.NoPedida, CopiaInicio(sin).leer("Cajamarca", CENTRO, API)!!.proximas)
     }
 }

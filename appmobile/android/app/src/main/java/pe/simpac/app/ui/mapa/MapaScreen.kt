@@ -224,13 +224,15 @@ fun MapaScreen(compartido: EstadoCompartido, vm: MapaViewModel = viewModel()) {
     LaunchedEffect(estado.incidentes, estado.riosVigiladosNombres) { gestor.mostrarIncidentes(estado.incidentes, estado.riosVigiladosNombres) }
     LaunchedEffect(estado.reportes) { gestor.mostrarReportes(estado.reportes) }
 
-    // "Ver el rio en el mapa" desde Inicio: encuadra tu punto y el cauce cuando los rios ya cargaron
-    // (zoomToBoundingBox y centrar son vuelos animados, nunca un salto seco)
+    // "Ver el rio en el mapa" desde Inicio: encuadra la caja que trae (tu y el tramo mas cercano del rio, o el cauce de un
+    // vigilado) con las capas de los rios y sus zonas encendidas (App.jsx verRio); sin caja, tu punto y el cauce cuando los
+    // rios ya cargaron (zoomToBoundingBox y centrar son vuelos animados, nunca un salto seco)
     LaunchedEffect(encuadre, estado.cargando) {
         val e = encuadre ?: return@LaunchedEffect
         if (estado.cargando) return@LaunchedEffect
-        val caja = vm.cajaParaEncuadre(e.rioAna, e.lat, e.lon)
-        if (caja != null) gestor.encuadrar(caja)
+        if (e.caja != null || e.zoomMax != null) vm.encenderCapasDelRio()   // zoomMax: viene de "Ver el rio", aunque su trazo falte
+        val caja = e.caja ?: vm.cajaParaEncuadre(e.rioAna, e.lat, e.lon)
+        if (caja != null) gestor.encuadrar(caja, e.zoomMax)
         else if (e.lat != null && e.lon != null) gestor.centrar(Posicion(e.lat, e.lon), 13.0)
         centradoEn = estado.centro   // el encuadre manda sobre el centro inicial
         compartido.encuadreAtendido()

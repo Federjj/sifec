@@ -13,6 +13,7 @@ import pe.simpac.app.data.JsonSifec
 import pe.simpac.app.data.Latido
 import pe.simpac.app.data.LluviaSenamhiActual
 import pe.simpac.app.data.PronosticoVigente
+import pe.simpac.app.data.Repositorio
 import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioCauceMapa
 import pe.simpac.app.data.RioCauceResumen
@@ -45,7 +46,8 @@ import java.time.LocalDate
  * Las claves y las conversiones son las de data/Repositorio.kt (titular, alertas, pronostico, rios_resumen,
  * senales_cauces, cauces_pais y cauces_senamhi (los trazos), estaciones_senamhi, snapshot, caudales, rios_vigilados,
  * senales_rio_vigilado, lluvia_ahora, zonas_rio_vigilado, latidos, hidro_senamhi, ultima_caudal, ana_directo, el reporte
- * de ANA que leyo el telefono, y zonas_cauces, las zonas del rio del pais mas cercano): si una cambia alla, cambia aqui
+ * de ANA que leyo el telefono, zonas_cauces, las zonas del rio del pais mas cercano, y alertas_proximas, los avisos por
+ * lluvias de los proximos dias, con la conversion del Repositorio: Repositorio.filasProximas): si una cambia alla, cambia aqui
  * (la prueba CopiaInicioTest las compara leyendo con el Repositorio). El Repositorio no expone su copia (un
  * `copiaGuardada(clave)` publico evitaria repetirlas).
  *
@@ -77,13 +79,16 @@ class CopiaInicio(private val cache: CacheDisco) {
         const val SENALES_RIO_VIGILADO = "senales_rio_vigilado"
         const val LLUVIA_AHORA = "lluvia_ahora"
         const val ZONAS_RIO_VIGILADO = "zonas_rio_vigilado"
-        fun latidos(servicios: List<String> = Salud.SERVICIOS) = "latidos:${servicios.sorted().joinToString("|")}"
+        /** Todos los latidos de la app (Salud.LATIDOS), la unica consulta de latidos de Inicio, Alertas y el mapa. */
+        fun latidos() = "latidos:${Salud.LATIDOS.sorted().joinToString("|")}"
         const val HIDRO_SENAMHI = "hidro_senamhi"
         fun ultimaCaudal(departamento: String? = null) = "ultima_caudal:${departamento ?: ""}"
         /** El reporte de ANA de `fecha` que leyo el telefono (Repositorio.anaDirecto: AnaDirecta.clave). */
         fun anaDirecto(fecha: LocalDate) = AnaDirecta.clave(fecha)
         /** Las zonas estimadas de los rios del pais pedidos (Repositorio.zonasCauces): sin repetir, en orden, separados por "|". */
         fun zonasCauces(riosAna: List<String>) = "zonas_cauces:${riosAna.filter { it.isNotBlank() }.distinct().sorted().joinToString("|")}"
+        /** Los avisos por lluvias que empiezan en los proximos dias (Repositorio.alertasProximas). */
+        const val ALERTAS_PROXIMAS = Repositorio.CLAVE_PROXIMAS
     }
 
     companion object {
@@ -115,7 +120,8 @@ class CopiaInicio(private val cache: CacheDisco) {
             bien(uno(Claves.CAUCES_PAIS) { TrazoRio.deCauces(lista<RioCauceMapa>(it), senamhi) })
         }
         val caudales = uno(Claves.CAUDALES) { lista<CaudalActual>(it) }
-        val latidos = uno(Claves.latidos()) { lista<Latido>(it) }
+        // los de la zona (Salud.SERVICIOS), como InicioViewModel: la copia guarda todos los de la app
+        val latidos = uno(Claves.latidos()) { lista<Latido>(it).filter { l -> l.servicio in Salud.SERVICIOS } }
         val ana = caudales?.let { conAna(it, latidos, ahoraMs) }
         val d = DatosInicio(
             departamento = departamento,
@@ -141,6 +147,8 @@ class CopiaInicio(private val cache: CacheDisco) {
             hidroSenamhi = bien(uno(Claves.HIDRO_SENAMHI) { lista<HidroSenamhiActual>(it) }),
             ultimaPais = bien(uno(Claves.ultimaCaudal()) { lista<LecturaCaudalBreve>(it).firstOrNull() }),
             ultimaDepto = bien(uno(Claves.ultimaCaudal(departamento)) { lista<LecturaCaudalBreve>(it).firstOrNull() }),
+            // la linea de lo que viene: las filas que todavia no empiezan (ArmadoInicio las mira con la hora de ahora)
+            proximas = bien(uno(Claves.ALERTAS_PROXIMAS) { Repositorio.filasProximas(it) }),
         )
         // las zonas estimadas del rio del pais mas cercano, si estan guardadas (Inicio las pide en un segundo paso: la copia
         // del arranque ya las pinta). El mas cercano sale de los trazos guardados, como en ArmadoInicio

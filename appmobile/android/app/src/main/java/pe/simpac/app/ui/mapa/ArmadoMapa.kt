@@ -72,25 +72,58 @@ internal data class LecturasMapa(
     val anaDirecta: CaudalesAna? = null,
     /**
      * Los latidos de la nota de la capa «Estaciones de SENAMHI (ríos)» (HidroSenamhi.LATIDOS: 'hidrometria' y los del
-     * worker), de la misma consulta de latidos de la carga (LATIDOS_CARGA); `latidos` trae solo los de la zona, como Inicio.
-     * null: no se pidieron (sin ellos la nota no afirma nada de la red).
+     * worker), de la consulta de latidos de la carga, la unica de la app (Repositorio.latidos: Salud.LATIDOS, la misma de
+     * Inicio y Alertas); `latidos` trae solo los de la zona, como Inicio (lecturasDeCarga reparte los dos). Sin valor por
+     * defecto: quien arma lo leido tiene que decir que trae. null: no se pidieron (sin ellos la nota no afirma nada de la
+     * red).
      */
-    val latidosHidro: Result<Resultado<List<Latido>>>? = null,
+    val latidosHidro: Result<Resultado<List<Latido>>>?,
 )
 
 /**
- * Los latidos que lee la carga del mapa en una sola consulta: los de la zona (Salud.SERVICIOS, los mismos de Inicio) y los
- * de la nota de la capa de SENAMHI (HidroSenamhi.LATIDOS). Antes la capa hacia su propia consulta en cada carga y al
- * prenderla.
- */
-internal val LATIDOS_CARGA: List<String> = (Salud.SERVICIOS + HidroSenamhi.LATIDOS).distinct()
-
-/**
- * De la consulta de latidos de la carga, solo los de `servicios`, con su hora y su origen (un fallo sigue siendo un fallo):
- * la zona no ve latidos que Inicio no lee (su chip y el disco de Inicio salen de lo mismo).
+ * De la consulta de latidos de la carga (todos los de la app: Repositorio.latidos, la misma de Inicio y Alertas), solo los
+ * de `servicios` (Salud.latidosDe), con su hora y su origen (un fallo sigue siendo un fallo): la zona, los de Inicio
+ * (Salud.SERVICIOS: su chip y el disco de Inicio salen de lo mismo, y no ve latidos que Inicio no lee); la nota de la capa
+ * de SENAMHI, los suyos (HidroSenamhi.LATIDOS).
  */
 internal fun latidosDe(r: Result<Resultado<List<Latido>>>, servicios: List<String>): Result<Resultado<List<Latido>>> =
-    r.map { res -> res.copy(dato = res.dato.filter { it.servicio in servicios }) }
+    r.map { Salud.latidosDe(it, servicios) }
+
+/**
+ * Lo que leyo una carga del mapa (MapaViewModel.leer), ya esperado, como LecturasMapa. De la consulta de todos los latidos
+ * de la app (`latidosTodos`: Repositorio.latidos) salen los de la zona (Salud.SERVICIOS, los mismos de Inicio) en
+ * `latidos` y los de la nota de la capa «Estaciones de SENAMHI (ríos)» (HidroSenamhi.LATIDOS) en `latidosHidro`; si esa
+ * consulta fallo, los dos lo saben. Los rios del pais van con sus filas, las estaciones de SENAMHI de cada trazo y los
+ * trazos ya convertidos (conRios) y, mientras llega lo que el telefono lee de ANA, la lectura de la pantalla unida a lo
+ * nuevo del servidor (`mientras`, conAnaDirecta; null: sin ella). Puro: la prueba lo arma sin red.
+ */
+internal fun lecturasDeCarga(
+    departamento: String,
+    centro: Coord,
+    alertas: Result<Resultado<List<AlertaActual>>>,
+    lluvia: Result<Resultado<List<LluviaSenamhiActual>>>,
+    latidosTodos: Result<Resultado<List<Latido>>>,
+    hidro: Result<Resultado<List<HidroSenamhiActual>>>,
+    avisos: Result<Resultado<List<AvisoVigente>>>,
+    caudales: Result<Resultado<List<CaudalActual>>>,
+    vigilados: Result<Resultado<List<RioVigiladoMapa>>>,
+    zonasVigilado: Result<Resultado<List<RioZonaMapa>>>,
+    senalesVigilado: Result<Resultado<List<RioSenal>>>,
+    rios: Result<RiosPais>,
+    senalesCauces: Result<Resultado<List<RioCauceSenal>>>,
+    respaldoPais: Respaldo,
+    respaldoDepto: Respaldo,
+    estaciones: Result<Resultado<TablaEstaciones>>?,
+    mientras: CaudalesAna?,
+): LecturasMapa = LecturasMapa(
+    departamento = departamento, centro = centro, alertas = alertas, lluvia = lluvia, latidos = latidosDe(latidosTodos, Salud.SERVICIOS),
+    hidro = hidro, avisos = avisos, caudales = caudales, vigilados = vigilados, zonasVigilado = zonasVigilado,
+    senalesVigilado = senalesVigilado, cauces = rios.map { it.cauces }, senalesCauces = senalesCauces,
+    senamhiCauces = rios.fold({ it.senamhi }, { Result.failure(it) }), respaldoPais = respaldoPais, respaldoDepto = respaldoDepto,
+    estaciones = estaciones, latidosHidro = latidosDe(latidosTodos, HidroSenamhi.LATIDOS),
+)
+    .conAnaDirecta(mientras)   // mientras llega la lectura nueva, la de la pantalla unida a lo nuevo del servidor
+    .conRios(rios)             // las filas sin geometria con sus trazos ya convertidos (riosPais): livianas no los vuelve a convertir
 
 /**
  * Lo leido con lo que el telefono leyo de ANA (Repositorio.caudalesConAna; null: no llego o no se pidio): los caudales pasan

@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import pe.simpac.app.dominio.Alertas
@@ -76,6 +77,11 @@ fun AlertasScreen(vm: AlertasViewModel = viewModel()) {
     LaunchedEffect(estado.error, estado.cargadas) {
         val e = estado.error
         if (e != null && estado.cargadas) avisador.avisar(e, accion = "Reintentar") { vm.cargar() }
+    }
+    // a la vista, la lista se recarga sola cada 5 min y al volver si ya paso ese tiempo
+    LifecycleStartEffect(vm) {
+        vm.visible(true)
+        onStopOrDispose { vm.visible(false) }
     }
     AlertasContenido(estado, onFiltrar = { vm.filtrar(it) }, onReintentar = { vm.cargar() })
 }
@@ -156,6 +162,11 @@ private fun ListaAlertas(estado: EstadoAlertas, miZona: Boolean, onReintentar: (
     }
     // las alertas de rio de lo que el telefono leyo de ANA (el servidor no la recibe), en su seccion
     val telefono = remember(estado.anaTelefono, estado.departamento, miZona) { estado.tarjetasTelefono(miZona) }
+    // "Próximos días", con la hora en que se leyo la lista (EstadoAlertas.proximos): lo que empezo despues sigue aqui hasta que
+    // la recarga lo pase a ella, aunque este bloque se vuelva a armar antes (otro filtro, volver a la pestana)
+    val proximos = remember(estado.proximas, estado.falloProximas, estado.departamento, miZona, estado.obtenidoEn) {
+        estado.proximos(miZona, System.currentTimeMillis())
+    }
     val ambito = estado.ambito(miZona)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (estado.deCache) {
@@ -209,6 +220,8 @@ private fun ListaAlertas(estado: EstadoAlertas, miZona: Boolean, onReintentar: (
             }
             items(lluvia, key = { it.clave }) { TarjetaAlerta(it, filaAnimada()) }
         }
+        // los avisos por lluvias que empiezan en los proximos dias: aparte, sin contar en el resumen (todavia no rigen)
+        proximos?.let { b -> item(key = "proximos") { BloqueProximosDias(b, onReintentar, filaAnimada()) } }
         item(key = "pie") {
             Column(filaAnimada()) {
                 Spacer(Modifier.height(4.dp))

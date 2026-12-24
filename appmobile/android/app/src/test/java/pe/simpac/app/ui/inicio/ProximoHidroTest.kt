@@ -125,21 +125,21 @@ class ProximoHidroTest {
     }
 
     @Test
-    fun con_la_linea_cuenca_del_rio_destacado_el_que_viene_va_en_esa_misma_linea() {
+    fun con_aviso_de_lluvias_sobre_la_cuenca_el_que_viene_va_en_la_misma_linea_del_medidor() {
         // el Mashcon con aviso naranja de lluvias sobre su cuenca hoy y el hidrologico naranja desde las 18:00: la web dice
-        // una sola linea "Cuenca:" con las dos oraciones (zonaRio.js notaCuenca); antes salia una bajo los chips y otra en
-        // el medidor
+        // una sola linea "Cuenca:" con las dos oraciones, en el medidor (zonaRio.js notaCuenca, MedidorCaudal.jsx); antes
+        // salia una bajo el chip del rio destacado y otra en el medidor
         val lluvia = AvisoLluviaSenal(tipo = "meteorologico", numero = 412, nivel = 3, en_curso = true, inicio = "2026-12-18T05:00:00-05:00", url = "https://www.senamhi.gob.pe/aviso-412")
         val d = datos(listOf(NARANJA)).copy(senalesVigilados = bien(listOf(RioSenal("mashcon", avisos_lluvia = listOf(lluvia), avisos_hidro = listOf(NARANJA)))))
         val e = ArmadoInicio.armar(d, AHORA)
         assertEquals("Mashcón", e.medidor?.estacion)
-        val lineas = listOfNotNull(e.rioDestacado?.cuenca?.linea, e.medidor?.cuenca).filter { it.startsWith("Cuenca:") }
-        assertEquals(1, lineas.size)
-        val linea = lineas.single()
-        assertTrue(linea, linea.startsWith("Cuenca: aviso naranja de SENAMHI por lluvias"))
-        assertTrue(linea, linea.endsWith(". Desde las 18:00, aviso hidrológico naranja de SENAMHI para el río."))
-        assertNull(e.medidor?.cuenca)
-        // sin la linea del rio, la del medidor, como antes
+        assertEquals(
+            "Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir. Desde las 18:00, aviso hidrológico naranja de SENAMHI para el río.",
+            e.medidor?.cuenca,
+        )
+        // el enlace, el del aviso de lluvias (el primero que lo tiene: zonaRio.js notaCuenca url)
+        assertEquals("https://www.senamhi.gob.pe/aviso-412", e.medidor?.urlCuenca)
+        // sin el aviso de lluvias, solo el que viene
         assertEquals("Cuenca: desde las 18:00, aviso hidrológico naranja de SENAMHI para el río.", ArmadoInicio.armar(datos(listOf(NARANJA)), AHORA).medidor?.cuenca)
     }
 

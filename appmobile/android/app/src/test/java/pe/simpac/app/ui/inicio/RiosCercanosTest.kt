@@ -238,7 +238,7 @@ class RiosCercanosTest {
         val aplicados = Channel<DatosInicio>(Channel.UNLIMITED)
         val trabajo = launch(start = CoroutineStart.UNDISPATCHED) {
             InicioViewModel.completarCon(
-                publicado, trazos, null, null,
+                publicado, trazos, null, null, null,
                 pedirZonas = { d ->
                     ArmadoInicio.zonasPorPedir(d, ArmadoInicio.armar(d, AHORA), AHORA)?.let { pedidas += it; InicioViewModel.ZonasEnCamino(it, zonas) }
                 },
@@ -276,7 +276,7 @@ class RiosCercanosTest {
         val anaQueNoLlega = CompletableDeferred<CaudalesAna?>()
         val intentos = mutableListOf<DatosInicio>()
         val corta = launch(start = CoroutineStart.UNDISPATCHED) {
-            InicioViewModel.completarCon(d.copy(anaPendiente = true), trazos, null, anaQueNoLlega, InicioViewModel.ZonasEnCamino("rimac", vieja)) {
+            InicioViewModel.completarCon(d.copy(anaPendiente = true), trazos, null, anaQueNoLlega, null, InicioViewModel.ZonasEnCamino("rimac", vieja)) {
                 intentos += it; false
             }
         }

@@ -74,12 +74,6 @@ data class RioResumen(
 ) {
     /** ANA no tiene una medicion de hoy de este rio: nada de lo que se diga de el es "tranquilo". */
     val sinMedicion: Boolean get() = medicionAna != MedicionAna.AL_DIA
-
-    /**
-     * Con que nivel se elige el rio a destacar: una senal de cuenca, o una estacion cercana del rio en alerta,
-     * sobre un rio tranquilo cuenta como "aviso" (atentos, como la zona en la web).
-     */
-    val nivelDestacar: Nivel get() = if ((cuenca != null || otraEstacion != null) && nivel.orden > Nivel.AVISO.orden) Nivel.AVISO else nivel
 }
 
 /**
@@ -101,8 +95,6 @@ object Rios {
     const val PUEDE_SUBIR = "el caudal puede subir"
     private val SIN_AVISOS = AvisosTramo()
     private const val SUFIJO_CUENCA = " sobre la cuenca"
-    /** "Río " al inicio de un nombre (con o sin tilde), para nombrar varios rios juntos ("los ríos Mashcón y Chonta"). */
-    private val PREFIJO_RIO = Regex("^r[ií]o\\s+", RegexOption.IGNORE_CASE)
 
     private fun esBajo(l: LecturaRio): Boolean {
         val ua = l.umbral_alerta
@@ -332,76 +324,8 @@ object Rios {
         "aviso hidrológico ${Cauces.colorAviso(h.aviso.nivel)} de SENAMHI" + (h.aviso.numero?.let { " N.º $it" } ?: "") +
             (if (h.indeterminado) "; no indica si es crecida o descenso" else "")
 
-    /**
-     * El rio que conviene destacar en el chip: el de peor nivel con senales (una senal de cuenca o una estacion
-     * cercana en alerta cuentan); null si ninguno tiene. En empate manda el que tiene senal de cuenca: un rio
-     * tranquilo con aviso de lluvias en curso (el que nombra el titular) antes que uno "muy bajo" (vaciante),
-     * que tambien cuenta como "aviso". Null tambien cuando ningun rio tiene medicion al dia ni aviso: entonces
-     * la linea es [lineaSinDestacado], nunca "sin senales".
-     */
-    fun destacado(rios: List<RioResumen>): RioResumen? =
-        rios.filter { it.nivelDestacar != Nivel.SIN_DATO }
-            .minWithOrNull(compareBy({ it.nivelDestacar.orden }, { if (it.cuenca != null) 0 else if (it.otraEstacion != null) 1 else 2 }))
-
-    /**
-     * La linea del chip de rios cuando ninguno se destaca (destacado == null), en lugar de "N ríos con estación, sin
-     * señales hoy", que se mostraba aunque ANA no hubiera enviado nada en dias. Va suelta bajo los chips de Inicio, asi
-     * que dice de que rios habla ("de estos ríos" no lo decia): uno, por su nombre ("ANA no envía mediciones del río
-     * Ichu (última: 1 dic, 18:00)", "ANA no tiene estaciones en el río Ichu"); varios, tambien por su nombre, hasta dos
-     * y cuantos mas ("ANA no envía mediciones de los ríos Mashcón, Cajamarca y 15 más (última: ...)"; sin que quien lee
-     * ANA anotara que no respondio, "No llegan mediciones de ANA de los ríos ..."). No dice "de sus ríos": la lista solo
-     * trae los vigilados y los rios con trazo, no todas las estaciones de ANA del departamento que cuenta la zona, y la
-     * frase de la zona ya habla del departamento. Con unos medidos y otros no: "1 río medido por ANA, sin nivel de alerta
-     * publicado; ANA no envía mediciones de los otros 2 (última: ...)". Nunca afirma calma. Null si no hay rios. `falta`
-     * (FaltaAna): en un corte largo de ANA, "sin caudales de ANA" (sin fecha: la del pais la dice la nota del corte); con
-     * el relevo o la ingesta detenidos, "sin medición reciente de ANA".
-     */
-    fun lineaSinDestacado(rios: List<RioResumen>, falta: FaltaAna = FaltaAna.ANA): String? {
-        if (rios.isEmpty()) return null
-        val sinMedicion = rios.filter { it.sinMedicion }
-        val ultima = if (falta == FaltaAna.CORTE_LARGO) "" else ultimaLectura(sinMedicion)?.let { " (última: ${Tiempo.horaCorta(it)})" } ?: ""
-        val uno = rios.singleOrNull()
-        if (rios.all { it.medicionAna == MedicionAna.SIN_ESTACION }) {
-            return "ANA no tiene estaciones en ${losRios(rios)}"
-        }
-        val sinDatos = when (falta) {
-            FaltaAna.ANA -> "ANA no envía mediciones"
-            FaltaAna.CORTE_LARGO -> "sin caudales de ANA"
-            FaltaAna.SIN_LECTOR -> "no llegan mediciones de ANA"
-            FaltaAna.SIFEC -> "sin medición reciente de ANA"
-        }
-        if (sinMedicion.size == rios.size) {
-            val de = if (uno != null) Cauces.delNombre(uno.nombre) else losRios(rios).let { if (it.startsWith("el ")) "del ${it.removePrefix("el ")}" else "de $it" }
-            return "${sinDatos.replaceFirstChar { it.uppercase() }} $de$ultima"
-        }
-        // los medidos hoy no tienen nivel de alerta publicado (si no, alguno se destacaria): se dice sin afirmar calma
-        val medidos = rios.size - sinMedicion.size
-        val base = if (medidos == 1) "1 río medido por ANA, sin nivel de alerta publicado" else "$medidos ríos medidos por ANA, sin nivel de alerta publicado"
-        return when (sinMedicion.size) {
-            0 -> base
-            1 -> "$base; $sinDatos del otro$ultima"
-            else -> "$base; $sinDatos de los otros ${sinMedicion.size}$ultima"
-        }
-    }
-
-    /**
-     * Los rios de la linea suelta por su nombre, hasta dos y cuantos mas (Cauces.lista): "el río Ichu", "los ríos Mashcón
-     * y Chonta", "los ríos Mashcón, Cajamarca y 15 más"; si alguno no es un rio, cada uno con su articulo ("el río Y y la
-     * quebrada W").
-     */
-    private fun losRios(rios: List<RioResumen>): String {
-        if (rios.size == 1) return Semaforo.elRio(rios[0].nombre)
-        val nombres = rios.map { Semaforo.nombreRio(it.nombre) }
-        if (nombres.all { PREFIJO_RIO.containsMatchIn(it) }) return "los ríos ${Cauces.lista(nombres.map { it.replace(PREFIJO_RIO, "") }, 2)}"
-        return Cauces.lista(rios.map { Semaforo.elRio(it.nombre) }, 2)
-    }
-
     /** La lectura de ANA mas reciente entre los rios (para "Fuentes": cuando midio ANA, no cuando leyo la app). */
     fun ultimaLectura(rios: List<RioResumen>): Long? = rios.mapNotNull { it.lecturaMs }.maxOrNull()
-
-    /** "hoy 18:00", "ayer 18:00" o "1 dic, 18:00": cuando se midio lo que dice el rio; null sin hora. */
-    fun cuandoMedido(r: RioResumen, ahoraMs: Long = System.currentTimeMillis()): String? =
-        r.lecturaMs?.let { Tiempo.diaHora(it, ahoraMs) }
 
     /** Los rios vigilados (rio_vigilado) de un departamento (mismo departamento sin tildes, mayusculas ni alias). */
     fun vigiladosDe(vigilados: List<RioVigiladoMapa>, departamento: String): List<RioVigiladoMapa> =
@@ -474,7 +398,7 @@ object Rios {
      * la fila no dice "ANA no tiene estaciones" de un rio que si las tiene (el Biabo, que ANA escribe Biavo). Sin ellas
      * (caudal_actual sin leer), las de rio_cauce_senal. `tramos` (Semaforo.zona, por rio_ana): los avisos hidrologicos de
      * cada rio con trazo por donde quedan (AvisosHidro.separar); con ellos solo cuentan los de tu tramo y un aviso de otro
-     * tramo no destaca al rio (Rios.destacado). Sin ellos (null), todos los vigentes. Los vigilados, siempre todos.
+     * tramo no sube al rio. Sin ellos (null), todos los vigentes. Los vigilados, siempre todos.
      */
     fun resumirZona(
         departamento: String,

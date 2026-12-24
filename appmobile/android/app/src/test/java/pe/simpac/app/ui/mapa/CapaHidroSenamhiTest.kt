@@ -14,6 +14,7 @@ import pe.simpac.app.data.Resultado
 import pe.simpac.app.data.RioCauceMapa
 import pe.simpac.app.data.RioCauceSenal
 import pe.simpac.app.data.RioCauceSenamhi
+import pe.simpac.app.data.RiosPais
 import pe.simpac.app.dominio.Coord
 import pe.simpac.app.dominio.FallaFuente
 import pe.simpac.app.dominio.HidroSenamhi
@@ -63,6 +64,7 @@ class CapaHidroSenamhiTest {
         hidro = bien(RED), avisos = bien(emptyList()), caudales = bien(listOf(YONAN)), vigilados = bien(emptyList()),
         zonasVigilado = bien(emptyList()), senalesVigilado = bien(emptyList()), cauces = bien(listOf(JEQUETEPEQUE)),
         senalesCauces = bien(listOf(RioCauceSenal("jequetepeque"))), senamhiCauces = bien(listOf(RioCauceSenamhi("jequetepeque"))),
+        latidosHidro = null,
     )
 
     @Test
@@ -155,8 +157,8 @@ class CapaHidroSenamhiTest {
 
     @Test
     fun cada_carga_trae_sus_estaciones_y_lo_que_dice_su_latido() = runTest {
-        // el latido 'hidrometria' llega en la consulta de latidos de la carga (LATIDOS_CARGA, sin otra consulta aparte): su
-        // ultima vuelta fue a las 10:00, 5 h antes de la carga
+        // el latido 'hidrometria' llega en la consulta de latidos de la carga (la unica de la app, Salud.LATIDOS: sin otra
+        // consulta aparte): su ultima vuelta fue a las 10:00, 5 h antes de la carga
         val viejo = Latido("hidrometria", "2026-12-18T10:00:00-05:00", JsonSifec.parseToJsonElement("""{"fallas":[]}"""))
         val falla = FallaFuente(
             "hidrometria", "hidro_viejo",
@@ -170,7 +172,7 @@ class CapaHidroSenamhiTest {
         assertTrue(armarMapa(LEIDAS, LEIDO).estado.fallasHidro.isEmpty())
         assertTrue(armarMapa(LEIDAS.copy(latidosHidro = Result.failure(RuntimeException("sin red"))), LEIDO).estado.fallasHidro.isEmpty())
         // una sola consulta trae los de la zona y los de la capa; cada uso ve solo los suyos (la zona, los mismos de Inicio)
-        assertTrue(LATIDOS_CARGA.containsAll(Salud.SERVICIOS) && LATIDOS_CARGA.containsAll(HidroSenamhi.LATIDOS))
+        assertTrue(Salud.LATIDOS.containsAll(Salud.SERVICIOS) && Salud.LATIDOS.containsAll(HidroSenamhi.LATIDOS))
         val todos = bien(listOf(viejo, Latido("rios", "2026-12-18T14:50:00-05:00"), Latido("lluvia_nacional", "2026-12-18T14:50:00-05:00")))
         assertEquals(listOf("rios"), latidosDe(todos, Salud.SERVICIOS).getOrThrow().dato.map { it.servicio })
         assertEquals(listOf("hidrometria", "rios", "lluvia_nacional"), latidosDe(todos, HidroSenamhi.LATIDOS).getOrThrow().dato.map { it.servicio })
@@ -188,6 +190,39 @@ class CapaHidroSenamhiTest {
             assertEquals(setOf(Capa.HIDRO_SENAMHI), r.capas)
         }
         assertTrue(estadoTrasCarga(armarMapa(LEIDAS, LEIDO).estado, e, emptyList(), Coord(-7.1617, -78.5127), true).fallasHidro.isEmpty())
+    }
+
+    @Test
+    fun la_carga_reparte_los_latidos_de_su_unica_consulta() = runTest {
+        // MapaViewModel.leer arma lo leido con lecturasDeCarga: de la consulta de latidos (todos los de la app, la misma de
+        // Inicio y Alertas), la zona ve solo los de Inicio y la nota de la capa los suyos. Sin los de la capa, la nota no
+        // diria que SIFEC no actualiza la red; con los de la capa en la zona, el chip veria latidos que Inicio no lee
+        fun latido(servicio: String, ts: String = "2026-12-18T14:50:00-05:00") = Latido(servicio, ts, JsonSifec.parseToJsonElement("""{"fallas":[]}"""))
+        val todos = bien(listOf(latido("hidrometria", "2026-12-18T10:00:00-05:00"), latido("rios"), latido("avisos"), latido("lluvia_nacional")))
+        val rios = Result.success(RiosPais(Resultado(listOf(JEQUETEPEQUE), LEIDO, false), bien(listOf(RioCauceSenamhi("jequetepeque"))), emptyMap()))
+        fun carga(latidos: Result<Resultado<List<Latido>>>) = lecturasDeCarga(
+            departamento = LEIDAS.departamento, centro = LEIDAS.centro, alertas = LEIDAS.alertas, lluvia = LEIDAS.lluvia, latidosTodos = latidos,
+            hidro = LEIDAS.hidro, avisos = LEIDAS.avisos, caudales = LEIDAS.caudales, vigilados = LEIDAS.vigilados,
+            zonasVigilado = LEIDAS.zonasVigilado, senalesVigilado = LEIDAS.senalesVigilado, rios = rios, senalesCauces = LEIDAS.senalesCauces,
+            respaldoPais = Respaldo(null, true), respaldoDepto = Respaldo(null, true), estaciones = null, mientras = null,
+        )
+        val l = carga(todos)
+        assertEquals(listOf("rios", "avisos"), l.latidos.getOrThrow().dato.map { it.servicio })
+        assertEquals(listOf("hidrometria", "rios", "avisos", "lluvia_nacional"), l.latidosHidro!!.getOrThrow().dato.map { it.servicio })
+        assertEquals(LEIDO, l.latidos.getOrThrow().obtenidoEn)
+        assertEquals(LEIDO, l.latidosHidro.getOrThrow().obtenidoEn)
+        assertEquals(listOf("hidro_viejo"), armarMapa(l, LEIDO).estado.fallasHidro.map { it.codigo })
+        // los rios del pais con sus filas, las estaciones de SENAMHI de cada trazo y sus trazos (conRios); sin la lectura
+        // del telefono (conAnaDirecta con null)
+        assertEquals(listOf(JEQUETEPEQUE), l.cauces.getOrThrow().dato)
+        assertEquals(listOf("jequetepeque"), l.senamhiCauces.getOrThrow().dato.map { it.rio_ana })
+        assertEquals(emptyMap<String, Any>(), l.trazos)
+        assertNull(l.anaDirecta)
+        // la consulta fallo: la zona y la capa lo saben (la nota no afirma nada de la red)
+        val fallo = carga(Result.failure(RuntimeException("sin red")))
+        assertTrue(fallo.latidos.isFailure)
+        assertTrue(fallo.latidosHidro?.isFailure == true)
+        assertTrue(armarMapa(fallo, LEIDO).estado.fallasHidro.isEmpty())
     }
 
     @Test
