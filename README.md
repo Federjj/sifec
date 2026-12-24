@@ -349,11 +349,12 @@ Para no depender de la base del proyecto:
 
    Los avisos hidrológicos del río los trae solo el worker (tarea `rios`).
 
-7. Los ríos del país (el trazo de los 100 ríos que tienen estación de caudal de la ANA o aviso
-   hidrológico de SENAMHI) también se cargan una sola vez, después de las migraciones. Sin
+7. Los ríos del país (el trazo de 124 ríos: los que tienen estación de caudal de la ANA o aviso
+   hidrológico de SENAMHI, más el Chonta, el Huatanay, el Ichu, el Moche y el Reque) también se cargan
+   una sola vez, después de las migraciones. Sin
    `--aplicar` es una prueba en seco que revisa la lista y muestra una línea por río; con `--aplicar`
    los escribe (se puede repetir sin duplicar nada). `--desde-copia` usa las copias que ya vienen en
-   el repo (`backend/data/cauces/`, 105 archivos GeoJSON, 2,98 MB) en vez de consultar a ANA -
+   el repo (`backend/data/cauces/`, 124 archivos GeoJSON, 3,3 MB) en vez de consultar a ANA -
    GeoSNIRH en vivo (sin la opción tarda unos 6 minutos):
 
    ```
@@ -361,15 +362,15 @@ Para no depender de la base del proyecto:
    docker compose run --rm worker python -m backend.mapas.cargar_cauces --desde-copia --aplicar
    ```
 
-   Los ríos sin trazo (el lago Titicaca, el canal Canopampa, Sumbay y Chunchuca) salen listados y
+   Los ríos sin trazo (el lago Titicaca y el canal Canopampa) salen listados y
    no se inventan. Repetir la carga cuando `caudal_actual` gane estaciones: la prueba en seco lista
    los ríos que aún no tienen fila. Otras opciones: `--rio <nombre>` (uno solo), `--forzar`,
    `--recorte KM`, `--podar` (con `--aplicar`, borra los ríos que ya no se buscan).
 
-8. Las zonas que podrían inundarse junto a 20 ríos del país (Rímac, Chillón, Piura, Chira, Tumbes,
+8. Las zonas que podrían inundarse junto a 36 ríos del país (entre ellos Rímac, Chillón, Piura, Chira, Tumbes,
    Cajamarca, Jequetepeque, Santa, Ica, Chili, Mayo, Utcubamba, Huallaga, Cumbaza, Chancay-Lambayeque,
    La Leche, Zaña, Chicama, Tambo y Vilcanota), estimadas con el relieve, también se cargan una sola
-   vez desde los archivos que ya vienen en el repo (`backend/data/cauces_zonas/`, 20 GeoJSON, 3,1 MB).
+   vez desde los archivos que ya vienen en el repo (`backend/data/cauces_zonas/`, 36 GeoJSON, 6,0 MB).
    Sin `--aplicar` solo revisa los archivos y muestra una línea por río; con `--aplicar` los escribe
    (se puede repetir sin duplicar nada; sin `--podar` nunca borra):
 
@@ -609,12 +610,12 @@ El uso que se le da a esta información es de mi (nuestra) entera responsabilida
 | Comisarías | MININTER, padrón de comisarías básicas a noviembre de 2019, servido por CENEPRED/COEN como puntos | ODC-By (ficha de MININTER); la web avisa que el padrón es de 2019 |
 | Compañías de bomberos | CGBVP (directorio del portal: dirección y teléfono) y CENEPRED/COEN (ubicación) | Información pública institucional sin licencia declarada |
 | Defensa Civil, números de emergencia y recomendación de zona segura | Fichas de gob.pe (INDECI, Municipalidad Provincial y Gobierno Regional de Cajamarca, DIRESA) y la campaña "Preparados ante lluvias intensas" de INDECI | Contenido público del Estado; verificados el 14-10-2026, con la fecha guardada por punto |
-| Zonas que podrían inundarse junto a 20 ríos del país | Estimación de SIFEC con el relieve (Copernicus DEM GLO-30, teselas públicas de AWS) sobre el trazo de ANA - GeoSNIRH | Aviso literal de Copernicus (© DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH 2014-2018, provisto bajo COPERNICUS por la Unión Europea y la ESA) y atribución a la ANA en cada zona; la web las rotula "Estimación de SIFEC con el relieve; no es un mapa oficial" y nunca da metros |
+| Zonas que podrían inundarse junto a 36 ríos del país | Estimación de SIFEC con el relieve (Copernicus DEM GLO-30, teselas públicas de AWS) sobre el trazo de ANA - GeoSNIRH | Aviso literal de Copernicus (© DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH 2014-2018, provisto bajo COPERNICUS por la Unión Europea y la ESA) y atribución a la ANA en cada zona; la web las rotula "Estimación de SIFEC con el relieve; no es un mapa oficial" y nunca da metros |
 | Mapa base | Stadia Maps (estilo Alidade Smooth) sobre OpenMapTiles y OpenStreetMap | Gratuito en `localhost` y en la app; en un dominio propio pide su llave gratuita; la atribución va siempre en el mapa |
 | Tipografías | Geist e Inter, servidas por Google Fonts | Licencia SIL Open Font |
 | Notificaciones push | Firebase Cloud Messaging (Google), proyecto `appsimpac` | Gratuito (plan Spark); solo llega a quien enciende el interruptor en la app; el servidor envía como mucho un mensaje por cambio de nivel y departamento |
 
-Las zonas que el río Mashcón y los 20 ríos del país podrían afectar son una estimación de SIFEC a
+Las zonas que el río Mashcón y los 36 ríos del país podrían afectar son una estimación de SIFEC a
 partir del relieve (en el Mashcón, además, del estudio INDECI-PNUD 2005), y la web lo dice en cada una:
 ninguna es un mapa oficial. La franja punteada junto a un río en alerta es una banda de ancho fijo de
 referencia, no un mapa de inundación. La app y la web no son un canal oficial de SENAMHI, la ANA ni
