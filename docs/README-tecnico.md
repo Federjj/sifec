@@ -98,9 +98,9 @@ VigiaFEN/
 │  │  ├─ cargar_acudir.py # carga salud, comisarías, bomberos y Defensa Civil a punto_acudir
 │  │  └─ semilla_localidades.py # arma localidades_senamhi.json (se corre una vez, §5.6.4)
 │  ├─ prototipo/         # versión sin dependencias (SQLite + http.server), congelada
-│  ├─ tests/             # 1682 pruebas sin red al 24-12-2026 (unittest; test_titular 157, test_cargar_cauces 84,
-│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 107, test_zonas_relieve 53...;
-│  │                     # se omiten 56: 40 del relieve si falta numpy/scipy/shapely/pyproj y 16 de test_operacion
+│  ├─ tests/             # 1685 pruebas sin red al 24-12-2026 (unittest; test_titular 157, test_cargar_cauces 84,
+│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 108, test_zonas_relieve 53...;
+│  │                     # se omiten 59: 40 del relieve si falta numpy/scipy/shapely/pyproj y 19 de test_operacion
 │  │                     # si falta celery); muestras reales chicas en tests/muestras/
 │  ├─ app.py             # API FastAPI async (Docker); CORS solo para los orígenes de SIMPAC_CORS_ORIGENES
 │  ├─ celery_app.py      # worker + beat (tareas programadas, §7.1)
@@ -402,9 +402,14 @@ dos redes mandan algo más bajo, se corrige en la misma vuelta. En la duda, "sin
 
 **La notificación también sale con un solo teléfono** (desde el 24-12-2026; la noche anterior esperaba a que otra
 red mandara lo mismo o a que la lectura madurara): una alerta de río que por ahora dice un solo teléfono sube el
-nivel de su departamento como cualquier otra y su push sale con la siguiente corrida de `titular` (cada 30 min)
-y de `push` (cada 5 min). El detalle de la alerta dice que falta que otro lo confirme. La RPC y la clave de la app
-son públicas: es un riesgo aceptado (más abajo, "Lo que queda").
+nivel de su departamento como cualquier otra. El detalle de la alerta dice que falta que otro lo confirme. La RPC
+y la clave de la app son públicas: es un riesgo aceptado (más abajo, "Lo que queda").
+
+**Y sale en la misma vuelta:** cuando la tarea ve subir un río a alerta o emergencia (`subidas` de su detalle),
+encola en el acto `titular` y, cuando termina, `push` (`celery_app.notificar_ya`), sin esperar sus vueltas de 30 y
+5 min. Desde que un teléfono manda el dato hasta la notificación pasan a lo sumo unos 10 min (antes, hasta ~45).
+Solo lo hace un worker que programa las dos tareas: con `-push` en `SIMPAC_TAREAS` no manda nada. Si `titular`
+falla, `push` no corre y el aviso sale en las vueltas de siempre.
 
 **Privacidad:** la IP no se guarda. Origen y red son 8 y 16 bits de un HMAC de la IP y de su /24 (o /48)
 con una sal por fecha; la tarea borra las sales, los votos y los envíos a los 2 días. Todo está en el
@@ -2073,7 +2078,7 @@ select rio_ana, km, ancho_m, length(franja::text) from rio_cauce_mapa where rio_
 
 `backend/ingesta/push.py` (tarea Celery `push`, cada 300 s, `soft_time_limit` 60 s / `time_limit`
 90 s; su primera corrida sale 420 s después de las demás, a los 540 s de arrancar (en local, a los
-420), después de `titular`; 107 pruebas en `test_push.py` y 16 de punta a punta con la tarea `titular`
+420), después de `titular`; 108 pruebas en `test_push.py` y 16 de punta a punta con la tarea `titular`
 en `test_titular_push.py`).
 Manda una notificación a la app Android cuando el nivel de un departamento **cambia de verdad** o
 SENAMHI prevé un día que lo subiría a alerta o emergencia, y nada más. Solo cuentan los titulares
@@ -2098,9 +2103,10 @@ frontend, así que la lluvia medida y un río muy bajo nunca llegan a `alerta`):
 Sin fila previa en `push_estado` la línea base es `normal`: una alerta vigente al activar el avisador
 se notifica **una vez** y nada por debajo de alerta se notifica nunca. **Bajada confirmada:** la primera
 vez que se ve, la bajada se anota en `push_estado.pendiente` (con `pendiente_desde`, el `revisado_en`
-del titular) y el mensaje sale cuando un titular revisado después (al menos otra corrida de `titular`)
-sigue en normal o aviso sin fuentes que falten; cualquier otra cosa en medio (`sin_dato`, alerta otra
-vez, una fuente caída) borra el pendiente. **Retención:** si la previsión del titular trae alerta o
+del titular) y el mensaje sale cuando un titular revisado al menos 25 min después
+(`SEPARACION_BAJADA_MIN`: la vuelta siguiente de `titular`; la corrida extra de cuando sube un río, §5.2.1, no
+la adelanta) sigue en normal o aviso sin fuentes que falten; cualquier otra cosa en medio (`sin_dato`, alerta
+otra vez, una fuente caída) borra el pendiente. **Retención:** si la previsión del titular trae alerta o
 emergencia para un día que empieza (00:00 de Lima) dentro de 24 h (`RETENER_H`), o que ya empezó, la
 bajada confirmada no se envía y el nivel avisado no baja (sin esta regla, en La Libertad el 18-12-2026
 salió "vuelve la calma" a las 23:17, media hora después de una previsión naranja, y ALERTA a las
@@ -2188,9 +2194,9 @@ envíos, `push_estado` sin tocar) y la firma del JWT contra una clave RSA de pru
 
 **Costo y volumen:** FCM es gratis sin límite de mensajes (plan Spark, sin tarjeta). SIFEC manda
 como mucho un mensaje por cambio de nivel por departamento (25 zonas) y una previsión por aviso, día y
-nivel: decenas al día en temporada de lluvias. Una subida llega como mucho ~35 min después de que
-SENAMHI o ANA publiquen (`titular` cada 30 min + `push` cada 5); una bajada, al menos una revisión del
-titular después (~30 min más). La web no recibe push (no hay Web Push).
+nivel: decenas al día en temporada de lluvias. Una subida sale como mucho ~35 min después de que el dato
+llega a la base (`titular` cada 30 min + `push` cada 5); la de un río que mandan los teléfonos, en la misma
+vuelta del relevo (§5.2.1); una bajada, al menos una revisión del titular después (~30 min más). La web no recibe push (no hay Web Push).
 
 **Activarlo en otro servidor:** 1) consola de Firebase > Configuración del proyecto > Cuentas de
 servicio > Generar nueva clave privada (JSON del Admin SDK); 2) guardarlo fuera del repo y poner la
@@ -2561,8 +2567,8 @@ de lluvia, 127 caudales, 5 alertas), refresh_cache 1,2 s, titular a los 5 min (2
 | `pronostico` | 1 h | pronóstico oficial de SENAMHI en ~277 localidades, 3 a 5 días (§5.6.4); límite de 300 s |
 | `nowcast` | 5 min | nowcasting de SENAMHI para ahora, +1 h y +2 h (§5.6.5); límite de 240 s y `expires` de 270 s |
 | `rios` | 1 h | avisos hidrológicos de SENAMHI: la lista del país y el detalle de todos los avisos vigentes (los de los ríos vigilados primero, 10 por corrida), con su sentido crecida/descenso, para las señales del Mashcón (`rio_senal`) y de los ríos del país (`rio_cauce_senal`) (§5.6.7); límite de 240 s. No crea alertas |
-| `titular` | 30 min | titular en lenguaje claro por departamento (tabla `titular_zona`, 24 + Callao) a partir de `alerta_actual`, `caudal_actual`, `lluvia_senamhi_actual`, `aviso_vigente`, `rio_senal` y `comunicado_enfen`; con `SIMPAC_LLM_KEY` lo redacta un modelo de lenguaje a partir de cifras ya calculadas y se valida, si no, reglas fijas (origen `reglas`); `titular_corto` siempre por reglas (§5.6.10); límite de 120 s (deja de pedir al modelo a los 90 s). No crea alertas |
-| `push` | 5 min | avisos por Firebase Cloud Messaging a la app Android (temas `pais` y `zona_<slug>`) cuando el nivel de `titular_zona` de un departamento sube a alerta o emergencia, baja (confirmado: vuelve la calma o baja a aviso) o SENAMHI prevé un día que lo subiría; memoria en `push_estado`; nunca por aviso amarillo ni lluvia medida; sin credenciales solo deja su latido (§5.6.12); límite de 60 s (deja de enviar a los 30 s); su primera corrida sale 420 s después de las demás, tras `titular`. Desde el 24-10-2026: 10 tareas registradas |
+| `titular` | 30 min, y apenas `ana_comunidad` ve subir un río | titular en lenguaje claro por departamento (tabla `titular_zona`, 24 + Callao) a partir de `alerta_actual`, `caudal_actual`, `lluvia_senamhi_actual`, `aviso_vigente`, `rio_senal` y `comunicado_enfen`; con `SIMPAC_LLM_KEY` lo redacta un modelo de lenguaje a partir de cifras ya calculadas y se valida, si no, reglas fijas (origen `reglas`); `titular_corto` siempre por reglas (§5.6.10); límite de 120 s (deja de pedir al modelo a los 90 s). No crea alertas |
+| `push` | 5 min, y después de ese titular | avisos por Firebase Cloud Messaging a la app Android (temas `pais` y `zona_<slug>`) cuando el nivel de `titular_zona` de un departamento sube a alerta o emergencia, baja (confirmado: vuelve la calma o baja a aviso) o SENAMHI prevé un día que lo subiría; memoria en `push_estado`; nunca por aviso amarillo ni lluvia medida; sin credenciales solo deja su latido (§5.6.12); límite de 60 s (deja de enviar a los 30 s); su primera corrida sale 420 s después de las demás, tras `titular`. Desde el 24-10-2026: 10 tareas registradas |
 | `hidrometria` | 1 h | red hidrométrica de SENAMHI (~144 estaciones con su nivel de alerta), respaldo de los caudales de ANA (§5.6.13); límite de 360 s |
 | `quebradas` | 30 min | aviso de SENAMHI de corto plazo ante posible activación de quebradas (huaicos), de la GeoServer de IDESEP: tablas `aviso_quebrada_dia`, `aviso_quebrada` (por distrito) y `aviso_quebrada_nivel` (por nivel), vista `aviso_quebrada_mapa` y función `quebrada_en(lon, lat)`, que leen la web y la app (migración `20261222000000_aviso_quebrada`, aplicada el 22-12-2026); límite de 420 s. No crea alertas ni sube el semáforo: `titular` y `push` no lo leen. Al 22-12-2026: 12 tareas |
 | `ana_comunidad` | 10 min | relevo comunitario de ANA: pasa a `lectura_caudal` (origen `comunidad`) los caudales de ANA que mandan los teléfonos con la app SIFEC (basta uno; dos redes le ganan a una) (RPC `relevo_ana`, migración `20261222220000_relevo_ana_comunidad`), con las alertas de río como la ingesta; no sale a la red; se salta si la ingesta leyó ANA directo hace 90 min o menos (§5.2.1); límite de 180 s. Desde el 23-12-2026: 13 tareas |
