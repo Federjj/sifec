@@ -98,8 +98,8 @@ VigiaFEN/
 │  │  ├─ cargar_acudir.py # carga salud, comisarías, bomberos y Defensa Civil a punto_acudir
 │  │  └─ semilla_localidades.py # arma localidades_senamhi.json (se corre una vez, §5.6.4)
 │  ├─ prototipo/         # versión sin dependencias (SQLite + http.server), congelada
-│  ├─ tests/             # 1684 pruebas sin red al 23-12-2026 (unittest; test_titular 157, test_cargar_cauces 84,
-│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 109, test_zonas_relieve 53...;
+│  ├─ tests/             # 1682 pruebas sin red al 24-12-2026 (unittest; test_titular 157, test_cargar_cauces 84,
+│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 107, test_zonas_relieve 53...;
 │  │                     # se omiten 56: 40 del relieve si falta numpy/scipy/shapely/pyproj y 16 de test_operacion
 │  │                     # si falta celery); muestras reales chicas en tests/muestras/
 │  ├─ app.py             # API FastAPI async (Docker); CORS solo para los orígenes de SIMPAC_CORS_ORIGENES
@@ -400,11 +400,11 @@ lectura queda en disputa y la estación se queda como estaba.
 que los teléfonos honestos alcancen a hacerlo. Hay un atajo: si la alerta la había levantado un solo teléfono y
 dos redes mandan algo más bajo, se corrige en la misma vuelta. En la duda, "sin datos", nunca una calma falsa.
 
-**La notificación espera un poco más.** La RPC y la clave de la app son públicas: con una lectura inventada
-desde un solo teléfono se despertaría a toda una ciudad. Por eso una alerta de río que por ahora dice un solo
-teléfono se ve en la web y en la app (su detalle dice que falta que otro lo confirme), pero su push sale recién
-cuando otra red manda lo mismo o cuando madura sin que nadie la contradiga: `insumos.nivel_confirmado` del
-titular y `en_espera` en el latido `push`.
+**La notificación también sale con un solo teléfono** (desde el 24-12-2026; la noche anterior esperaba a que otra
+red mandara lo mismo o a que la lectura madurara): una alerta de río que por ahora dice un solo teléfono sube el
+nivel de su departamento como cualquier otra y su push sale con la siguiente corrida de `titular` (cada 30 min)
+y de `push` (cada 5 min). El detalle de la alerta dice que falta que otro lo confirme. La RPC y la clave de la app
+son públicas: es un riesgo aceptado (más abajo, "Lo que queda").
 
 **Privacidad:** la IP no se guarda. Origen y red son 8 y 16 bits de un HMAC de la IP y de su /24 (o /48)
 con una sal por fecha; la tarea borra las sales, los votos y los envíos a los 2 días. Todo está en el
@@ -435,10 +435,10 @@ viene vacío o si no lo mandó en las últimas 6 h; como mucho 6 envíos por hor
 de la app, y un rechazo no se reintenta en esa hora; con la app cerrada no manda nada.
 
 **Lo que queda** (riesgo aceptado, en detalle en el docstring): quien invente una lectura desde un solo teléfono
-la ve publicada hasta que dos redes la contradigan; con teléfonos honestos es una falsa alarma pasajera y sin
-notificación, y si nadie más manda el reporte, nadie lo contradice. De noche hay menos apps abiertas para hacerlo. Desde la misma /24 se puede
-callar a una red (cuentan solo sus 8 orígenes más recientes y los límites de envíos son por red); con el
-buzón lleno no entra nada nuevo hasta la purga. Un relevo con la app cerrada está por decidir.
+la ve publicada, con su notificación, hasta que dos redes la contradigan; con teléfonos honestos es una falsa
+alarma pasajera, y si nadie más manda el reporte, nadie lo contradice. De noche hay menos apps abiertas para
+hacerlo. Desde la misma /24 se puede callar a una red (cuentan solo sus 8 orígenes más recientes y los límites
+de envíos son por red); con el buzón lleno no entra nada nuevo hasta la purga. Un relevo con la app cerrada está por decidir.
 
 **Aplicar y probar:** sin la migración, la tarea solo deja su latido con la falla `migracion`. Con psql:
 ```
@@ -1672,7 +1672,7 @@ teléfono, servidores de INDECI caídos (§10).
 acaban de escribir). Para cada uno de los 24 departamentos y el Callao escribe en **`titular_zona`** una
 frase en lenguaje claro que resume lo que dicen HOY las fuentes oficiales. No baja nada de internet
 salvo, con clave, el pedido al modelo. **No crea alertas** ni decide el nivel: el nivel es el mismo
-semáforo del frontend. 132 pruebas en `test_titular.py` y 15 de punta a punta con el avisador push
+semáforo del frontend. 157 pruebas en `test_titular.py` y 16 de punta a punta con el avisador push
 en `test_titular_push.py`.
 
 **Cómo se arma** (plan de seguridad del informe):
@@ -2073,7 +2073,7 @@ select rio_ana, km, ancho_m, length(franja::text) from rio_cauce_mapa where rio_
 
 `backend/ingesta/push.py` (tarea Celery `push`, cada 300 s, `soft_time_limit` 60 s / `time_limit`
 90 s; su primera corrida sale 420 s después de las demás, a los 540 s de arrancar (en local, a los
-420), después de `titular`; 106 pruebas en `test_push.py` y 15 de punta a punta con la tarea `titular`
+420), después de `titular`; 107 pruebas en `test_push.py` y 16 de punta a punta con la tarea `titular`
 en `test_titular_push.py`).
 Manda una notificación a la app Android cuando el nivel de un departamento **cambia de verdad** o
 SENAMHI prevé un día que lo subiría a alerta o emergencia, y nada más. Solo cuentan los titulares

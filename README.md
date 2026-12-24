@@ -515,7 +515,7 @@ backend/        API (app.py), worker (celery_app.py), conectores a las fuentes (
                 tareas de ingesta, el titular y el avisador push (ingesta/), cargadores de mapas,
                 ríos, zonas de relieve y lugares a dónde acudir (mapas/), datos revisados a mano y
                 copias de las fuentes (data/: rios/, cauces/, cauces_zonas/, acudir/), prototipo sin
-                dependencias (prototipo/) y pruebas (tests/, 1684 pruebas)
+                dependencias (prototipo/) y pruebas (tests/, 1682 pruebas)
 frontend/       web en React + Vite + Tailwind + Leaflet + react-router (ver frontend/README.md);
                 609 pruebas con node --test
 appmobile/      documentación de la app Android (README.md) y la app nativa en Kotlin + Compose
