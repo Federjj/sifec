@@ -1588,7 +1588,7 @@ class TestMigracionAnchoMin(unittest.TestCase):
         # la tabla de la sección E trae la columna al final, como queda en la BD
         self.assertIn("ts_carga timestamptz not null default now(), ancho_min_m smallint check (ancho_min_m between 60 "
                       "and 1000) );", _plano(self.schema))
-        self.assertRegex(self.schema, r"\n--   20261222130000 rio_cauce_ancho_min +\(pendiente de aplicar\) +"
+        self.assertRegex(self.schema, r"\n--   20261222130000 rio_cauce_ancho_min +\(aplicada con psql\) +"
                                       r"rio_cauce\.ancho_min_m ")
 
 

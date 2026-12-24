@@ -25,7 +25,8 @@
 --   K) aviso de activación de quebradas de SENAMHI (aviso_quebrada*, quebrada_en; no sube el semáforo)
 --   L) relevo comunitario de ANA (la rpc relevo_ana y sus tablas en el esquema privado; sin lectura pública)
 --
--- Migraciones aplicadas (supabase_migrations.schema_migrations, 36), en orden:
+-- Migraciones aplicadas, en orden (45 al 23-12-2026: las 36 primeras están en
+-- supabase_migrations.schema_migrations; las que dicen "aplicada con psql", no):
 --   20260910225207 init_simpac_schema                 estacion, lectura_lluvia, lectura_caudal, indice, alerta, comunidad v1
 --   20260914212945 add_latlon_generated_columns       lat/lon generadas desde geom
 --   20260914220902 add_mapa_table                     mapa (shapefiles de IDESEP como GeoJSON)
@@ -62,11 +63,15 @@
 --   20261020164715 rio_cauce_mapa_franja              rio_cauce_mapa.ancho_m y franja (franja de atención referencial)
 --   20261020165455 rio_cauce_zona                     zonas estimadas con el relieve junto a los ríos del país y rio_cauce_zona_mapa
 --   20261025020623 mapa_trimestre                     mapa.trimestre y mapa.meses (una fila FEN por evento y trimestre) e índice único (uuid, coalesce(trimestre, ''))
---   20261125120000 nombre_sifec  (pendiente de aplicar)  textos guardados y comentarios con el nombre SIFEC (rio_zona, rio_cauce_zona, rio_vigilado.fuentes, titular_zona, icen_serie.categoria)
---   20261218200000 hidrometria_senamhi  (pendiente de aplicar)  hidro_senamhi_estacion, hidro_senamhi_lectura y la vista hidro_senamhi_actual (red hidrométrica de SENAMHI, respaldo de los caudales de ANA)
---   20261222000000 aviso_quebrada  (pendiente de aplicar)  aviso_quebrada_dia, aviso_quebrada, aviso_quebrada_nivel, la vista aviso_quebrada_mapa y la función quebrada_en (aviso de activación de quebradas de SENAMHI)
---   20261222130000 rio_cauce_ancho_min  (pendiente de aplicar)  rio_cauce.ancho_min_m (ancho mínimo de la franja de un río, de backend/data/rios/cauces_alias.json) y rio_cauce_mapa.ancho_m con ese mínimo
---   20261222220000 relevo_ana_comunidad  (pendiente de aplicar)  privado.relevo_ana_voto, relevo_ana_vista, relevo_ana_envio, relevo_ana_rechazo, relevo_ana_umbral, ana_estacion, relevo_sal, relevo_ana_cuenta, la rpc relevo_ana y lectura_caudal.origen (relevo comunitario de ANA desde los teléfonos)
+--   20261125120000 nombre_sifec  (aplicada con psql)  textos guardados y comentarios con el nombre SIFEC (rio_zona, rio_cauce_zona, rio_vigilado.fuentes, titular_zona, icen_serie.categoria)
+--   20261218200000 hidrometria_senamhi  (aplicada con psql)  hidro_senamhi_estacion, hidro_senamhi_lectura y la vista hidro_senamhi_actual (red hidrométrica de SENAMHI, respaldo de los caudales de ANA)
+--   20261218210000 lluvia_ts_con_anio  (aplicada con psql)  arregla las horas de lluvia guardadas sin año (lectura_lluvia)
+--   20261219000000 alertas_verdad  (aplicada con psql)  alerta.hasta, cobertura y en_capital, alerta_actual con caducidad y el sentido de los avisos hidrológicos
+--   20261219010000 alerta_desde  (aplicada con psql)  alerta.desde (una fila por día del aviso) y la previsión y el nivel sin confirmar de push_estado
+--   20261219020000 lluvia_dia  (aplicada con psql)  lluvia_senamhi.pp_dia (la lluvia del día, aparte de la de 6 h)
+--   20261222000000 aviso_quebrada  (aplicada con psql)  aviso_quebrada_dia, aviso_quebrada, aviso_quebrada_nivel, la vista aviso_quebrada_mapa y la función quebrada_en (aviso de activación de quebradas de SENAMHI)
+--   20261222130000 rio_cauce_ancho_min  (aplicada con psql)  rio_cauce.ancho_min_m (ancho mínimo de la franja de un río, de backend/data/rios/cauces_alias.json) y rio_cauce_mapa.ancho_m con ese mínimo
+--   20261222220000 relevo_ana_comunidad  (aplicada con psql)  privado.relevo_ana_voto, relevo_ana_vista, relevo_ana_envio, relevo_ana_rechazo, relevo_ana_umbral, ana_estacion, relevo_sal, relevo_ana_cuenta, la rpc relevo_ana y lectura_caudal.origen (relevo comunitario de ANA desde los teléfonos)
 -- ============================================================================
 
 create extension if not exists postgis;
@@ -251,7 +256,8 @@ create table lluvia_senamhi (
   ts_captura   timestamptz not null default now(),
   geom         geometry(Point, 4326) not null,
   lat          double precision generated always as (st_y(geom)) stored,
-  lon          double precision generated always as (st_x(geom)) stored
+  lon          double precision generated always as (st_x(geom)) stored,
+  pp_dia       double precision check (pp_dia >= 0)   -- mm del día, desde las 00:00 (no es lluvia de 6 h)
 );
 create index lluvia_senamhi_geom_idx   on lluvia_senamhi using gist (geom);
 create index lluvia_senamhi_medido_idx on lluvia_senamhi (medido_en);
@@ -259,7 +265,7 @@ create index lluvia_senamhi_cod_idx    on lluvia_senamhi (cod);
 
 create view lluvia_senamhi_actual with (security_invoker = true) as
 select clave, nombre, cod, departamento, provincia, distrito, cuenca, altitud_m,
-       pp_1h, umbral_1h, pp_6h, umbral_6h, medido_en, ts_captura, lat, lon
+       pp_1h, umbral_1h, pp_6h, umbral_6h, medido_en, ts_captura, lat, lon, pp_dia
 from lluvia_senamhi
 where medido_en >= now() - interval '3 hours';
 
@@ -375,6 +381,11 @@ create table alerta (
   lon        double precision generated always as (st_x(geom)) stored,
   vigente    boolean default true,
   ts         timestamptz default now(), -- lluvia: hora de la medición; los demás: hora en que se escribió
+  hasta      timestamptz,               -- avisos: el fin oficial; sin ella la fila caduca sola (alerta_actual)
+  cobertura  real constraint alerta_cobertura_check   -- avisos: qué parte del departamento cubre (0 a 1)
+    check (cobertura is null or (cobertura >= 0 and cobertura <= 1)),
+  en_capital boolean,                   -- avisos: si cubre la ciudad de referencia del departamento
+  desde      timestamptz,               -- avisos: desde cuándo vale la fila (una por día del aviso)
   -- ventana_h solo existe en la lluvia medida, y esa lluvia nunca pasa de 'aviso' (el coalesce:
   -- con tipo o nivel NULL la comparación da NULL y el CHECK dejaría pasar la fila)
   constraint alerta_lluvia_referencia_check
@@ -397,7 +408,7 @@ comment on column alerta.ts is
   'lluvia: hora de la medición (caduca a las 3 h); los demás tipos: hora en que se escribió';
 
 -- Lo que se muestra (la definición de la BD, de las migraciones 20261219000000_alertas_verdad y
--- 20261219010000_alerta_desde, que también agregan a alerta las columnas hasta, cobertura,
+-- 20261219010000_alerta_desde, que también agregaron a alerta las columnas hasta, cobertura,
 -- en_capital y desde): las vigentes que ya empezaron (desde) y no caducaron. La lluvia medida,
 -- solo mientras su lectura tenga 3 h o menos (igual que lluvia_senamhi_actual; la de lluvia sin
 -- ventana_h, formato viejo, nunca); un aviso, hasta su fin oficial (hasta); caudal y nivel_bajo,
@@ -1118,7 +1129,12 @@ create table push_estado (
   titular        text,                           -- cuerpo del último mensaje enviado (titular_corto de ese momento)
   enviado_en     timestamptz,                    -- cuándo se envió el último mensaje a la zona (null: nunca)
   mensaje_id     text,                           -- nombre que devuelve FCM: projects/<proyecto>/messages/<id>
-  actualizado_en timestamptz not null default now()   -- última corrida que tocó la fila (con o sin envío)
+  actualizado_en timestamptz not null default now(),  -- última corrida que tocó la fila (con o sin envío)
+  prevision       text,                          -- última previsión enviada (un día futuro de un aviso): no se repite
+  prevision_en    timestamptz,                   -- cuándo se envió
+  pendiente       text constraint push_estado_pendiente_check   -- nivel visto y todavía sin confirmar
+    check (pendiente is null or pendiente in ('normal', 'aviso', 'alerta', 'emergencia', 'sin_dato')),
+  pendiente_desde timestamptz                    -- desde cuándo se ve ese nivel
 );
 comment on table push_estado is
   'Memoria del avisador push (tarea push del worker): último nivel notificado por departamento y el último mensaje '
@@ -1214,8 +1230,8 @@ grant select on rio_cauce_zona, rio_cauce_zona_mapa to anon, authenticated;
 create policy "lectura publica rio cauce zona" on rio_cauce_zona for select using (true);
 
 -- ===========================================================================
--- J) RED HIDROMÉTRICA DE SENAMHI (migración hidrometria_senamhi, 20261218200000;
---    pendiente de aplicar). Respaldo de los caudales de ANA: desde el 02-12-2026
+-- J) RED HIDROMÉTRICA DE SENAMHI (migración hidrometria_senamhi,
+--    20261218200000). Respaldo de los caudales de ANA: desde el 02-12-2026
 --    snirh.ana.gob.pe no le responde al worker en Railway y caudal_actual quedó
 --    vacía. La llena la tarea 'hidrometria' (backend/ingesta/hidrometria.py, cada
 --    hora) con la API del Observatorio de SENAMHI (lista de monitoreo, reporte
@@ -1292,7 +1308,7 @@ create policy "lectura publica hidro senamhi lectura" on hidro_senamhi_lectura f
 
 -- ===========================================================================
 -- K) AVISO DE ACTIVACIÓN DE QUEBRADAS DE SENAMHI (migración aviso_quebrada,
---    20261222000000; pendiente de aplicar). "Aviso de corto plazo ante posible
+--    20261222000000). "Aviso de corto plazo ante posible
 --    activación de quebradas" (huaicos): uno por día (su número es el día del
 --    año), rige de las 13:00 de Lima de su fecha a las 13:00 del día siguiente.
 --    La capa WFS g_acti_quebrada:view_av_activ_qdra de IDESEP tiene solo el
@@ -1458,7 +1474,7 @@ comment on function public.quebrada_en(double precision, double precision) is
 
 -- ===========================================================================
 -- L) RELEVO COMUNITARIO DE ANA (migración relevo_ana_comunidad,
---    20261222220000; pendiente de aplicar). snirh.ana.gob.pe solo atiende
+--    20261222220000). snirh.ana.gob.pe solo atiende
 --    conexiones desde el Perú y el worker, en Railway, no la lee desde el
 --    02-12-2026; los teléfonos con la app SIFEC sí. La app le manda cada
 --    reporte de ANA que leyó a la función relevo_ana (rpc de anon y

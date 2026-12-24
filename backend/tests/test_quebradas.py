@@ -1200,7 +1200,7 @@ class TestMigracion(unittest.TestCase):
         self.assertEqual(tablas, {s for s in schema if not re.match(r"(revoke all on|grant select on) aviso", s)})
         self.assertEqual(_cuerpo(self.texto), _cuerpo(self.schema_texto))
         self.assertIn("K) aviso de activación de quebradas de SENAMHI", self.schema_completo)
-        self.assertIn("20261222000000 aviso_quebrada  (pendiente de aplicar)", self.schema_completo)
+        self.assertIn("20261222000000 aviso_quebrada  (aplicada con psql)", self.schema_completo)
 
 
 # ---------------------------------------------------------------------------------------

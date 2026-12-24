@@ -557,7 +557,7 @@ class TestMigracion(unittest.TestCase):
         self.assertEqual(_cuerpos(self.texto), _cuerpos(self.schema_texto))
         self.assertEqual(len(_cuerpos(self.texto)), len(FUNCIONES))
         self.assertIn("--   L) relevo comunitario de ANA", self.schema_completo)
-        self.assertRegex(self.schema_completo, r"\n--   20261222220000 relevo_ana_comunidad +\(pendiente de aplicar\) +"
+        self.assertRegex(self.schema_completo, r"\n--   20261222220000 relevo_ana_comunidad +\(aplicada con psql\) +"
                                                r"privado\.relevo_ana_voto, relevo_ana_vista, ")
         lista = re.findall(r"\n--   (\d{14}) \w+", self.schema_completo)
         self.assertEqual(lista, sorted(lista))

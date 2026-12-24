@@ -1563,8 +1563,8 @@ class TestMigracion(unittest.TestCase):
             sin_comentarios = lambda s: re.sub(r"\s+", " ", s)   # noqa: E731
             self.assertEqual(sin_comentarios(bloque(self.schema, inicio)), sin_comentarios(bloque(self.sql, inicio)),
                              inicio)
-        # en la lista de migraciones del encabezado, pendiente o ya aplicada
-        self.assertRegex(self.schema_completo, r"--   20261218200000 hidrometria_senamhi +(\(pendiente de aplicar\) +)?"
+        # en la lista de migraciones del encabezado
+        self.assertRegex(self.schema_completo, r"--   20261218200000 hidrometria_senamhi +\(aplicada con psql\) +"
                                                r"hidro_senamhi_estacion")
         self.assertIn("--   J) red hidrométrica de SENAMHI", self.schema_completo)
         for politica in ("lectura publica hidro senamhi estacion", "lectura publica hidro senamhi lectura"):
