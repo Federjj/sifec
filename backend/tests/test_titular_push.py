@@ -417,6 +417,18 @@ class TestPartesJuntas(unittest.TestCase):
         fila = self.correr_titular(_crudo_en([fila_caudal], 7 * 60 + 10), minutos=7 * 60 + 10)
         self.assertEqual(fila["nivel"], "normal")
 
+    def test_un_rio_que_dice_un_solo_telefono_se_notifica_sin_esperar_a_otro(self):
+        # un río de la ciudad en alerta con el detalle de un solo teléfono (guardar.escribir_ana): la notificación sale en
+        # la primera corrida del titular y del avisador, y no se repite cuando otro teléfono lo confirma
+        rio = {"tipo": "caudal", "referencia": "Mashcón (Mashcon)", "zona": "Cajamarca", "nivel": "alerta",
+               "detalle": "Caudal 15 m³/s, subiendo", "valor": 15.0, "umbral": 14.0, "ventana_h": None, "ts": tt.AHORA,
+               "lat": -7.1636, "lon": -78.4967, "desde": None, "hasta": None, "cobertura": None, "en_capital": True}
+        fila = self.correr([{**rio, "detalle": rio["detalle"] + guardar.DETALLE_UN_TELEFONO}], 0)
+        self.assertEqual((fila["nivel"], self.titulos()), ("alerta", ["SIFEC: ALERTA en Cajamarca"]))
+        self.assertIn("según lo que teléfonos leyeron de ANA", self.red.fcm()[0]["notification"]["body"])
+        self.correr([{**rio, "detalle": rio["detalle"] + guardar.DETALLE_COMUNIDAD}], 30)
+        self.assertEqual((self.titulos(), self.cajamarca()), ([], ("alerta", None)))
+
     def test_la_bajada_no_sale_si_el_dia_que_viene_vuelve_a_alerta(self):
         # La Libertad el 18-12-2026, con las horas de entonces: la alerta ya avisada baja a aviso (el naranja de hoy no
         # llega entero), la previsión del naranja de mañana sale a las 22:47, la bajada se confirma a las 23:17 y a las

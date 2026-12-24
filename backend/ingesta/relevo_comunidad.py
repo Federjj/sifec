@@ -18,10 +18,10 @@ mandó y cuándo. Nada de eso se muestra tal cual: esta tarea pasa a lectura_cau
 regla.
 
 La regla (todo se cuenta por redes distintas, no por orígenes: dos teléfonos de la misma red son una). Basta
-un teléfono: lo que manda una sola red (CONSENSO_MIN) se usa en la vuelta siguiente. Dos redes (RESPALDO_MIN)
-hacen falta solo para lo que no debe decidir una sola: contradecir lo que mandó otra, ganarle en la misma hora,
-bajar en el acto la alerta que levantó un solo teléfono, dejar una estación sin dato por otros umbrales y avisar
-con una notificación que un río subió (push.py).
+un teléfono: lo que manda una sola red (CONSENSO_MIN) se usa en la vuelta siguiente, y la notificación de una
+subida sale como las demás. Dos redes (RESPALDO_MIN) hacen falta solo para lo que no debe decidir una sola:
+contradecir lo que mandó otra, ganarle en la misma hora, bajar en el acto la alerta que levantó un solo teléfono
+y dejar una estación sin dato por otros umbrales.
   - Una lectura es (fecha, estación, río, hora) y una forma de mandarla, su valor y su tendencia. De sus formas
     cuentan (son las fuertes) las que mandaron RESPALDO_MIN redes o más y, si no hay ninguna, las de una sola red
     que no tienen RESPALDO_MIN redes en contra: primero la que deja más alta a la estación y, entre iguales, la
@@ -68,9 +68,8 @@ con una notificación que un río subió (push.py).
         lectura ni su alerta se tocan, y su alerta tampoco se borra por vieja.
   - Cada alerta dice quién la respalda (_respaldada): guardar.DETALLE_COMUNIDAD si esa lectura, u otra igual de
     alta de las VENTANA_SUBIDA_H horas anteriores, la mandaron RESPALDO_MIN redes o ya maduró; si no,
-    guardar.DETALLE_UN_TELEFONO. En la web y en la app se ve igual (con el detalle que lo dice), pero la
-    notificación de esa subida espera a que la respalden (titular.py nivel_confirmado, push.py nivel_para_avisar):
-    la RPC es pública y un dato inventado no debe despertar a toda una ciudad.
+    guardar.DETALLE_UN_TELEFONO. Es solo el detalle que se muestra (y lo que deja a dos redes bajarla en el
+    acto): el nivel, la web, la app y la notificación la cuentan igual.
   - Una lectura en disputa, o de una sola red con RESPALDO_MIN redes en contra, que esta tarea ya había escrito
     se deshace (SQL_DESHACER): queda sin valor ('s.d.'), solo las del relevo comunitario
     (lectura_caudal.origen = 'comunidad'), nunca una de ANA directo. Deshacerla no borra su alerta: la quita o
@@ -99,9 +98,7 @@ con una notificación que un río subió (push.py).
     votos ni lo visto (con el techo de envíos, ni el envío), así que no confirman nada nuevo y contradicen lo
     más nuevo (disputa y "sin datos"). Con la pasada respondida se aplica toda la regla y se borran las
     alertas que no se refrescan en guardar.SIN_DATOS_HORAS (menos las de las estaciones que esperan); si no,
-    solo las subidas en el acto, sin borrar nada por viejo, y el latido 'ana' no se escribe. También sin
-    respuesta, la alerta de un solo teléfono cuya lectura maduró se vuelve a escribir igual, ya respaldada: si
-    ese teléfono mandó una crecida y cerró la app, su notificación sale cuando nadie la contradijo.
+    solo las subidas en el acto, sin borrar nada por viejo, y el latido 'ana' no se escribe.
 
 El contrato con la app (lo que esta regla necesita de ella; el mismo texto en la cabecera de la migración, en
 el comment on function de relevo_ana y en REENVIO_MIN):
@@ -118,17 +115,17 @@ el comment on function de relevo_ana y en REENVIO_MIN):
 
 Lo que queda (riesgo aceptado: hasta el 23-12-2026 hacían falta dos redes y casi nunca coincidían dos teléfonos):
   - Un solo teléfono de quien inventa (basta un POST a la RPC desde una IP del Perú, con las coordenadas y los
-    umbrales de una estación real) puede causar una falsa alarma: la subida se escribe en la vuelta siguiente y
-    se ve en la web y en la app, con el detalle de un solo teléfono y sin notificación. Se corrige en el acto
-    cuando RESPALDO_MIN redes mandan esa hora, o una más nueva, más baja (también si la contradicen por omisión);
-    con un solo teléfono honesto, cuando madura su lectura; y quien siga inventando horas nuevas la sostiene.
+    umbrales de una estación real) puede causar una falsa alarma: la subida se escribe en la vuelta siguiente, se
+    ve en la web y en la app con el detalle de un solo teléfono y sale su notificación (desde el 24-12-2026; la
+    noche anterior esperaba a que la respaldaran). Se corrige en el acto cuando RESPALDO_MIN redes mandan esa
+    hora, o una más nueva, más baja (también si la contradicen por omisión); con un solo teléfono honesto, cuando
+    madura su lectura; y quien siga inventando horas nuevas la sostiene.
   - También puede cambiar el valor que se muestra de una estación sin alerta, o sacarla de "sin datos" con una
     lectura normal, hasta la próxima hora que mande un teléfono honesto o hasta que RESPALDO_MIN redes lo
     contradigan. Y bajar o borrar una alerta si en MADURA_MIN minutos ninguna otra red manda ese reporte: la
     regla no lo puede distinguir de un relevo honesto con un solo teléfono. Es el riesgo del diseño.
-  - Con dos redes (una persona con Wi-Fi y datos móviles las tiene) puede además soltar la notificación de una
-    falsa alarma, dejar lecturas reales en disputa (quedan sin dato), hacer esperar a una estación o mandar otros
-    umbrales para dejarla sin dato.
+  - Con dos redes (una persona con Wi-Fi y datos móviles las tiene) puede además dejar lecturas reales en disputa
+    (quedan sin dato), hacer esperar a una estación o mandar otros umbrales para dejarla sin dato.
   - Con la app cerrada no se manda nada: de noche, con pocos teléfonos abiertos, el relevo es más débil (menos
     redes para contradecir y más "sin datos").
   - Una hora inventada entre dos horas reales no la contradice la hora real siguiente (trae la estación a
@@ -681,7 +678,7 @@ def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str
     Qué se hace con cada estación (la regla del docstring del módulo): `guardadas`, la fecha y hora de su
     lectura con valor más nueva en lectura_caudal (SQL_GUARDADAS); `niveles`, el nivel de su alerta de río de
     ahora (1 alerta, 2 emergencia; SQL_NIVELES). Con `solo_subidas` (la pasada no respondió) solo sube en el
-    acto: ni escribe nada más ni re-evalúa, salvo la alerta de un solo teléfono que ya maduró en ese nivel. `hoy`: la fecha de Perú (por defecto, la de ahora). `bloqueadas`:
+    acto: ni escribe nada más ni re-evalúa. `hoy`: la fecha de Perú (por defecto, la de ahora). `bloqueadas`:
     las referencias de las estaciones con otros umbrales, que solo suben en el acto. `de_comunidad`: las
     (estación, río) cuya guardada escribió este relevo (las demás, ANA directo). `de_uno`: las referencias cuya
     alerta de ahora la levantó un solo teléfono. Cada alerta sale con por_confirmar: True si la dice un solo
@@ -734,13 +731,11 @@ def decidir(consenso: Consenso, guardadas: dict[tuple[str, str], tuple[date, str
         if not vigentes:
             d.atrasadas += 1
             continue
-        if ref not in bloqueadas and (not solo_subidas or ref in de_uno):
+        if not solo_subidas and ref not in bloqueadas:
             def sirve(l: _Lectura) -> bool:
                 g = l.fuertes[0]
                 if l.motivo is not None:
                     return False
-                if solo_subidas:
-                    return _madura(g, hoy) and _rango(g) == nivel
                 if _madura(g, hoy):
                     return True
                 # sin madurar, lo que la deja en su nivel de ahora; y lo que la baja, si esa alerta la levantó un

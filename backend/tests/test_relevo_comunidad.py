@@ -950,7 +950,7 @@ class TestBuzon(unittest.TestCase):
         self.assertEqual((tarea.SERVICIO, tarea.FUENTE, tarea.VENTANA_HOY_MIN, tarea.PURGA_DIAS, tarea.MAX_DISPUTADAS,
                           tarea.MARGEN_OMISION_MIN, tarea.LATIDO_VIVO_MIN),
                          ("ana_comunidad", "comunidad", 120, 2, 10, 60, 30))
-        # basta un teléfono; dos redes, solo para contradecir, bajar en el acto y la notificación
+        # basta un teléfono; dos redes, solo para contradecir y bajar en el acto
         self.assertEqual((tarea.CONSENSO_MIN, tarea.RESPALDO_MIN), (1, 2))
         # los techos, como los de la migración
         self.assertEqual((tarea.TECHO_BYTES, tarea.TECHO_ENVIOS), (32 * 1024 * 1024, 200_000))
@@ -1494,25 +1494,6 @@ class TestTarea(unittest.TestCase):
             self.correr(bd)
             self.assertEqual(ref in self.niveles(bd), sigue)
         self.assertEqual((self.detalle["deshechas"], bd.valor("Pucallpa", "Ucayali", hoy, "07:30")), (1, None))
-
-    def test_la_alerta_de_un_telefono_que_cerro_la_app_queda_respaldada_al_madurar(self):
-        # un teléfono manda el reporte con Pucallpa en alerta y cierra la app. Pasadas 2 h el reporte de hoy ya no
-        # cuenta como respondido, pero su lectura maduró sin que nadie la contradijera: la alerta se escribe igual,
-        # ya respaldada (sale su notificación), una sola vez; lo normal no se toca
-        ref = "Pucallpa (Ucayali)"
-        bd = _con_reportes(ayer_origenes=(A,), hoy_origenes=(A,), hace_min=2)
-        self.correr(bd)
-        lecturas = dict(bd.lecturas)
-        for minutos, detalle, escribe in ((120, DETALLE_UN_TELEFONO, False), (20, DETALLE_COMUNIDAD, True),
-                                          (10, DETALLE_COMUNIDAD, False)):
-            with self.subTest(minutos=minutos):
-                _pasan(bd, minutos)
-                self.correr(bd)
-                self.assertIsNone(bd.latido("ana"))
-                [alerta] = [a for a in bd.alertas if a["referencia"] == ref]
-                self.assertEqual((alerta["nivel"], alerta["detalle"].endswith(detalle)), ("alerta", True))
-                self.assertEqual(alerta["ts"] == bd.ahora, escribe)
-        self.assertEqual(bd.lecturas, lecturas)
 
     def test_hoy_sin_ninguna_red_reciente_solo_sube(self):
         ayer, hoy = _fechas()

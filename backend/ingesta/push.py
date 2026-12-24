@@ -36,10 +36,7 @@ Reglas de decisión (decidir()):
   activar el avisador se notifica una vez; nada que esté por debajo de alerta se notifica nunca).
   actual 'sin_dato'      -> no se toca nada: la fuente cayó, eso no es calma ni alerta.
   igual que el previo    -> nada (ni aunque cambie el texto del titular).
-  sube a alerta/emerg.   -> mensaje de alerta. Si sube solo por un río que por ahora dice un teléfono con la app
-                            SIFEC (insumos.nivel_confirmado, titular.py), la zona espera (en_espera) y se
-                            decide con el nivel confirmado: la RPC de los teléfonos es pública y un dato
-                            inventado no debe despertar a toda una ciudad. En la web y en la app sí se ve.
+  sube a alerta/emerg.   -> mensaje de alerta.
   baja con una fuente que falta (insumos.faltan con afecta_nivel) o sin esa lista (titular de un
   worker viejo)          -> nada: la bajada puede ser solo porque la fuente no respondió.
   alerta/emerg. -> aviso  -> baja; -> normal: calma. Las dos solo confirmadas: la primera vez se anota
@@ -107,7 +104,6 @@ Resumen del latido 'push':
   temas         temas zona_<slug> a los que se envió
   anotados      cambios de nivel por debajo de alerta (o de emergencia a alerta) anotados sin enviar
   por_confirmar zonas que bajaron de alerta y esperan otra revisión del titular para avisar la bajada
-  en_espera     zonas que subieron solo por lo que dice un teléfono: su mensaje espera a que otro lo confirme
   retenidas     zonas cuya bajada (confirmada, o de emergencia a alerta) no se avisa ni se anota por la
                 previsión: alerta o emergencia para un día que empieza dentro de RETENER_H horas
   omitidos      mensajes que ya no hacía falta enviar al volver a leer push_estado (otro worker)
@@ -210,12 +206,10 @@ SQL_VERSION = (f"select resumen->>'version', resumen->'rebase_pendiente' from la
 # El mismo candado sin esperar: para cada envío (si lo tiene otro worker, no se espera con la red abierta).
 SQL_TURNO = "select pg_try_advisory_xact_lock(hashtext('push'))"
 # telefonos: los caudales de ANA del titular los confirmaron teléfonos con la app SIFEC (insumos.horas,
-# titular.py); la notificación lo dice. nivel_confirmado: el nivel sin los ríos que por ahora solo dice un teléfono
-# (null si es el mismo; nivel_para_avisar).
+# titular.py); la notificación lo dice.
 SQL_TITULARES = ("select departamento, nivel, titular_corto, titular, generado_en, revisado_en, "
                  "insumos->'faltan' as faltan, insumos->'prevision' as prevision, "
-                 "insumos->'horas'->'caudal_telefonos' as telefonos, "
-                 "insumos->>'nivel_confirmado' as nivel_confirmado from titular_zona "
+                 "insumos->'horas'->'caudal_telefonos' as telefonos from titular_zona "
                  f"where revisado_en > now() - interval '{TITULAR_FRESCO_MIN} minutes'")
 SQL_PREVIOS = ("select zona, nivel, titular, enviado_en, mensaje_id, prevision, prevision_en, pendiente, "
                "pendiente_desde from push_estado")
@@ -327,20 +321,6 @@ def decidir(nivel_previo: str | None, nivel_actual: str | None, confiable: bool 
     if previo in NIVELES_AVISAR and nivel_actual in NIVELES_BAJADA:
         return "calma" if nivel_actual == "normal" else "baja"
     return "nivel"
-
-
-def nivel_para_avisar(fila: dict, previo: dict | None) -> str | None:
-    """
-    El nivel con que se decide la zona: el del titular, salvo que suba por un río que por ahora solo dice un
-    teléfono con la app SIFEC (nivel_confirmado). Entonces, el más alto entre lo confirmado y lo último que se
-    avisó: la subida espera a que otro teléfono la confirme. Lo que no sube no cambia.
-    """
-    nivel, confirmado = fila.get("nivel"), fila.get("nivel_confirmado")
-    avisado = (previo or {}).get("nivel")
-    avisado = avisado if avisado in ORDEN_NIVEL else "normal"
-    if confirmado not in ORDEN_NIVEL or _orden(nivel) <= _orden(avisado):
-        return nivel
-    return max(confirmado, avisado, key=_orden)
 
 
 def titular_nuevo(fila: dict) -> bool:
@@ -605,9 +585,9 @@ def enviar(mensaje: dict, proyecto: str, token: str, abrir=urllib.request.urlope
 # La tarea
 # ---------------------------------------------------------------------------------------
 def _resumen(fallas: list[str], avisos: list[str], **datos) -> dict:
-    base = {"zonas": 0, "enviados": 0, "mensajes": [], "temas": [], "anotados": 0, "por_confirmar": [],
-            "en_espera": [], "retenidas": [], "omitidos": 0, "pendientes": [], "proyecto": None, "credenciales": False,
-            "version": VERSION_PUSH, "rebase": False, "rebase_pendiente": {}, "silenciados": []}
+    base = {"zonas": 0, "enviados": 0, "mensajes": [], "temas": [], "anotados": 0, "por_confirmar": [], "retenidas": [],
+            "omitidos": 0, "pendientes": [], "proyecto": None, "credenciales": False, "version": VERSION_PUSH,
+            "rebase": False, "rebase_pendiente": {}, "silenciados": []}
     vistas = []
     for f in fallas:
         if f not in vistas:
@@ -765,12 +745,6 @@ def actualizar(ahora: datetime | None = None, abrir=urllib.request.urlopen) -> d
         titulares = _filas(cur)
         cur.execute(SQL_PREVIOS)
         previos = {p["zona"]: p for p in _filas(cur)}
-        en_espera = []
-        for fila in titulares:
-            nivel = nivel_para_avisar(fila, previos.get(fila["departamento"]))
-            if nivel != fila["nivel"]:
-                en_espera.append(fila["departamento"])
-                fila["nivel"] = nivel   # con este se decide y se anota
         if not titulares:
             avisos.append(AVISO_SIN_TITULARES)
 
@@ -808,8 +782,7 @@ def actualizar(ahora: datetime | None = None, abrir=urllib.request.urlopen) -> d
         if info is None:
             if not fallas:
                 avisos.append(AVISO_SIN_CREDENCIALES)
-            resumen = _resumen(fallas, avisos, zonas=len(titulares), pendientes=pendientes, en_espera=en_espera,
-                               **linea_base)
+            resumen = _resumen(fallas, avisos, zonas=len(titulares), pendientes=pendientes, **linea_base)
             _latido(cur, resumen)
             log.info("Push: %s", resumen)
             return resumen
@@ -889,7 +862,7 @@ def actualizar(ahora: datetime | None = None, abrir=urllib.request.urlopen) -> d
             avisos.append(f"FCM falló {MAX_FALLAS_SEGUIDAS} veces seguidas: el resto queda para la próxima corrida")
         resumen = _resumen(fallas, avisos, zonas=len(titulares), enviados=len(mensajes), mensajes=mensajes,
                            temas=[m["tema"] for m in mensajes], anotados=d.anotados, por_confirmar=d.por_confirmar,
-                           en_espera=en_espera, retenidas=d.retenidas, omitidos=omitidos,
+                           retenidas=d.retenidas, omitidos=omitidos,
                            pendientes=[p for p in pendientes if (p["zona"], p["tipo"]) not in enviados],
                            proyecto=proyecto, credenciales=True, **linea_base)
         _latido(cur, resumen)

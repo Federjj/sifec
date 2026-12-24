@@ -311,23 +311,6 @@ class TestDecidir(unittest.TestCase):
             self.assertFalse(tarea.sin_juzgar(previo, _titular("Piura", "sin_dato")), previo)
 
 
-class TestNivelParaAvisar(unittest.TestCase):
-    def test_lo_que_sube_por_un_solo_telefono_espera(self):
-        for nivel, confirmado, avisado, esperado in (
-                ("alerta", None, None, "alerta"),               # nada depende de un solo teléfono
-                ("alerta", "normal", None, "normal"),
-                ("alerta", "aviso", "normal", "aviso"),
-                ("alerta", "normal", "aviso", "aviso"),         # la espera no baja lo que ya se avisó
-                ("emergencia", "alerta", "aviso", "alerta"),    # la parte confirmada sí se avisa
-                ("emergencia", "normal", "alerta", "alerta"),
-                ("alerta", "normal", "alerta", "alerta"),       # no sube: nada cambia
-                ("alerta", "normal", "emergencia", "alerta"),
-                ("sin_dato", "normal", "alerta", "sin_dato")):
-            with self.subTest(nivel=nivel, confirmado=confirmado, avisado=avisado):
-                previo = _previo("Piura", avisado) if avisado else None
-                self.assertEqual(tarea.nivel_para_avisar({"nivel": nivel, "nivel_confirmado": confirmado}, previo), esperado)
-
-
 class TestPrevisionCercana(unittest.TestCase):
     """La previsión que retiene una bajada: alerta o emergencia para un día que empieza dentro de RETENER_H horas."""
 
@@ -771,24 +754,8 @@ class TestTarea(unittest.TestCase):
         # si la tarea titular se detiene, el avisador no decide con un nivel viejo
         self.assertIn("where revisado_en > now() - interval '90 minutes'", tarea.SQL_TITULARES)
         for columna in ("revisado_en", "insumos->'faltan' as faltan", "insumos->'prevision' as prevision",
-                        "insumos->'horas'->'caudal_telefonos' as telefonos",
-                        "insumos->>'nivel_confirmado' as nivel_confirmado"):
+                        "insumos->'horas'->'caudal_telefonos' as telefonos"):
             self.assertIn(columna, tarea.SQL_TITULARES)
-
-    def test_lo_que_dice_un_solo_telefono_no_se_envia_hasta_que_se_confirma(self):
-        # Piura en emergencia por un río que dice un solo teléfono y Tumbes en alerta confirmada: sale solo Tumbes.
-        # Cuando el titular ya no trae nivel_confirmado (otro teléfono mandó lo mismo), sale Piura
-        titulares = [{**_titular("Piura", "emergencia"), "nivel_confirmado": "normal"}, _titular("Tumbes", "alerta")]
-        conn = _Conexion(titulares=titulares, previos=[_previo("Piura", "normal")])
-        _, r1 = self.correr(conn)   # sin credenciales también se ve en el latido
-        self.assertEqual((r1["en_espera"], [p["zona"] for p in r1["pendientes"]]), (["Piura"], ["Tumbes"]))
-        _, r2 = self.correr(conn, credenciales=json.dumps(INFO))
-        self.assertEqual([m["notification"]["title"] for m in self.red.fcm()], ["SIFEC: ALERTA en Tumbes"])
-        self.assertEqual((r2["en_espera"], conn.estado["Piura"]["nivel"]), (["Piura"], "normal"))
-        conn.titulares[0]["nivel_confirmado"] = None
-        _, r3 = self.correr(conn, credenciales=json.dumps(INFO))
-        self.assertEqual([m["notification"]["title"] for m in self.red.fcm()], ["SIFEC: EMERGENCIA en Piura"])
-        self.assertEqual((r3["en_espera"], conn.estado["Piura"]["nivel"]), ([], "emergencia"))
 
     # --- la calma se confirma con otra revisión del titular ---
     def test_la_calma_espera_otra_revision_del_titular(self):

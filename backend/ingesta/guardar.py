@@ -135,8 +135,8 @@ SQL_CAUDAL_COMUNIDAD = (
     "excluded.estado, excluded.departamento)"
 )
 # Lo que se agrega al detalle de una alerta de río que escribe el relevo comunitario; la segunda, mientras solo la
-# dice un teléfono (relevo_comunidad._respaldada): su notificación espera (titular.py nivel_confirmado, push.py). La
-# web y la app reconocen las dos (frontend/src/lib/lenguaje.js deTelefonos, FuenteTelefonos.kt).
+# dice un teléfono (relevo_comunidad._respaldada). La web y la app reconocen las dos
+# (frontend/src/lib/lenguaje.js deTelefonos, FuenteTelefonos.kt).
 DETALLE_COMUNIDAD = " (dato de ANA confirmado por teléfonos con la app SIFEC)"
 DETALLE_UN_TELEFONO = " (dato de ANA leído por un solo teléfono con la app SIFEC; falta que otro lo confirme)"
 SQL_INDICE = (

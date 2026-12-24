@@ -68,9 +68,9 @@ Una lectura de ANA que mandaron teléfonos con la app SIFEC (el relevo comunitar
 caudal_actual.origen 'comunidad' en el río vigilado, guardar.DETALLE_COMUNIDAD o DETALLE_UN_TELEFONO en el
 detalle de la alerta de un río) SIFEC no la leyó de ANA: nunca se dice "según ANA" a secas, sino 'según lo
 que teléfonos con la app SIFEC leyeron de ANA' (en el corto, 'según lo que teléfonos leyeron de ANA', que
-cabe en el cuerpo del push como "según ANA"). Si una de varias lecturas que se cuentan juntas llegó así, se dice de todas. Un río en
-alerta que todavía dice un solo teléfono (DETALLE_UN_TELEFONO) sube el nivel igual, pero insumos.nivel_confirmado
-lleva el nivel sin él: el avisador push espera a que otro teléfono lo confirme para mandar la notificación.
+cabe en el cuerpo del push como "según ANA"). Si una de varias lecturas que se cuentan juntas llegó así, se
+dice de todas. Un río en alerta que por ahora dice un solo teléfono (DETALLE_UN_TELEFONO) cuenta igual que los
+demás, también para la notificación.
 
 Los días que vienen de un aviso (filas de alerta con desde en el futuro) no cuentan para el nivel
 de ahora: si subirían el nivel del departamento, el titular lo dice con su día ("SENAMHI prevé
@@ -475,12 +475,8 @@ def _de_telefonos(x: dict) -> bool:
     (escribir_ana agrega uno a cada alerta que escribe el relevo comunitario). Sin origen (ANA directo, o
     caudal_actual sin esa columna), no.
     """
-    return x.get("origen") == FUENTE_COMUNIDAD or DETALLE_COMUNIDAD in (x.get("detalle") or "") or _de_un_telefono(x)
-
-
-def _de_un_telefono(a: dict) -> bool:
-    """La alerta de un río que por ahora solo dice un teléfono (guardar.DETALLE_UN_TELEFONO)."""
-    return DETALLE_UN_TELEFONO in (a.get("detalle") or "")
+    detalle = x.get("detalle") or ""
+    return x.get("origen") == FUENTE_COMUNIDAD or DETALLE_COMUNIDAD in detalle or DETALLE_UN_TELEFONO in detalle
 
 
 def _marca_telefonos(x: dict) -> dict:
@@ -1205,12 +1201,8 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
         lluvia_resumen["cercanas"] = True
     contados = ({n for h in hidro if (n := _numero(h["referencia"])) is not None},
                 {clave(h["rio"]) for h in hidro if h.get("rio")})
-
-    def mayor_vigilado(lecturas: list[dict]) -> dict | None:
-        return max((_rio_vigilado(r, lecturas, ahora, contados) for r in crudo.get("rios", [])
-                    if r.get("departamento") == depto), key=lambda r: ORDEN_RIO.index(r["nivel"]), default=None)
-
-    rio_vigilado = mayor_vigilado(caudales)
+    vigilados = [_rio_vigilado(r, caudales, ahora, contados) for r in crudo.get("rios", []) if r.get("departamento") == depto]
+    rio_vigilado = max(vigilados, key=lambda r: ORDEN_RIO.index(r["nivel"]), default=None)
 
     # Fuentes que faltan en este departamento.
     faltan = []
@@ -1261,7 +1253,7 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
         cuando = _cuando(fuentes["avisos"], ahora)
         faltan.append(_falta("avisos", True, f"No pudimos leer los avisos de SENAMHI{cuando}.",
                              f"avisos de SENAMHI sin leer{cuando}"))
-    con_rios = ultima_ana is not None or bool(con_umbral) or ultima_hidro is not None or rio_vigilado is not None
+    con_rios = ultima_ana is not None or bool(con_umbral) or ultima_hidro is not None or bool(vigilados)
     if fuentes["hidro"] and con_rios:
         cuando = _cuando(fuentes["hidro"], ahora)
         faltan.append(_falta("hidro", True, f"No pudimos leer los avisos hidrológicos de SENAMHI{cuando}.",
@@ -1278,15 +1270,9 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
     # Nivel: el más alto entre las alertas (contrato de niveles) y el río vigilado; 'normal' solo si
     # todas las fuentes de las que depende el departamento respondieron y hay algo que revisar.
     sin_cobertura = not con_rios and not lluvia_resumen["estaciones"]
-
-    def nivel_con(suyas: list[dict], rio: dict | None) -> str:
-        return max(nivel_de_alertas(suyas), DE_RIO[rio["nivel"]] if rio else "normal", key=_orden)
-
-    nivel = nivel_con(alertas, rio_vigilado)
-    # el nivel sin los ríos que por ahora solo dice un teléfono: hasta ahí llega la notificación (push.py)
-    de_uno = {a["referencia"] for a in alertas if _de_un_telefono(a)}
-    confirmado = nivel_con([a for a in alertas if not _de_un_telefono(a)], mayor_vigilado(
-        [c for c in caudales if f"{c.get('estacion')} ({c.get('rio')})" not in de_uno])) if de_uno else nivel
+    nivel = nivel_de_alertas(alertas)
+    if rio_vigilado:
+        nivel = max(nivel, DE_RIO[rio_vigilado["nivel"]], key=_orden)
     if nivel == "normal" and (sin_cobertura or any(f["afecta_nivel"] for f in faltan)):
         nivel = "sin_dato"
 
@@ -1327,8 +1313,6 @@ def armar_insumos(depto: str, crudo: dict, ahora: datetime | None = None) -> dic
         "rio_vigilado": rio_vigilado,
         "enfen": _enfen(crudo.get("enfen"), ahora),
         "horas": horas,
-        # solo si es otro que el nivel: la huella de los demás no cambia
-        **({"nivel_confirmado": confirmado} if confirmado != nivel and de_uno else {}),
     }
 
 
