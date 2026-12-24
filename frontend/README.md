@@ -932,8 +932,8 @@ pasar `/descargas/` sin tocarlo, solo guarda como cáscara respuestas HTML, lee 
 su propia caché; su `VERSION` es `sifec-v3` (cambió con el nombre el 25-11-2026) y al activarse borra
 toda caché distinta, incluida la anterior (donde el SW viejo podía guardar el manifest o una descarga
 como `/index.html`). Para publicar una versión
-nueva basta con reemplazar el archivo y desplegar (unos 19 MB por versión en el historial de git). La página dice qué es la app (nativa, mapa, alertas de tu zona y
-notificaciones al entrar en alerta o emergencia), tamaño aproximado (unos 19 MB), requisitos (Android 8 o
+nueva basta con reemplazar el archivo y desplegar (unos 18 MB por versión en el historial de git). La página dice qué es la app (nativa, mapa, alertas de tu zona y
+notificaciones al entrar en alerta o emergencia), tamaño aproximado (unos 18 MB), requisitos (Android 8 o
 más nuevo), los 4 pasos de instalación, que todavía no está en Play Store y la firma el equipo del
 proyecto, la nota de privacidad (internet, ubicación, notificaciones opcionales y cámara solo al adjuntar
 una foto a un reporte),

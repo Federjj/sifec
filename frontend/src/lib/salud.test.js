@@ -654,7 +654,7 @@ test("lectorSinAna: solo quien anotó que ANA no respondió (titular.py _motivo_
 // resumen.fuente "comunidad", solo cuando pasó a la base los caudales de ANA que confirmaron los teléfonos con la
 // app SIFEC en el Perú. Las reglas del latido son las del relevo (al día, detenido); cambian las palabras.
 const comunidad = (min, fallas = []) => ({ servicio: "ana", ts: hace(min), resumen: { fallas, caudal: 120, fuente: "comunidad" } });
-// el latido 'ana' del relevo comunitario con al_dia_en: lo último que mandaron dos redes distintas
+// el latido 'ana' del relevo comunitario con al_dia_en: lo último que mandó un teléfono
 const comunidadAlDia = (min, alDiaMin, fallas = []) => ({ ...comunidad(min, fallas), resumen: { ...comunidad(min, fallas).resumen, al_dia_en: hace(alDiaMin) } });
 // el latido de la tarea del relevo comunitario ('ana_comunidad', cada 10 min): si hoy faltan teléfonos
 const telefonos = (min = 5, sin = true) => ({ servicio: "ana_comunidad", ts: hace(min), resumen: { fallas: [], sin_telefonos: sin } });
@@ -681,7 +681,7 @@ test("saludDeLatidos: el latido 'ana' del relevo comunitario lleva su fuente; si
 });
 
 test("saludDeLatidos: el relevo comunitario se mide desde su al_dia_en; la tarea dice si faltan teléfonos", () => {
-  // escribió hace 10 min, pero lo último que mandaron dos redes es de hace 2 h y 1 min: viejo (antes, 2 h más)
+  // escribió hace 10 min, pero lo último que mandaron los teléfonos es de hace 2 h y 1 min: viejo (antes, 2 h más)
   const s = saludDeLatidos([comunidadAlDia(10, 121)], AHORA);
   assert.equal(s.ana.viejo, true);
   assert.equal(s.ana.alDia, hace(121));
@@ -799,7 +799,7 @@ test("fallasDeSalud: el relevo comunitario detenido por otra causa es una falla 
       [["relevo", "SIFEC no actualiza los ríos de ANA desde las 12:55.", undefined]]
     );
   }
-  // escribió hace 10 min pero lo último de dos redes es de hace 7 h: detenido desde entonces
+  // escribió hace 10 min pero lo último de los teléfonos es de hace 7 h: detenido desde entonces
   const alDia = saludDeLatidos([ingesta(18, ["ana:2026-12-18"]), comunidadAlDia(10, 7 * 60), telefonos()], AHORA);
   assert.equal(relevoDetenido(alDia, hace(7 * 60)), true);
   assert.deepEqual(
@@ -866,9 +866,9 @@ test("lectorSinAna: con el relevo comunitario al día no se culpa a ANA (titular
 test("notaCaudalesComunidad (la nota de Fuentes): de dónde llegan los caudales de ANA con el relevo comunitario; sin él, nada", () => {
   assert.equal(
     NOTA_COMUNIDAD,
-    "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo si llega igual desde al menos dos redes de internet distintas."
+    "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú. Basta con que uno los mande; si otros dos lo contradicen, esa lectura no se usa."
   );
-  // se cuentan redes, no conexiones (dos teléfonos de la misma red son una), y sin tecnicismos
+  // sin tecnicismos
   assert.doesNotMatch(NOTA_COMUNIDAD, /relevo|\bPC\b|\bIP\b|servidor|conexi/i);
   // al día, con o sin fallas y aunque ANA no publique nada nuevo
   assert.equal(notaCaudalesComunidad(saludDeLatidos([comunidad(30)], AHORA)), NOTA_COMUNIDAD);

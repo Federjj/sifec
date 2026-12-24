@@ -247,12 +247,15 @@ function distancia(metros) {
 // mandaron teléfonos con la app SIFEC: SIFEC no la leyó de ANA y no se dice "(ANA)" ni "según ANA" a secas.
 // Una fila de caudal_actual o de lectura_caudal lo dice con origen ORIGEN_TELEFONOS (lib/queries.js getCaudales;
 // null, o sin esa columna en una base sin la migración, es de ANA directo); una alerta de río, con
-// DETALLE_TELEFONOS al final de su detalle (backend/ingesta/guardar.py DETALLE_COMUNIDAD); un río de la web
-// ya marcado, con telefonos (lib/nivel.js riosEnCrecida, la señal de lib/zonaRio.js estadoZona).
+// DETALLE_TELEFONOS o DETALLE_UN_TELEFONO al final de su detalle (backend/ingesta/guardar.py DETALLE_COMUNIDAD y
+// DETALLE_UN_TELEFONO: con uno basta, pero la tarjeta dice que falta que otro lo confirme); un río de la web ya marcado, con telefonos (lib/nivel.js riosEnCrecida, la señal de lib/zonaRio.js estadoZona).
 export const ORIGEN_TELEFONOS = "comunidad";
 export const DETALLE_TELEFONOS = " (dato de ANA confirmado por teléfonos con la app SIFEC)";
+export const DETALLE_UN_TELEFONO = " (dato de ANA leído por un solo teléfono con la app SIFEC; falta que otro lo confirme)";
 export const deTelefonos = (x) =>
-  x?.telefonos === true || x?.origen === ORIGEN_TELEFONOS || (typeof x?.detalle === "string" && x.detalle.includes(DETALLE_TELEFONOS));
+  x?.telefonos === true ||
+  x?.origen === ORIGEN_TELEFONOS ||
+  (typeof x?.detalle === "string" && [DETALLE_TELEFONOS, DETALLE_UN_TELEFONO].some((d) => x.detalle.includes(d)));
 // Lo que se agrega a "ANA" cuando la lectura la mandaron los teléfonos: "(ANA, desde teléfonos con la app SIFEC)".
 export const DESDE_TELEFONOS = "desde teléfonos con la app SIFEC";
 export const FUENTE_TELEFONOS = `ANA, ${DESDE_TELEFONOS}`;

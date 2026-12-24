@@ -185,7 +185,7 @@ test("«Cómo se lee esto» (PanelZona): el límite de la zona estimada sigue a 
 // Lecturas de ANA que mandaron teléfonos con la app SIFEC (el relevo comunitario): nunca "(ANA)" a secas
 // ---------------------------------------------------------------------------------------
 import {
-  DESDE_TELEFONOS, DETALLE_TELEFONOS, FUENTE_TELEFONOS, ORIGEN_TELEFONOS, SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO, cuandoLectura, deTelefonos,
+  DESDE_TELEFONOS, DETALLE_TELEFONOS, DETALLE_UN_TELEFONO, FUENTE_TELEFONOS, ORIGEN_TELEFONOS, SEGUN_TELEFONOS, SEGUN_TELEFONOS_CORTO, cuandoLectura, deTelefonos,
   etiquetaEstacion, fuenteLectura, fuenteSerie, lecturaRio,
 } from "./lenguaje.js";
 import { diaLegible } from "./tiempo.js";
@@ -200,7 +200,7 @@ test("lecturas de los teléfonos: de dónde llegó una lectura de ANA (su origen
   // origen null o sin la columna (una base sin la migración del relevo comunitario): de ANA directo
   for (const x of [c, { ...c, origen: null }, { ...c, origen: "otro" }, null, undefined]) assert.equal(deTelefonos(x), false);
   // la alerta de un río que escribió el relevo comunitario trae la marca al final de su detalle (guardar.py)
-  assert.equal(deTelefonos({ tipo: "caudal", detalle: `Caudal 80 m³/s, subiendo${DETALLE_TELEFONOS}` }), true);
+  for (const d of [DETALLE_TELEFONOS, DETALLE_UN_TELEFONO]) assert.equal(deTelefonos({ tipo: "caudal", detalle: `Caudal 80 m³/s, subiendo${d}` }), true);
   assert.equal(deTelefonos({ tipo: "caudal", detalle: "Caudal 80 m³/s, subiendo" }), false);
   assert.equal(deTelefonos({ telefonos: true }), true);
   assert.equal(fuenteLectura(tel), FUENTE_TELEFONOS);
@@ -231,6 +231,7 @@ test("lecturas de los teléfonos: las mismas palabras y la misma marca que el se
   );
   if (!guardar || !titular || !relevo) return t.skip("sin la carpeta backend/");
   assert.ok(guardar.includes(`DETALLE_COMUNIDAD = "${DETALLE_TELEFONOS}"`));
+  assert.ok(guardar.includes(`DETALLE_UN_TELEFONO = "${DETALLE_UN_TELEFONO}"`));
   assert.ok(titular.includes(`SEGUN_TELEFONOS = "${SEGUN_TELEFONOS}"`));
   assert.ok(titular.includes(`SEGUN_TELEFONOS_CORTO = "${SEGUN_TELEFONOS_CORTO}"`));
   assert.ok(relevo.includes(`FUENTE = "${ORIGEN_TELEFONOS}"`));

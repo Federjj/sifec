@@ -49,11 +49,10 @@ export const ANA_ATRASADA_H = 3;
 // lectura de ANA más nueva del país.
 export const RELEVO_VIEJO_H = 2;
 // El relevo comunitario de ANA (backend/ingesta/relevo_comunidad.py, tarea 'ana_comunidad'): escribe el mismo
-// latido 'ana', con resumen.fuente FUENTE_COMUNIDAD, solo cuando pasó a la base los caudales de ANA que confirmaron
-// los teléfonos con la app SIFEC en el Perú (una lectura cuenta si llega igual desde al menos dos redes distintas
-// y sin disputa; todo se cuenta por redes, no por conexiones: dos teléfonos de la misma red son una). Ese latido
-// sigue las reglas del relevo (relevoAlDia, relevoDetenido), medido desde su al_dia_en (lo último que mandaron dos
-// redes distintas), no desde su corrida; cambian las palabras: detenido porque faltan teléfonos (faltanTelefonos),
+// latido 'ana', con resumen.fuente FUENTE_COMUNIDAD, solo cuando pasó a la base los caudales de ANA que mandaron
+// los teléfonos con la app SIFEC en el Perú (basta con uno; una lectura que otros dos contradicen no se usa). Ese
+// latido sigue las reglas del relevo (relevoAlDia, relevoDetenido), medido desde su al_dia_en (lo último que mandó
+// un teléfono), no desde su corrida; cambian las palabras: detenido porque faltan teléfonos (faltanTelefonos),
 // no se habla de SIFEC ni de un relevo (SIN_TELEFONOS).
 export const FUENTE_COMUNIDAD = "comunidad";
 // Lo que se dice con el relevo comunitario detenido cuando todavía traía los caudales de ANA, en lugar de "SIFEC
@@ -61,9 +60,8 @@ export const FUENTE_COMUNIDAD = "comunidad";
 // (backend/ingesta/titular.py SIN_TELEFONOS), en minúscula: van después de dos puntos o con la hora detrás.
 export const SIN_TELEFONOS = "ningún teléfono con la app SIFEC confirma los caudales de ANA";
 // De dónde llegan los caudales de ANA con el relevo comunitario: la nota de las fuentes (notaCaudalesComunidad).
-// Cuenta redes, como la regla: dos teléfonos en la misma red son uno.
 export const NOTA_COMUNIDAD =
-  "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú: cada lectura se usa solo si llega igual desde al menos dos redes de internet distintas.";
+  "Los caudales de ANA llegan desde teléfonos con la app SIFEC en el Perú. Basta con que uno los mande; si otros dos lo contradicen, esa lectura no se usa.";
 
 const tiempo = (iso) => Date.parse(iso ?? "");
 
@@ -91,10 +89,10 @@ const conZona = (iso) => typeof iso === "string" && /(?:Z|[+-]\d{2}:?\d{2})$/i.t
 //          bien o no se sabe
 //   fuente resumen.fuente, solo si el latido la trae como texto: FUENTE_COMUNIDAD en el latido 'ana' del relevo
 //          comunitario (relevoComunidad)
-//   alDia  en el latido 'ana' del relevo comunitario, resumen.al_dia_en (con zona horaria): lo último que mandaron
-//          dos redes distintas. Desde ahí se mide si está viejo, no desde su corrida (titular.py _ts_relevo)
-//   sinTelefonos  en el latido 'ana_comunidad', true si resumen.sin_telefonos es true: hoy no bastan los teléfonos
-//          que mandan el reporte (faltanTelefonos)
+//   alDia  en el latido 'ana' del relevo comunitario, resumen.al_dia_en (con zona horaria): lo último que mandó un
+//          teléfono. Desde ahí se mide si está viejo, no desde su corrida (titular.py _ts_relevo)
+//   sinTelefonos  en el latido 'ana_comunidad', true si resumen.sin_telefonos es true: hoy ningún teléfono manda
+//          el reporte (faltanTelefonos)
 //   hoyVacio  en el latido 'ana_comunidad', true si resumen.hoy_vacio es true: el reporte de hoy más reciente vino
 //          vacío (hoyVacio)
 //   umbrales  en el latido 'ana_comunidad', los textos de resumen.umbrales: las estaciones ("Estación (Río)") a las
@@ -303,15 +301,15 @@ export function capturaMasNueva(caudales) {
 export const relevoAlDia = (salud) => Boolean(salud?.ana && !salud.ana.viejo);
 
 // El latido 'ana' es del relevo comunitario (resumen.fuente FUENTE_COMUNIDAD): sus caudales de ANA los
-// confirmaron teléfonos con la app SIFEC. false sin latido 'ana' o con el del relevo de la PC del Perú
+// mandaron teléfonos con la app SIFEC. false sin latido 'ana' o con el del relevo de la PC del Perú
 // (relevo_ana.py, sin fuente).
 export const relevoComunidad = (salud) => salud?.ana?.fuente === FUENTE_COMUNIDAD;
 
-// Desde cuándo vale el latido 'ana': su alDia con el relevo comunitario (lo último que mandaron dos redes
-// distintas) o la hora de su corrida (titular.py _ts_relevo). null sin latido 'ana'.
+// Desde cuándo vale el latido 'ana': su alDia con el relevo comunitario (lo último que mandó un
+// teléfono) o la hora de su corrida (titular.py _ts_relevo). null sin latido 'ana'.
 export const tsRelevo = (salud) => salud?.ana?.alDia ?? salud?.ana?.ts ?? null;
 
-// El relevo comunitario se detuvo porque hoy no bastan los teléfonos que mandan el reporte: su tarea
+// El relevo comunitario se detuvo porque hoy ningún teléfono manda el reporte: su tarea
 // ('ana_comunidad') lo dijo en un latido al día (backend/ingesta/relevo_comunidad.py faltan_telefonos). Solo
 // entonces se dice SIN_TELEFONOS; parado por otra cosa (la tarea no corre, el buzón se llenó, los teléfonos mandan
 // pero no coinciden) la falla es nuestra y se dice "SIFEC no actualiza los ríos de ANA", como titular.py.

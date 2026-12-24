@@ -1815,7 +1815,7 @@ test("el relevo comunitario detenido: desde cuándo ningún teléfono confirma l
     assert.equal(zo.titular.texto, `En Cajamarca: SIFEC no actualiza los ríos de ANA ${desdeCuando(HACE(7).toISOString(), HOY)}.`);
     assert.deepEqual(pOtra.fallasFuentes.map((x) => x.texto), [`SIFEC no actualiza los ríos de ANA ${desdeCuando(HACE(7).toISOString(), HOY)}.`]);
   }
-  // escribió hace poco pero lo último que mandaron dos redes es de hace 7 h (alDia): detenido desde entonces
+  // escribió hace poco pero lo último que mandaron los teléfonos es de hace 7 h (alDia): detenido desde entonces
   const conAlDia = { ...salud, ana: latido(0.2, { viejo: true, fuente: "comunidad", alDia: HACE(7).toISOString() }) };
   const za = zona(armar(conAlDia, HACE(7).toISOString()), [lecturaDeHace(JESUS_TUNEL, 7)]);
   assert.equal(za.riosZona.sinTelefonos, true);
