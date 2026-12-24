@@ -98,8 +98,8 @@ VigiaFEN/
 │  │  ├─ cargar_acudir.py # carga salud, comisarías, bomberos y Defensa Civil a punto_acudir
 │  │  └─ semilla_localidades.py # arma localidades_senamhi.json (se corre una vez, §5.6.4)
 │  ├─ prototipo/         # versión sin dependencias (SQLite + http.server), congelada
-│  ├─ tests/             # 1675 pruebas sin red al 23-12-2026 (unittest; test_titular 132, test_cargar_cauces 84,
-│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 106, test_zonas_relieve 53...;
+│  ├─ tests/             # 1684 pruebas sin red al 23-12-2026 (unittest; test_titular 157, test_cargar_cauces 84,
+│  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 109, test_zonas_relieve 53...;
 │  │                     # se omiten 56: 40 del relieve si falta numpy/scipy/shapely/pyproj y 16 de test_operacion
 │  │                     # si falta celery); muestras reales chicas en tests/muestras/
 │  ├─ app.py             # API FastAPI async (Docker); CORS solo para los orígenes de SIMPAC_CORS_ORIGENES
@@ -295,9 +295,8 @@ body: {pTipoRPT:1, pFecha:"dd/mm/aaaa", pCodAAA:"00", pCodALA:"00", pCodUbigeo:"
 > quién es la falla: "los caudales de ANA no llegan a SIFEC desde el 19 dic" (§5.6.10).
 >
 > **Relevo comunitario (desde el 23-12-2026):** ANA llega a la base por los teléfonos con la app SIFEC,
-> que la leen desde el Perú y mandan cada reporte; el worker pasa a `lectura_caudal` solo lo que
-> confirman dos redes distintas (§5.2.1). La migración `20261222220000_relevo_ana_comunidad` está
-> aplicada; manda el reporte la app 2.3 o una más nueva.
+> que la leen desde el Perú y mandan cada reporte; el worker lo pasa a `lectura_caudal` y basta con
+> un teléfono (§5.2.1). La migración `20261222220000_relevo_ana_comunidad` está aplicada; manda el reporte la app 2.3 o una más nueva.
 
 Cada estación trae su **propio umbral** de alerta y emergencia:
 ```json
@@ -387,19 +386,25 @@ desde la versión 2.3, también lo manda a la base.
    `lectura_caudal` (`origen = 'comunidad'`) solo lo que decide la regla (entera en el docstring de
    `backend/ingesta/relevo_comunidad.py`) y evalúa las alertas de río como la ingesta.
 
-**Consenso de 2 redes:** se cuentan redes distintas (la /24 de una IPv4 o la /48 de una IPv6), no
-teléfonos: dos teléfonos de la misma red son uno. Una lectura (estación, río, fecha y hora) queda
-confirmada cuando la mandaron igual (valor y tendencia) 2 redes o más (`CONSENSO_MIN`). Queda en disputa
-si dos formas distintas llegan a 2 redes cada una o si 2 redes mandaron el reporte de esa fecha sin ver
-esa hora, pasados 60 min (`MARGEN_OMISION_MIN`) desde que se confirmó. Lo que ya se escribió y queda en
-disputa se deshace (sin dato), solo si es del relevo comunitario. Lo que manda una sola red no cuenta.
+**Basta un teléfono** (`CONSENSO_MIN = 1`, desde el 23-12-2026; antes hacían falta dos redes): lo que manda un
+solo teléfono pasa a la base en la vuelta siguiente de la tarea (10 min o menos) si sube el nivel de la
+estación o lo deja igual, también si la estación no tenía ninguna lectura.
 
-**Madurez y subidas en el acto:** lo que sube el nivel de una estación (a alerta o emergencia) se escribe
-en el acto: una crecida no espera (a lo más, una falsa alarma). Lo demás espera a madurar: confirmado, sin
-disputa y con 130 min (`MADURA_MIN`) desde que se confirmó, para que los teléfonos honestos alcancen a
-contradecirlo. Una lectura de hoy del mismo nivel entra antes si la vieron igual todas las redes que venían
-mandando el reporte salvo a lo más una y está a 3 h o menos de la guardada (`FRESCA_H`). Lo que baja el
-nivel o borra una alerta solo va maduro. En la duda, "sin datos", nunca una calma falsa.
+**Dos redes le ganan a una** (`RESPALDO_MIN = 2`; se cuentan redes, la /24 de una IPv4 o la /48 de una IPv6:
+dos teléfonos en la misma red son uno). Una lectura no cuenta si dos redes mandaron otro valor para esa hora, o
+si mandaron el reporte de esa fecha sin ella pasados 60 min (`MARGEN_OMISION_MIN`); si ya se había escrito, se
+deshace (sin dato), solo si es del relevo comunitario. Si dos valores distintos llegan a dos redes cada uno, la
+lectura queda en disputa y la estación se queda como estaba.
+
+**Lo que baja una alerta espera:** madura 130 min (`MADURA_MIN`) después de llegar sin que la contradigan, para
+que los teléfonos honestos alcancen a hacerlo. Hay un atajo: si la alerta la había levantado un solo teléfono y
+dos redes mandan algo más bajo, se corrige en la misma vuelta. En la duda, "sin datos", nunca una calma falsa.
+
+**La notificación espera un poco más.** La RPC y la clave de la app son públicas: con una lectura inventada
+desde un solo teléfono se despertaría a toda una ciudad. Por eso una alerta de río que por ahora dice un solo
+teléfono se ve en la web y en la app (su detalle dice que falta que otro lo confirme), pero su push sale recién
+cuando otra red manda lo mismo o cuando madura sin que nadie la contradiga: `insumos.nivel_confirmado` del
+titular y `en_espera` en el latido `push`.
 
 **Privacidad:** la IP no se guarda. Origen y red son 8 y 16 bits de un HMAC de la IP y de su /24 (o /48)
 con una sal por fecha; la tarea borra las sales, los votos y los envíos a los 2 días. Todo está en el
@@ -412,13 +417,14 @@ nuevo, la tarea solo escribe las subidas y su latido dice `buzon_lleno`.
 
 **Latidos:** `ana_comunidad` en cada vuelta (`salto`, `sin_telefonos`, `hoy_vacio`, `umbrales`, `al_dia_en`
 y `fallas`: `ana:<fecha>`, `buzon_lleno`, `buzon_lento`, `limite_global`, `umbrales`, `rechazos`,
-`migracion`), y `ana` con `fuente: 'comunidad'` y `al_dia_en` solo si la pasada respondió (2 redes mandaron
+`migracion`), y `ana` con `fuente: 'comunidad'` y `al_dia_en` solo si la pasada respondió (alguien mandó
 el reporte). Se salta si la ingesta leyó ANA directo hace 90 min o menos o si el relevo `ana` está fresco.
 
 **Textos:** una lectura del relevo nunca dice "según ANA" a secas. El titular (y su notificación) y la web
 dicen "según lo que teléfonos con la app SIFEC leyeron de ANA" (corto: "según lo que teléfonos leyeron de
 ANA") o "(ANA, desde teléfonos con la app SIFEC)", y el detalle de la alerta, "(dato de ANA confirmado por
-teléfonos con la app SIFEC)"; si hoy no bastan las redes: "ningún teléfono con la app SIFEC confirma...".
+teléfonos con la app SIFEC)" o "(dato de ANA leído por un solo teléfono con la app SIFEC; falta que otro lo
+confirme)"; si hoy ningún teléfono manda el reporte: "ningún teléfono con la app SIFEC confirma...".
 
 **Contrato con la app** (el mismo texto en la cabecera de la migración, en el comentario de la función
 `relevo_ana` y en `relevo_comunidad.py`): manda el reporte de hoy mientras está abierta y en pantalla, al
@@ -428,11 +434,11 @@ fallas, o `ingesta` con caudal, de los últimos 90 min); antes del de hoy manda 
 viene vacío o si no lo mandó en las últimas 6 h; como mucho 6 envíos por hora, con `p_version` = la versión
 de la app, y un rechazo no se reintenta en esa hora; con la app cerrada no manda nada.
 
-**Lo que queda** (riesgo aceptado, en detalle en el docstring): con teléfonos honestos de dos redes o más,
-quien invente con dos redes puede, como mucho, causar una falsa alarma pasajera; si solo mandan sus redes,
-nadie lo contradice. De noche, con pocas apps abiertas, el relevo es más débil. Desde la misma /24 se puede
+**Lo que queda** (riesgo aceptado, en detalle en el docstring): quien invente una lectura desde un solo teléfono
+la ve publicada hasta que dos redes la contradigan; con teléfonos honestos es una falsa alarma pasajera y sin
+notificación, y si nadie más manda el reporte, nadie lo contradice. De noche hay menos apps abiertas para hacerlo. Desde la misma /24 se puede
 callar a una red (cuentan solo sus 8 orígenes más recientes y los límites de envíos son por red); con el
-buzón lleno no se confirma nada nuevo hasta la purga. Un relevo con la app cerrada está por decidir.
+buzón lleno no entra nada nuevo hasta la purga. Un relevo con la app cerrada está por decidir.
 
 **Aplicar y probar:** sin la migración, la tarea solo deja su latido con la falla `migracion`. Con psql:
 ```
@@ -2559,7 +2565,7 @@ de lluvia, 127 caudales, 5 alertas), refresh_cache 1,2 s, titular a los 5 min (2
 | `push` | 5 min | avisos por Firebase Cloud Messaging a la app Android (temas `pais` y `zona_<slug>`) cuando el nivel de `titular_zona` de un departamento sube a alerta o emergencia, baja (confirmado: vuelve la calma o baja a aviso) o SENAMHI prevé un día que lo subiría; memoria en `push_estado`; nunca por aviso amarillo ni lluvia medida; sin credenciales solo deja su latido (§5.6.12); límite de 60 s (deja de enviar a los 30 s); su primera corrida sale 420 s después de las demás, tras `titular`. Desde el 24-10-2026: 10 tareas registradas |
 | `hidrometria` | 1 h | red hidrométrica de SENAMHI (~144 estaciones con su nivel de alerta), respaldo de los caudales de ANA (§5.6.13); límite de 360 s |
 | `quebradas` | 30 min | aviso de SENAMHI de corto plazo ante posible activación de quebradas (huaicos), de la GeoServer de IDESEP: tablas `aviso_quebrada_dia`, `aviso_quebrada` (por distrito) y `aviso_quebrada_nivel` (por nivel), vista `aviso_quebrada_mapa` y función `quebrada_en(lon, lat)`, que leen la web y la app (migración `20261222000000_aviso_quebrada`, aplicada el 22-12-2026); límite de 420 s. No crea alertas ni sube el semáforo: `titular` y `push` no lo leen. Al 22-12-2026: 12 tareas |
-| `ana_comunidad` | 10 min | relevo comunitario de ANA: pasa a `lectura_caudal` (origen `comunidad`) los caudales de ANA que confirman dos redes de teléfonos con la app SIFEC (RPC `relevo_ana`, migración `20261222220000_relevo_ana_comunidad`), con las alertas de río como la ingesta; no sale a la red; se salta si la ingesta leyó ANA directo hace 90 min o menos (§5.2.1); límite de 180 s. Desde el 23-12-2026: 13 tareas |
+| `ana_comunidad` | 10 min | relevo comunitario de ANA: pasa a `lectura_caudal` (origen `comunidad`) los caudales de ANA que mandan los teléfonos con la app SIFEC (basta uno; dos redes le ganan a una) (RPC `relevo_ana`, migración `20261222220000_relevo_ana_comunidad`), con las alertas de río como la ingesta; no sale a la red; se salta si la ingesta leyó ANA directo hace 90 min o menos (§5.2.1); límite de 180 s. Desde el 23-12-2026: 13 tareas |
 | `refresh_cache` | 5 min | snapshot en Redis para la API |
 
 **Despliegue de avisos con ícono, pronóstico y nowcasting**, en este orden (todo es aditivo: si
@@ -2902,7 +2908,7 @@ en el CORS por defecto de la API (`backend/config.py`) sin hacer daño.
 Construida el 20-10-2026 e integrada el 24-10 en `appmobile/android/` (36 archivos Kotlin), por
 decisión del equipo de tener una app nativa con push. La guía completa (requisitos, compilar, emulador,
 FCM, firma, Play Console) está en `appmobile/README.md`; aquí el contrato con el backend y la BD.
-- **Hoy (23-12-2026):** `versionCode 5`, `versionName "2.3"`, 194 archivos Kotlin, 744 pruebas JVM y 8
+- **Hoy (23-12-2026):** `versionCode 6`, `versionName "2.4"`, 194 archivos Kotlin, 744 pruebas JVM y 8
   de Compose UI. Desde noviembre el mapa es nativo (osmdroid) y las cuentas y los reportes van dentro de la
   app; desde la 2.3 el teléfono lee ANA y manda el reporte a la base (§5.2.1). Lo que sigue describe la 2.0,
   la primera; el detalle al día está en `appmobile/README.md`.
@@ -3278,9 +3284,9 @@ Reglas:
       migración `20261222130000_rio_cauce_ancho_min` aplicada y los dos ríos cargados el 22-12-2026.
 - [x] **Caudales de ANA en producción** (§5.2): desde diciembre de 2026 ANA solo atiende conexiones desde
       el Perú y el worker de Railway no la alcanza (última lectura directa: 19-12-2026). Llegan por los
-      teléfonos con la app 2.3 (relevo comunitario, §5.2.1; migración `20261222220000_relevo_ana_comunidad`
-      aplicada el 23-12-2026) si hay de dos redes distintas; el respaldo es la hidrometría de SENAMHI
-      (§5.6.13).
+      teléfonos con la app 2.3 o una más nueva (relevo comunitario, §5.2.1; migración
+      `20261222220000_relevo_ana_comunidad` aplicada el 23-12-2026) y basta con uno; el respaldo es la
+      hidrometría de SENAMHI (§5.6.13).
 - [x] **`titular_corto` en la tarjeta** (20/24-10-2026): `getTitular` pide `titular_corto` y la tarjeta
       lo usa con la misma regla de frescura y nivel (§5.6.10).
 - [ ] **Activar el modelo del titular** (`SIMPAC_LLM_KEY`) si el equipo lo decide; costo estimado en

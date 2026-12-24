@@ -145,11 +145,11 @@ la base no recibe sus caudales directo. La app sí llega y hace dos cosas con es
   ahí dice que lo leyó tu teléfono y no llega como notificación.
 - **Mandarlos a SIFEC** (relevo comunitario: `dominio/RelevoAna.kt` las reglas, `data/RelevoAna.kt` cuándo). Mientras la app está abierta y en
   pantalla manda ese reporte a la función `relevo_ana` de la base: al abrir y después cada hora
-  (si no pudo leer ANA, vuelve a probar a los 12 min; un envío rechazado no se repite en esa hora). El servidor
-  solo usa lo que confirman teléfonos de dos redes distintas, así que un solo teléfono no cambia nada; con la
-  app cerrada no se manda nada. No lleva nada de la persona ni su ubicación: solo el reporte de ANA, su fecha
+  (si no pudo leer ANA, vuelve a probar a los 12 min; un envío rechazado no se repite en esa hora). Al servidor
+  le basta con un teléfono (si otros dos lo contradicen, esa lectura no se usa); con la app cerrada no se
+  manda nada. No lleva nada de la persona ni su ubicación: solo el reporte de ANA, su fecha
   y la versión de la app; la IP no se guarda. Se apaga en Cuenta, con «Compartir los caudales de ANA que
-  lee tu teléfono» (encendida de fábrica). El contrato, los límites y el consenso están en `docs/README-tecnico.md` §5.2.1.
+  lee tu teléfono» (encendida de fábrica). El contrato, los límites y la regla están en `docs/README-tecnico.md` §5.2.1.
 
 ## Comunidad y cuentas (HU-17, HU-18, HU-19 en Android)
 
@@ -411,8 +411,8 @@ tras el ajuste del WebView en `MapaScreen.kt`), APK debug de **15 846 448 bytes 
 -Psimpac.webUrl=... -Psimpac.stadiaKey=...` BUILD SUCCESSFUL (**39 pruebas JVM**, 0 fallas:
 `DominioTest` 16, `ModelosTest` 6, `GeoJsonTest` 7, `CaucesTest` 10; 1 min con el daemon frío), APK
 debug de **16 636 171 bytes (15,9 MiB)**, probado en el emulador Pixel_7a (ver CP-48 en
-`docs/guia-medicion.md`). **Versión 2.3 del 2026-12-23**: **744 pruebas JVM** en 79 clases, 0 fallas, y
-8 de Compose UI en el emulador.
+`docs/guia-medicion.md`). **Versiones 2.3 y 2.4 del 2026-12-23**: **744 pruebas JVM** en 79 clases, 0
+fallas; 8 de Compose UI en el emulador con la 2.3 (la 2.4 solo cambia textos).
 
 Para instalar en un teléfono: *Opciones de desarrollador > Depuración USB*, conectarlo y
 `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Con el emulador encendido, lo mismo.
@@ -607,8 +607,8 @@ Google Play exige que el AAB vaya firmado con una llave propia (la "upload key")
    - O variables de entorno (útiles en un CI): `SIMPAC_KEYSTORE_FILE`, `SIMPAC_KEYSTORE_PASSWORD`,
      `SIMPAC_KEY_ALIAS`, `SIMPAC_KEY_PASSWORD`.
 3. Subir la versión antes de cada publicación en `app/build.gradle.kts`: `versionCode` (entero,
-   siempre mayor; hoy `5`: la app de Capacitor fue la `1`, el último APK publicado como SIMPAC la `2`
-   y el primero con el nombre SIFEC el `3`) y `versionName` (hoy `2.3`). Con el `versionCode`
+   siempre mayor; hoy `6`: la app de Capacitor fue la `1`, el último APK publicado como SIMPAC la `2`
+   y el primero con el nombre SIFEC el `3`) y `versionName` (hoy `2.4`). Con el `versionCode`
    mayor, el teléfono instala el APK nuevo como actualización y no pide desinstalar.
 4. Generar el **AAB** con `.\gradlew.bat bundleRelease` (`app/build/outputs/bundle/release/app-release.aab`)
    o el **APK firmado** con `assembleRelease`. Comprobar la firma: `apksigner verify --print-certs
@@ -622,24 +622,24 @@ La página `/app` de la web y el botón "Descargar la app" de `/cuenta` sirven e
 `frontend/public/descargas/SIFEC.apk` (ruta `/descargas/SIFEC.apk`; la ruta vieja
 `/descargas/SIMPAC.apk` redirige con 301). Se regenera a mano porque hace falta la llave de Stadia
 Maps (`-Psimpac.stadiaKey=...`, nunca en el repo). **Hoy no hay keystore propio**: todos los APK
-publicados (del `2.0` del 23-11-2026 al `2.3` del 23-12-2026) salen de `assembleDebug` firmados con
+publicados (del `2.0` del 23-11-2026 al `2.4` del 23-12-2026) salen de `assembleDebug` firmados con
 la llave de depuración (`~/.android/debug.keystore`) de la PC del equipo. Android solo instala una
 actualización encima si lleva la misma firma, así que mientras no exista el keystore del proyecto hay
 que seguir compilando en esa misma PC y con esa misma receta; el día que se pase a `assembleRelease`
 con la llave propia (ver "Firma de la app"), quien ya tenga la app deberá desinstalarla una vez.
 Pasos, desde `appmobile/android/` en PowerShell y con `JAVA_HOME` y `ANDROID_HOME` definidos:
 
-1. Subir `versionCode` y `versionName` en `app/build.gradle.kts` (el `2.3` publicado va con `5`) y poner la
+1. Subir `versionCode` y `versionName` en `app/build.gradle.kts` (el `2.4` publicado va con `6`) y poner la
    misma versión en `VERSION_APK` de `frontend/src/pages/DescargarApp.jsx`.
 2. `.\gradlew.bat assembleDebug "-Psimpac.apiUrl=https://simpac-production.up.railway.app" "-Psimpac.webUrl=https://simpac-v7nf.vercel.app" "-Psimpac.stadiaKey=<llave>"`
    (entrecomillar cada `-P`: PowerShell parte el punto). Sale `app/build/outputs/apk/debug/app-debug.apk`.
 3. Copiarlo sobre `frontend/public/descargas/SIFEC.apk` y comprobar con `aapt dump badging` que dice
-   `versionCode='5'` (o el nuevo) y `package: name='pe.simpac.app'`, y con Python `zipfile` que
+   `versionCode='6'` (o el nuevo) y `package: name='pe.simpac.app'`, y con Python `zipfile` que
    `resources.arsc` no contiene `SIMPAC` (el `application-label` dice SIFEC desde el 10-11-2026, así
    que no distingue un APK viejo de uno nuevo; lo que distingue es el `versionCode`).
 4. Desplegar la web (Vercel) para que `/descargas/SIFEC.apk` sea el archivo nuevo.
 
-**Estado al 23-12-2026:** el `SIFEC.apk` publicado es el `2.3` (`versionCode 5`, 18,8 MB) con la misma firma de
+**Estado al 23-12-2026:** el `SIFEC.apk` publicado es el `2.4` (`versionCode 6`, 18,8 MB) con la misma firma de
 depuración que los anteriores: se instala encima sin desinstalar.
 
 ## Publicar en Google Play
@@ -666,7 +666,7 @@ depuración que los anteriores: se instala encima sin desinstalar.
 
 ## Límites y pendientes
 
-- **Keystore propio**: el APK publicado (`frontend/public/descargas/SIFEC.apk`, `2.3`) va firmado con
+- **Keystore propio**: el APK publicado (`frontend/public/descargas/SIFEC.apk`, `2.4`) va firmado con
   la llave de depuración de una sola PC (ver "APK de descarga directa en la web"); crear la llave del
   proyecto pronto y, al cambiar a ella, avisar que hay que desinstalar la app una vez.
 - El mapa es nativo desde el 04-11-2026 (ver "Mapa nativo"); **falta probarlo en un teléfono real**

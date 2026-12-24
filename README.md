@@ -450,7 +450,7 @@ sola vez con `keytool` y no se sube al repo (`key.properties`, `*.jks` y `*.keys
 o, si no existe, de las variables de entorno `SIMPAC_KEYSTORE_FILE`, `SIMPAC_KEYSTORE_PASSWORD`,
 `SIMPAC_KEY_ALIAS` y `SIMPAC_KEY_PASSWORD`; sin ninguna de las dos el release se compila sin firmar.
 Antes de cada publicación subir `versionCode` y `versionName` en ese mismo archivo. Identificador de la
-app: `pe.simpac.app`; `versionCode 5` (`2.3`; la `2.1` fue la primera con el nombre SIFEC); Android mínimo 8.0 (API 26), `targetSdk` 36.
+app: `pe.simpac.app`; `versionCode 6` (`2.4`; la `2.1` fue la primera con el nombre SIFEC); Android mínimo 8.0 (API 26), `targetSdk` 36.
 
 ## Descargar la app
 
@@ -462,7 +462,7 @@ como archivo con `Content-Disposition: attachment`; la CDN lo cachea por desplie
 siempre revalida con `no-cache`, ver `frontend/vercel.json`; igual en `netlify.toml` y `nginx.conf`;
 la ruta vieja `/descargas/SIMPAC.apk` redirige con 301 a la nueva en los tres, así los enlaces ya
 compartidos siguen funcionando), así que no depende de GitHub ni de un release. La página explica qué
-trae la app, los requisitos (Android 8 o más nuevo, unos 19 MB), los 4 pasos de instalación (descargar,
+trae la app, los requisitos (Android 8 o más nuevo, unos 18 MB), los 4 pasos de instalación (descargar,
 abrir el archivo, permitir que el navegador instale apps de origen desconocido, instalar), que todavía
 no está en Play Store y que la publica el equipo del proyecto, la nota de privacidad (solo pide
 ubicación para tu zona y los lugares cercanos; notificaciones opcionales; cámara solo al adjuntar una
@@ -475,12 +475,12 @@ assembleDebug` con las `-P` de producción y la llave de Stadia, en la PC del eq
 `appmobile/README.md`, "APK de descarga directa en la web"), copiar el APK sobre
 `frontend/public/descargas/SIFEC.apk` (mismo nombre) y hacer push: Vercel despliega y el botón
 entrega la versión nueva (el service worker de la web nunca guarda `/descargas/`). **Ojo con la firma**:
-los APK publicados (del `2.0` del 23-11-2026 al `2.3` del 23-12-2026) están firmados con la llave de
+los APK publicados (del `2.0` del 23-11-2026 al `2.4` del 23-12-2026) están firmados con la llave de
 depuración (`assembleDebug`), que es de una sola PC; Android solo instala una actualización encima si
 lleva la misma firma, así que al pasar a la llave de release (`assembleRelease`, ver "Firma para
 publicar") o compilar en otra PC, quien ya tenga la app deberá desinstalarla una vez. Por eso
-conviene crear la llave del proyecto pronto y usar siempre la misma. Cada versión suma unos 19 MB al
-historial de git y cada descarga gasta 19 MB de los 100 GB mensuales del plan Hobby de Vercel (unas
+conviene crear la llave del proyecto pronto y usar siempre la misma. Cada versión suma unos 18 MB al
+historial de git y cada descarga gasta 18 MB de los 100 GB mensuales del plan Hobby de Vercel (unas
 5.000 descargas al mes; al pasarse, Vercel pausa todo el sitio hasta el ciclo siguiente): si el uso crece,
 la alternativa es un release de GitHub con `SIFEC.apk` adjunto y apuntar `URL_APK` en
 `frontend/src/pages/DescargarApp.jsx` a `https://github.com/Federjj/SIMPAC/releases/latest/download/SIFEC.apk`
@@ -515,7 +515,7 @@ backend/        API (app.py), worker (celery_app.py), conectores a las fuentes (
                 tareas de ingesta, el titular y el avisador push (ingesta/), cargadores de mapas,
                 ríos, zonas de relieve y lugares a dónde acudir (mapas/), datos revisados a mano y
                 copias de las fuentes (data/: rios/, cauces/, cauces_zonas/, acudir/), prototipo sin
-                dependencias (prototipo/) y pruebas (tests/, 1675 pruebas)
+                dependencias (prototipo/) y pruebas (tests/, 1684 pruebas)
 frontend/       web en React + Vite + Tailwind + Leaflet + react-router (ver frontend/README.md);
                 609 pruebas con node --test
 appmobile/      documentación de la app Android (README.md) y la app nativa en Kotlin + Compose
