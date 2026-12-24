@@ -16,8 +16,8 @@ export const URL_APK = "/descargas/SIFEC.apk";
 export const URL_REPO = "https://github.com/Federjj/SIMPAC";
 // La versión (versionName de appmobile/android/app/build.gradle.kts) y el tamaño del APK publicado: se
 // cambian junto con el archivo, si no la página promete otra app. El tamaño sale también en PASOS.
-export const VERSION_APK = "2.2";
-export const TAMANO_APK = "unos 18 MB";
+export const VERSION_APK = "2.3";
+export const TAMANO_APK = "unos 19 MB";
 export const ANDROID_MINIMO = "Android 8 o más nuevo";
 
 export function enlaceApkAbsoluto() {
@@ -158,6 +158,10 @@ export default function DescargarApp() {
           ciudad a mano. Las notificaciones son opcionales: se prenden y se apagan en la pestaña Cuenta de la app. La app pide
           internet, ubicación (para tu zona y los lugares cercanos), notificaciones (opcionales) y la cámara solo si decides
           adjuntar una foto a un reporte.
+        </p>
+        <p className="mt-2 text-sm leading-5 text-muted-foreground">
+          Mientras la tienes abierta, la app lee el reporte público de caudales de ANA y se lo manda a SIFEC para que todos
+          sepan cómo están los ríos. Solo van esos caudales, nunca tu ubicación ni datos tuyos, y puedes apagarlo en Cuenta.
         </p>
       </Seccion>
 
