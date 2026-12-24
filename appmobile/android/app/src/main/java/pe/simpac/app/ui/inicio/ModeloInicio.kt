@@ -500,13 +500,15 @@ data class EstadoInicio(
     val lluvia: LluviaCerca? = null,
     val enfen: ComunicadoEnfen? = null,
     val errorApi: String? = null,
-    val ninoLeido: Boolean = true,
+    /** Ya se consulto el contexto de El Nino; mientras no, en la primera carga la tarjeta va en esqueleto (nunca "sin contexto"). */
+    val ninoLeido: Boolean = false,
     val pronostico: List<PronosticoVigente> = emptyList(),
     val localidad: String? = null,
-    val pronosticoLeido: Boolean = true,
+    /** Ya se consulto el pronostico: igual que ninoLeido. */
+    val pronosticoLeido: Boolean = false,
     val pronosticoEmitido: String? = null,      // "Emitido el 16 dic 2026"
     val pronosticoAtraso: String? = null,       // SENAMHI no publica uno nuevo hace mas de 3 dias, o el lector de SIFEC fallo
-    val pronosticoFalta: String? = null,        // "SENAMHI no publicó pronóstico para el domingo 20."
+    val pronosticoFalta: String? = null,        // "SENAMHI no publicó pronóstico para el domingo 20." (o "SIFEC todavía no tiene ...")
     val errorPronostico: String? = null,
     val fuentes: List<Fuente> = emptyList(),
     /**

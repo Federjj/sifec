@@ -298,14 +298,16 @@ object ArmadoInicio {
         // el lector de pronosticos de SIFEC (latido 'pronostico'): si fallo, se dice desde cuando y no se culpa a SENAMHI; el
         // "no lo actualiza los fines de semana" solo si el lector leyo sin fallas (o no se sabe), como la web
         val saludPronostico = z.salud?.get("pronostico")
-        val atraso = Salud.textoFalla(z.salud, "pronostico", ahoraMs) ?: if (emision != null && PronosticoMapa.atrasado(emision, hoy)) {
-            if (saludPronostico == null || saludPronostico.ok) {
+        val lectorCaido = Salud.textoFalla(z.salud, "pronostico", ahoraMs)
+        val lectorBien = lectorCaido == null && (saludPronostico == null || saludPronostico.ok)
+        val atraso = lectorCaido ?: if (emision != null && PronosticoMapa.atrasado(emision, hoy)) {
+            if (lectorBien) {
                 "SENAMHI no publica un pronóstico más nuevo desde el ${diaMes(emision, hoy)} (no lo actualiza los fines de semana ni feriados)."
             } else {
                 "No hay un pronóstico de SENAMHI más nuevo desde el ${diaMes(emision, hoy)}."
             }
         } else null
-        val falta = if (franja.isNotEmpty()) diasQueFaltan(franja, hoy) else null
+        val falta = if (franja.isNotEmpty()) diasQueFaltan(franja, hoy, lectorBien) else null
         val errorPronostico = d.pronostico.fallo?.let { ErrorConsulta.paraPersona(it, "No se pudo leer el pronóstico de SENAMHI") }
 
         // ---- El Nino ----
@@ -1115,8 +1117,12 @@ object ArmadoInicio {
         return if (fecha(emision)?.year == hoy.year) larga.substringBeforeLast(' ') else larga
     }
 
-    /** "SENAMHI no publicó pronóstico para el domingo 20." con los de hoy, mañana y pasado que faltan; null si estan los 3. */
-    fun diasQueFaltan(franja: List<PronosticoVigente>, hoy: LocalDate): String? {
+    /**
+     * "SENAMHI no publicó pronóstico para el domingo 20." con los de hoy, mañana y pasado que faltan; null si estan los 3. Si
+     * fallo el lector de SIFEC (`lectorBien` false) no se sabe si SENAMHI lo publico: "SIFEC todavía no tiene pronóstico para
+     * el domingo 20.".
+     */
+    fun diasQueFaltan(franja: List<PronosticoVigente>, hoy: LocalDate, lectorBien: Boolean): String? {
         val presentes = franja.mapNotNull { fecha(it.fecha) }.toSet()
         val faltan = (0L..2L).map { hoy.plusDays(it) }.filter { it !in presentes }
         if (faltan.isEmpty()) return null
@@ -1127,8 +1133,15 @@ object ArmadoInicio {
                 else -> "el ${DIAS[f.dayOfWeek.value - 1]} ${f.dayOfMonth}"
             }
         }
-        return "SENAMHI no publicó pronóstico para ${nombres.joinToString(" ni ")}."
+        return "${if (lectorBien) "SENAMHI no publicó" else "SIFEC todavía no tiene"} pronóstico para ${nombres.joinToString(" ni ")}."
     }
+
+    /**
+     * Sin pronostico de una localidad cercana. Con el lector de SIFEC caido (`atraso` lo dice debajo) no es que SENAMHI no lo
+     * tenga: no llego (la web: FranjaPronostico.jsx, "sin_datos").
+     */
+    fun sinPronostico(atraso: String?): String =
+        if (atraso != null) "El pronóstico de SENAMHI para tu zona no está disponible ahora." else "SENAMHI no tiene pronóstico para una localidad cercana."
 
     // ---- cuando vence lo que dice la zona ----
 

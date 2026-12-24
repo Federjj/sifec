@@ -948,15 +948,25 @@ class ArmadoInicioTest {
         // la pagina de SENAMHI no se pudo leer desde las 08:00 (backend6): lo dice SIFEC, sin "no lo actualiza los fines de semana"
         val caido = base.copy(latidos = bien(LATIDOS_OK + latido("pronostico", resumen = """{"fallas":["pagina"],"fallando_desde":"2026-12-18T08:00:00-05:00"}""")))
         assertEquals("SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.", ArmadoInicio.armar(caido, AHORA).pronosticoAtraso)
+        // ni se dice que SENAMHI no publico el del domingo: no se sabe
+        assertEquals("SIFEC todavía no tiene pronóstico para el domingo 20.", ArmadoInicio.armar(caido, AHORA).pronosticoFalta)
+        // y cuando se acaban los dias guardados, tampoco que no tiene
+        val vacio = ArmadoInicio.armar(caido.copy(pronostico = bien(emptyList())), AHORA)
+        assertEquals("El pronóstico de SENAMHI para tu zona no está disponible ahora.", ArmadoInicio.sinPronostico(vacio.pronosticoAtraso))
+        assertEquals("SIFEC no pudo leer el pronóstico de SENAMHI desde las 08:00.", vacio.pronosticoAtraso)
         // una falla menor: no se explica el atraso con los fines de semana, pero tampoco se culpa al lector
         val menor = base.copy(latidos = bien(LATIDOS_OK + latido("pronostico", resumen = """{"fallas":["emision"]}""")))
         assertEquals("No hay un pronóstico de SENAMHI más nuevo desde el 14 dic.", ArmadoInicio.armar(menor, AHORA).pronosticoAtraso)
+        assertEquals("SIFEC todavía no tiene pronóstico para el domingo 20.", ArmadoInicio.armar(menor, AHORA).pronosticoFalta)
         // el lector bien: el atraso es de SENAMHI
         val ok = base.copy(latidos = bien(LATIDOS_OK + latido("pronostico")))
         assertEquals(
             "SENAMHI no publica un pronóstico más nuevo desde el 14 dic (no lo actualiza los fines de semana ni feriados).",
             ArmadoInicio.armar(ok, AHORA).pronosticoAtraso,
         )
+        assertEquals("SENAMHI no publicó pronóstico para el domingo 20.", ArmadoInicio.armar(ok, AHORA).pronosticoFalta)
+        val sinFilas = ArmadoInicio.armar(ok.copy(pronostico = bien(emptyList())), AHORA)
+        assertEquals("SENAMHI no tiene pronóstico para una localidad cercana.", ArmadoInicio.sinPronostico(sinFilas.pronosticoAtraso))
         // el nivel de la zona no depende del pronostico
         assertEquals(Nivel.NORMAL, ArmadoInicio.armar(caido, AHORA).nivel)
     }
@@ -965,9 +975,9 @@ class ArmadoInicioTest {
     fun los_dias_que_faltan_y_el_pronostico_que_no_se_pudo_leer() {
         val hoy = LocalDate.of(2026, 12, 18)
         val soloHoy = listOf(PronosticoVigente(codigo = "06-0011", fecha = "2026-12-18"))
-        assertEquals("SENAMHI no publicó pronóstico para mañana ni el domingo 20.", ArmadoInicio.diasQueFaltan(soloHoy, hoy))
+        assertEquals("SENAMHI no publicó pronóstico para mañana ni el domingo 20.", ArmadoInicio.diasQueFaltan(soloHoy, hoy, lectorBien = true))
         val tres = listOf("2026-12-18", "2026-12-19", "2026-12-20").map { PronosticoVigente(codigo = "06-0011", fecha = it) }
-        assertNull(ArmadoInicio.diasQueFaltan(tres, hoy))
+        assertNull(ArmadoInicio.diasQueFaltan(tres, hoy, lectorBien = false))
 
         val e = ArmadoInicio.armar(datos().copy(pronostico = Consulta.Fallo(SIN_RED)), AHORA)
         assertEquals("No se pudo leer el pronóstico de SENAMHI. Revisa tu conexión e inténtalo de nuevo.", e.errorPronostico)

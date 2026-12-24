@@ -932,7 +932,10 @@ private fun PronosticoTresDias(estado: EstadoInicio) {
                         }
                     }
                 }
-                else -> Text("SENAMHI no tiene pronóstico para una localidad cercana.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> {
+                    Text(ArmadoInicio.sinPronostico(estado.pronosticoAtraso), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    estado.pronosticoAtraso?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
             }
             estado.notaPronostico?.let { LineaFuente(it) }
         }

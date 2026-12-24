@@ -104,6 +104,15 @@ class InicioScreenTest {
     }
 
     @Test
+    fun en_la_primera_carga_no_dice_que_no_hay_lo_que_aun_no_llega() {
+        // la zona sin copia guardada (InicioViewModel.pintarMientras): esqueletos, no "sin contexto" ni "no tiene pronóstico"
+        montar(EstadoInicio(cargando = true, departamento = "Cajamarca"))
+        regla.onNodeWithTag("zona_cargando").assertExists()
+        regla.onNodeWithText("Sin contexto El Niño por ahora.").assertDoesNotExist()
+        regla.onNodeWithText("SENAMHI no tiene pronóstico para una localidad cercana.").assertDoesNotExist()
+    }
+
+    @Test
     fun error_muestra_reintentar() {
         montar(EstadoInicio(cargando = false, error = "No se pudieron leer las alertas ni el resumen de Cajamarca. Revisa tu conexión e inténtalo de nuevo."))
         regla.onNodeWithText("Reintentar").assertIsDisplayed()
