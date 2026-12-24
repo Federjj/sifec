@@ -19,7 +19,7 @@ repo el 24-10-2026.
 | Pestaña | Qué muestra | De dónde sale |
 |---|---|---|
 | **Inicio** | Semáforo grande del departamento (elegido o detectado por GPS), `titular_corto` y detalle con "Generado el <hora>" y origen (reglas o modelo), lo que SENAMHI prevé para los próximos días, chips con cuántas alertas oficiales hay y lo que el texto de la zona no dice de los ríos (otra estación de tu río en alerta o con un aviso hidrológico, el aviso hidrológico de tu río y el que todavía no rige, un río del departamento en alerta lejos de ti y lo que marca la red de SENAMHI; ninguno sube el nivel), el enlace «Ver el río ... en el mapa» del río más cercano, y el medidor del río principal de la zona (`ui/inicio/PrincipalZona.kt`: el de nivel más alto a 30 km o menos entre los vigilados del departamento y los ríos del país con trazo; a igual nivel, el vigilado y después el más cercano), con la última lectura de su estación de ANA, la distancia y la línea «Cuenca: aviso naranja de SENAMHI por lluvias vigente hoy; el caudal puede subir.» con «Ver el aviso de SENAMHI», estado El Niño del ENFEN, pronóstico de 3 días de la localidad más cercana, botones "Llamar 105" y "Llamar 116", la sección **"A dónde acudir"** (antes era una pestaña: los 3 puntos más cercanos, salud 24 h si está a menos de 15 km o el más cercano, comisaría y bomberos, en 30 km alrededor de la posición, con distancia en línea recta, teléfono, "Cómo llegar", fuente y fecha, y los números 105, 116, 115 y 106; la nota del 106 depende del departamento: `NumerosEmergencia.notaSamu` solo la pone donde gob.pe no lista un SAMU), la tarjeta "Comunidad" con el botón **"Reportar"** (lleva al formulario de reporte), fuentes con hora y el pie "Información referencial..." | `titular_zona`, `alerta_actual`, `rio_cauce_mapa` + `rio_cauce_senal`, `rio_vigilado_mapa` + `rio_senal` + `caudal_actual` (el río vigilado), `pronostico_vigente` (caja alrededor de la posición), `estacion` (para saber el departamento por GPS), `punto_acudir` y `GET /api/snapshot` (contexto ENFEN) |
-| **Alertas** | Lista ordenada emergencia > alerta > aviso, oficiales primero; la "Lluvia medida" va aparte y marcada como no oficial; filtro "Mi zona / Todo el país"; cada tarjeta con color + etiqueta, referencia, zona, detalle, hora y fuente; vacío amable con la hora de la revisión | `alerta_actual` |
+| **Alertas** | Lista ordenada emergencia > alerta > aviso, oficiales primero; la "Lluvia medida" va aparte y marcada como no oficial; filtro "Mi zona / Todo el país"; cada tarjeta con color + etiqueta, referencia, zona, detalle, hora y fuente; vacío amable con la hora de la revisión. Aparte, y sin contar en la lista: la sección «Según la medición de ANA que leyó tu teléfono» (solo si el servidor no recibe los caudales de ANA; no llega como notificación) y el bloque **«Próximos días»** con los avisos de SENAMHI por lluvias que empiezan en los próximos 3 días (todavía no rigen). A la vista se vuelve a leer sola cada 5 min | `alerta_actual`; `alerta` (los que aún no empiezan); ANA (ver "Caudales de ANA desde el teléfono") |
 | **Mapa** | Mapa **nativo** con osmdroid (ver "Mapa nativo"): chip arriba con el nivel de tu zona, 5 capas con interruptor (avisos de SENAMHI, ríos, zonas que podrían inundarse, estaciones de SENAMHI, a dónde acudir), nombres de los ríos desde zoom 11, punto azul de tu ubicación y botón "centrar"; al tocar un área, un río, una zona o un punto se abre una hoja inferior de Material 3 en lenguaje claro con su fuente y hora; "Ver el aviso oficial" y "Ver el aviso de SENAMHI" abren el navegador. Solo la barra inferior de la app: no hay barras duplicadas | `aviso_vigente`, `caudal_actual`, `rio_vigilado_mapa`, `rio_zona_mapa`, `rio_senal`, `rio_cauce_mapa` (`cauce_lejos` y `cauce`), `rio_cauce_senal`, `rio_cauce_zona_mapa`, `estacion`, `punto_acudir`, `titular_zona`; tiles de Stadia Maps (o de OSM sin llave) |
 | **Comunidad** | Reportes de vecinos vigentes (12 h) ordenados por confianza y cercanía, cada uno con el glifo y color de su tipo, descripción, foto, "hace X", distancia, estado según la comunidad y vencimiento, votos a favor / en contra (con sesión) y "Ver en el mapa"; "Reportar incidente" (formulario con GPS real, tipo, subtipo del atasco, descripción, foto por cámara o galería); detalle con comentarios y caja para comentar (con sesión). Sin sesión se consulta todo y se invita a entrar para reportar, votar y comentar (ver "Comunidad y cuentas") | `report`, `comentario`, `voto`, bucket `reportes` (Storage) |
 | **Cuenta** | **Nativa** (Supabase Auth por correo y contraseña): pestañas Entrar / Crear cuenta, "Olvidé mi contraseña" y la pantalla "Revisa tu correo"; con sesión: nombre, correo, reputación del perfil, "Mis reportes" (vigentes y vencidos, con estado y votos) y cerrar sesión. Debajo siguen Ajustes (departamento e interruptor de notificaciones por zona) y "Acerca de" con fuentes y licencias. Las direcciones de la API y la web no se pueden cambiar desde la app: vienen fijas del build (`-Psimpac.apiUrl` y `-Psimpac.webUrl`) | GoTrue (`/auth/v1`), `perfil`, `rpc mis_reportes`, DataStore (ajustes) y FCM |
@@ -52,6 +52,7 @@ ciclo de vida y `onDetach` al salir), que replica la lógica y los colores de la
 | Avisos de SENAMHI (prendida) | Polígonos de `aviso_vigente` que rigen hoy (hora del Perú) con relleno del color del nivel al 35 % y borde (amarillo `#EAB308`, naranja `#F58E27`, rojo `#DB0404`); insignia con el glifo del fenómeno (gota, gota con rayo, copo, termómetro, viento) en el ancla mayor o el centroide; solo se dibujan los que tocan la vista. Hoja: título en palabras, nivel ("Naranja (nivel 3 de 4)"), texto del día, qué hacer, vigencia, departamentos, "Ver el aviso oficial" | SENAMHI (áreas simplificadas, `backend` tarea `avisos`) | 5 |
 | Ríos (prendida) | Los ~100 ríos de `rio_cauce_mapa.cauce_lejos` (~50 m, 35 000 vértices) con halo blanco y el color del estado de `Cauces.estadoRio` (la peor estación de `caudal_actual` o, si es más alto, el aviso hidrológico de `rio_cauce_senal`); el Mashcón desde `rio_vigilado_mapa.cauce` con sus afluentes; discos de las estaciones de ANA con el color del estado; nombres de hasta 8 ríos a la vista desde zoom 11; trazo fino (`cauce`, ~6 m) por río visible desde zoom 13. Hoja: "Río X - tranquilo 0.42 m³/s (ANA, hoy 20:00)", umbrales de alerta y emergencia, frase y acción, aviso hidrológico si manda, fuente del trazo | ANA (niveles y GeoSNIRH), SENAMHI (avisos hidrológicos), OSM (Mashcón) | 5 (simplificado con Douglas-Peucker por debajo de zoom 10) |
 | Zonas que podrían inundarse (prendida) | `rio_zona_mapa` (Mashcón: estimadas bajo_2m rayada con borde oscuro y bajo_3m lisa tenue; estudio INDECI-PNUD 2005 lisa) y `rio_cauce_zona_mapa` (40 zonas de 20 ríos), con el color del nivel de la zona de hoy; se piden solo por los ríos cuya caja toca la vista (nunca el país entero). Hoja: "Zona que podría inundarse si el río se desborda - estimación de SIFEC con el relieve (Copernicus), no es un mapa oficial", método, fuente, licencia y atribución | SIFEC con Copernicus GLO-30; INDECI-PNUD 2005 | 12 |
+| Estaciones de SENAMHI (ríos) (apagada) | La red hidrométrica de SENAMHI: un disco por estación con el color que SENAMHI le da frente a sus umbrales. No es una alerta: no cambia el nivel de tu zona. Hoja: estación, río, lectura con su hora y lo que marca | SENAMHI (`hidro_senamhi_actual`) | 5 |
 | Estaciones de SENAMHI (apagada) | Puntos pequeños (M azul claro `#3BA5EB`, H azul `#3B3BEB`) por caja alrededor de la vista. Hoja: nombre, tipo, departamento, código | SENAMHI | 10 |
 | A dónde acudir (apagada) | Marcadores por tipo con glifo (cruz, escudo, llama) por caja alrededor de la vista. Hoja: nombre, categoría, "Atiende las 24 horas, según la fuente" solo si la fuente lo dice, dónde, "Llamar" (`ACTION_DIAL`), "Cómo llegar" (`geo:`), fuente y fecha | SUSALUD RENIPRESS, MININTER vía CENEPRED, CGBVP | 11 |
 | Tu ubicación | Punto azul con halo y botón flotante "Centrar en tu ubicación": lectura activa de alta precisión de hasta 20 s con rueda de progreso en el propio botón (no se puede tocar dos veces) y zoom 15 si la posición es precisa (100 m o menos). Cada causa tiene su mensaje y su acción: sin permiso lo pide ahí mismo y al concederlo centra (ya no manda a Inicio); con la ubicación del teléfono apagada, aviso con "Activar" (ajustes del sistema); sin señal, "No se pudo obtener tu posición; prueba a cielo abierto" con "Reintentar". Al abrir, el mapa centra en tu punto o en la capital del departamento elegido (zoom 13). Desde Inicio, "Ver el río ... en el mapa" (el río más cercano) lleva a la pestaña Mapa encuadrando tu punto y el tramo más cercano de su trazo, o el cauce entero si es un río vigilado, con las capas de ríos y zonas encendidas | GPS del teléfono (ver "Ubicación del teléfono") | - |
@@ -131,6 +132,24 @@ mapa: mediana de 97 ms al desplazar Inicio, 250 ms al arrastrar el mapa a zoom 1
 hardware. Ese emulador tiene además `/data` casi lleno (392 MB libres): `installd` purga la caché de
 tiles y osmdroid anota `SQLITE_READONLY_DBMOVED` en logcat, sin romper el mapa. **Falta probarlo en un
 teléfono real.**
+
+## Caudales de ANA desde el teléfono (desde la 2.3)
+
+ANA (`snirh.ana.gob.pe`) solo atiende conexiones desde el Perú y el worker de Railway está fuera, así que
+la base no recibe sus caudales directo. La app sí llega y hace dos cosas con eso:
+
+- **Leerlos para la pantalla** (`data/ClienteAna.kt`, `dominio/AnaDirecta.kt`). Si el servidor no tiene ANA
+  al día, Inicio, el Mapa y Alertas piden el reporte nacional de ayer y de hoy (unos 75 kB cada uno; el
+  pedido solo lleva la fecha) y lo unen con `caudal_actual`: gana la lectura más nueva de cada estación.
+  La pantalla no lo espera: se publica con lo del servidor y se vuelve a armar cuando llega. Lo que sale de
+  ahí dice que lo leyó tu teléfono y no llega como notificación.
+- **Mandarlos a SIFEC** (relevo comunitario: `dominio/RelevoAna.kt` las reglas, `data/RelevoAna.kt` cuándo). Mientras la app está abierta y en
+  pantalla manda ese reporte a la función `relevo_ana` de la base: al abrir y después cada hora
+  (si no pudo leer ANA, vuelve a probar a los 12 min; un envío rechazado no se repite en esa hora). El servidor
+  solo usa lo que confirman teléfonos de dos redes distintas, así que un solo teléfono no cambia nada; con la
+  app cerrada no se manda nada. No lleva nada de la persona ni su ubicación: solo el reporte de ANA, su fecha
+  y la versión de la app; la IP no se guarda. Se apaga en Cuenta, con «Compartir los caudales de ANA que
+  lee tu teléfono» (encendida de fábrica). El contrato, los límites y el consenso están en `docs/README-tecnico.md` §5.2.1.
 
 ## Comunidad y cuentas (HU-17, HU-18, HU-19 en Android)
 
@@ -392,7 +411,8 @@ tras el ajuste del WebView en `MapaScreen.kt`), APK debug de **15 846 448 bytes 
 -Psimpac.webUrl=... -Psimpac.stadiaKey=...` BUILD SUCCESSFUL (**39 pruebas JVM**, 0 fallas:
 `DominioTest` 16, `ModelosTest` 6, `GeoJsonTest` 7, `CaucesTest` 10; 1 min con el daemon frío), APK
 debug de **16 636 171 bytes (15,9 MiB)**, probado en el emulador Pixel_7a (ver CP-48 en
-`docs/guia-medicion.md`).
+`docs/guia-medicion.md`). **Versión 2.3 del 2026-12-23**: **744 pruebas JVM** en 79 clases, 0 fallas, y
+8 de Compose UI en el emulador.
 
 Para instalar en un teléfono: *Opciones de desarrollador > Depuración USB*, conectarlo y
 `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Con el emulador encendido, lo mismo.
@@ -587,8 +607,8 @@ Google Play exige que el AAB vaya firmado con una llave propia (la "upload key")
    - O variables de entorno (útiles en un CI): `SIMPAC_KEYSTORE_FILE`, `SIMPAC_KEYSTORE_PASSWORD`,
      `SIMPAC_KEY_ALIAS`, `SIMPAC_KEY_PASSWORD`.
 3. Subir la versión antes de cada publicación en `app/build.gradle.kts`: `versionCode` (entero,
-   siempre mayor; hoy `3`: la app de Capacitor fue la `1`, el último APK publicado como SIMPAC la `2`
-   y el primero con el nombre SIFEC es el `3`) y `versionName` (hoy `2.1`). Con el `versionCode`
+   siempre mayor; hoy `5`: la app de Capacitor fue la `1`, el último APK publicado como SIMPAC la `2`
+   y el primero con el nombre SIFEC el `3`) y `versionName` (hoy `2.3`). Con el `versionCode`
    mayor, el teléfono instala el APK nuevo como actualización y no pide desinstalar.
 4. Generar el **AAB** con `.\gradlew.bat bundleRelease` (`app/build/outputs/bundle/release/app-release.aab`)
    o el **APK firmado** con `assembleRelease`. Comprobar la firma: `apksigner verify --print-certs
@@ -602,25 +622,25 @@ La página `/app` de la web y el botón "Descargar la app" de `/cuenta` sirven e
 `frontend/public/descargas/SIFEC.apk` (ruta `/descargas/SIFEC.apk`; la ruta vieja
 `/descargas/SIMPAC.apk` redirige con 301). Se regenera a mano porque hace falta la llave de Stadia
 Maps (`-Psimpac.stadiaKey=...`, nunca en el repo). **Hoy no hay keystore propio**: todos los APK
-publicados (el `2.0` del 23-11-2026 y el `2.1` del 25-11-2026) salen de `assembleDebug` firmados con
+publicados (del `2.0` del 23-11-2026 al `2.3` del 23-12-2026) salen de `assembleDebug` firmados con
 la llave de depuración (`~/.android/debug.keystore`) de la PC del equipo. Android solo instala una
 actualización encima si lleva la misma firma, así que mientras no exista el keystore del proyecto hay
 que seguir compilando en esa misma PC y con esa misma receta; el día que se pase a `assembleRelease`
 con la llave propia (ver "Firma de la app"), quien ya tenga la app deberá desinstalarla una vez.
 Pasos, desde `appmobile/android/` en PowerShell y con `JAVA_HOME` y `ANDROID_HOME` definidos:
 
-1. Subir `versionCode` y `versionName` en `app/build.gradle.kts` (el `2.1` publicado va con `3`).
+1. Subir `versionCode` y `versionName` en `app/build.gradle.kts` (el `2.3` publicado va con `5`) y poner la
+   misma versión en `VERSION_APK` de `frontend/src/pages/DescargarApp.jsx`.
 2. `.\gradlew.bat assembleDebug "-Psimpac.apiUrl=https://simpac-production.up.railway.app" "-Psimpac.webUrl=https://simpac-v7nf.vercel.app" "-Psimpac.stadiaKey=<llave>"`
    (entrecomillar cada `-P`: PowerShell parte el punto). Sale `app/build/outputs/apk/debug/app-debug.apk`.
 3. Copiarlo sobre `frontend/public/descargas/SIFEC.apk` y comprobar con `aapt dump badging` que dice
-   `versionCode='3'` (o el nuevo) y `package: name='pe.simpac.app'`, y con Python `zipfile` que
+   `versionCode='5'` (o el nuevo) y `package: name='pe.simpac.app'`, y con Python `zipfile` que
    `resources.arsc` no contiene `SIMPAC` (el `application-label` dice SIFEC desde el 10-11-2026, así
    que no distingue un APK viejo de uno nuevo; lo que distingue es el `versionCode`).
 4. Desplegar la web (Vercel) para que `/descargas/SIFEC.apk` sea el archivo nuevo.
 
-**Estado al 25-11-2026:** el `SIFEC.apk` publicado es el `2.1` (`versionCode 3`) compilado ese día con
-el código ya renombrado: ningún texto dice SIMPAC por dentro; misma firma de depuración que el `2.0`,
-así que se instala encima sin desinstalar.
+**Estado al 23-12-2026:** el `SIFEC.apk` publicado es el `2.3` (`versionCode 5`, 18,8 MB) con la misma firma de
+depuración que los anteriores: se instala encima sin desinstalar.
 
 ## Publicar en Google Play
 
@@ -632,7 +652,8 @@ así que se instala encima sin desinstalar.
    1024x500 y al menos 2 capturas (`adb exec-out screencap -p > captura.png`).
 4. **Contenido de la app**: política de privacidad pública (ubicación solo en primer plano, para la
    zona, el pronóstico cercano y la distancia a los puntos; sin cuenta la app no guarda nada en la
-   nube; las cuentas y los reportes se hacen en la web); seguridad de los datos ("Ubicación aproximada
+   nube; la app manda a SIFEC el reporte público de caudales de ANA que lee, sin nada de la persona, y se
+   apaga en Cuenta; las cuentas y los reportes son opcionales); seguridad de los datos ("Ubicación aproximada
    y precisa", recogida, no compartida, opcional, fin "Funcionalidad de la app"; las notificaciones
    push usan el token de FCM); permisos de ubicación solo en primer plano (no hace falta formulario de
    segundo plano); clasificación IARC (utilidad, apta para todos); no es app gubernamental (proyecto
@@ -645,7 +666,7 @@ así que se instala encima sin desinstalar.
 
 ## Límites y pendientes
 
-- **Keystore propio**: el APK publicado (`frontend/public/descargas/SIFEC.apk`, `2.1`) va firmado con
+- **Keystore propio**: el APK publicado (`frontend/public/descargas/SIFEC.apk`, `2.3`) va firmado con
   la llave de depuración de una sola PC (ver "APK de descarga directa en la web"); crear la llave del
   proyecto pronto y, al cambiar a ella, avisar que hay que desinstalar la app una vez.
 - El mapa es nativo desde el 04-11-2026 (ver "Mapa nativo"); **falta probarlo en un teléfono real**

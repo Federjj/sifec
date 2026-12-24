@@ -98,7 +98,7 @@ VigiaFEN/
 │  │  ├─ cargar_acudir.py # carga salud, comisarías, bomberos y Defensa Civil a punto_acudir
 │  │  └─ semilla_localidades.py # arma localidades_senamhi.json (se corre una vez, §5.6.4)
 │  ├─ prototipo/         # versión sin dependencias (SQLite + http.server), congelada
-│  ├─ tests/             # 1533 pruebas sin red al 22-12-2026 (unittest; test_titular 132, test_cargar_cauces 84,
+│  ├─ tests/             # 1675 pruebas sin red al 23-12-2026 (unittest; test_titular 132, test_cargar_cauces 84,
 │  │                     # test_cargar_acudir 35, test_app 11 (6 del CORS), test_push 106, test_zonas_relieve 53...;
 │  │                     # se omiten 56: 40 del relieve si falta numpy/scipy/shapely/pyproj y 16 de test_operacion
 │  │                     # si falta celery); muestras reales chicas en tests/muestras/
@@ -131,10 +131,10 @@ VigiaFEN/
 │  └─ android/           # app nativa en Kotlin + Jetpack Compose (§8.4): settings/build.gradle.kts, gradle/ (libs.versions.toml,
 │                        # wrapper 9.1.0), app/ (build.gradle.kts, AndroidManifest.xml, res/, src/main/java/pe/simpac/app/:
 │                        # SifecApp, MainActivity, dominio/, data/, push/, ubicacion/, ui/{inicio,alertas,mapa,acudir,cuenta};
-│                        # src/test (22 pruebas JVM), src/androidTest (4 de Compose UI)); google-services.json y build/ no se versionan
+│                        # src/test (744 pruebas JVM), src/androidTest (8 de Compose UI)); google-services.json y build/ no se versionan
 ├─ supabase/
-│  ├─ migrations/        # historia de la BD: un archivo por cambio, en orden (44 al 22-12-2026; la última,
-│  │                     # 20261222130000_rio_cauce_ancho_min, pendiente de aplicar: §5.6.8)
+│  ├─ migrations/        # historia de la BD: un archivo por cambio, en orden (45 al 23-12-2026, todas aplicadas;
+│  │                     # la última, 20261222220000_relevo_ana_comunidad: §5.2.1)
 │  └─ schema.sql         # foto consolidada del estado final (secciones D a K: storage y realtime, rio_cauce, titular_zona,
 │                        # push_estado, franja de rio_cauce_mapa, rio_cauce_zona, red hidrométrica de SENAMHI, aviso de quebradas)
 └─ docs/
@@ -296,8 +296,8 @@ body: {pTipoRPT:1, pFecha:"dd/mm/aaaa", pCodAAA:"00", pCodALA:"00", pCodUbigeo:"
 >
 > **Relevo comunitario (desde el 23-12-2026):** ANA llega a la base por los teléfonos con la app SIFEC,
 > que la leen desde el Perú y mandan cada reporte; el worker pasa a `lectura_caudal` solo lo que
-> confirman dos redes distintas (§5.2.1). Necesita la migración `20261222220000_relevo_ana_comunidad`
-> y la app 2.3.
+> confirman dos redes distintas (§5.2.1). La migración `20261222220000_relevo_ana_comunidad` está
+> aplicada; manda el reporte la app 2.3 o una más nueva.
 
 Cada estación trae su **propio umbral** de alerta y emergencia:
 ```json
@@ -1490,7 +1490,7 @@ docker compose run --rm worker python -m backend.mapas.cargar_cauces --desde-cop
   trazo solo cambió en el San Juan. Hoy `ancho_m` queda 32 en 60 m, 64 en 120 m y 28 en 250 m (antes 26,
   59 y 28).
 - **Ancho mínimo de la franja** (`rio_cauce.ancho_min_m`, migración `20261222130000_rio_cauce_ancho_min`,
-  **pendiente de aplicar**): el largo de un río no dice todo su ancho. Con el `km` de una orilla, San
+  aplicada el 22-12-2026, con los dos ríos cargados): el largo de un río no dice todo su ancho. Con el `km` de una orilla, San
   Alejandro y Tulumayo bajaron de clase (San Alejandro de 250 a 120 m, 81,6 -> 45,7 km²: Nueva Palometa a
   122 m del trazo, Nuevo Jerusalén 122, Nuevo Huánuco 131, Nueva Florida 135, Nuevo Tahuantinsuyo 139, El
   Pedregal 149, Buenos Aires 204 y el pueblo de San Alejandro 205, poblados de OpenStreetMap; Tulumayo de
@@ -1504,8 +1504,8 @@ docker compose run --rm worker python -m backend.mapas.cargar_cauces --desde-cop
   (250) y Tulumayo (120), los anchos que tenían antes de medir una orilla. El Crisnejas también tiene
   franja de 60 m (su trazo, recortado el 18-12, mide 47,82 km; la línea entera de RJ056 declara 152,52) y se
   revisó igual el 22-12: ningún poblado de OpenStreetMap queda entre 60 y 120 m del trazo (Carhuayllo a
-  19 m, dentro; El Tingo a 161 m), así que no lleva mínimo. Mientras la migración no esté aplicada, San
-  Alejandro y Tulumayo siguen en 120 y 60 m: la prueba en seco avisa que falta la columna y `--aplicar` no
+  19 m, dentro; El Tingo a 161 m), así que no lleva mínimo. En una base sin la migración, San
+  Alejandro y Tulumayo quedan en 120 y 60 m: la prueba en seco avisa que falta la columna y `--aplicar` no
   escribe nada. Pasos (con `SUPABASE_DB_URL`, desde el árbol de trabajo):
   1. `psql "$SUPABASE_DB_URL" -1 -v ON_ERROR_STOP=1 -f supabase/migrations/20261222130000_rio_cauce_ancho_min.sql`
      (`-1`: todo en una transacción; si la vista falla no queda la columna sola; o pegarla en el editor
@@ -2902,7 +2902,11 @@ en el CORS por defecto de la API (`backend/config.py`) sin hacer daño.
 Construida el 20-10-2026 e integrada el 24-10 en `appmobile/android/` (36 archivos Kotlin), por
 decisión del equipo de tener una app nativa con push. La guía completa (requisitos, compilar, emulador,
 FCM, firma, Play Console) está en `appmobile/README.md`; aquí el contrato con el backend y la BD.
-- **Identidad y versiones:** `applicationId` `pe.simpac.app` (el que tenía la app de Capacitor: la reemplazó al
+- **Hoy (23-12-2026):** `versionCode 5`, `versionName "2.3"`, 194 archivos Kotlin, 744 pruebas JVM y 8
+  de Compose UI. Desde noviembre el mapa es nativo (osmdroid) y las cuentas y los reportes van dentro de la
+  app; desde la 2.3 el teléfono lee ANA y manda el reporte a la base (§5.2.1). Lo que sigue describe la 2.0,
+  la primera; el detalle al día está en `appmobile/README.md`.
+- **Identidad y versiones (2.0):** `applicationId` `pe.simpac.app` (el que tenía la app de Capacitor: la reemplazó al
   instalarse), `versionCode 2`, `versionName "2.0"`; AGP 9.0.1, Kotlin 2.3.20, Compose BOM 2026.03.01,
   Gradle 9.1.0, JDK 21 (toolchain 17), `minSdk 26` (Android 8.0), `targetSdk`/`compileSdk 36`;
   Navigation Compose 2.9.5, DataStore 1.1.7, security-crypto 1.1.0, OkHttp 4.12.0, kotlinx-serialization
@@ -3270,15 +3274,13 @@ Reglas:
       más estaciones; después `cargar_cauces_zonas --aplicar` (§5.6.11: 72 filas de 36 ríos). Del
       pendiente del 20-10 ya estaban Quiroz, Yauca y Acarí (19-12), la estación del Piura emparejada y
       Moche y Reque con fila (21-12).
-- [ ] **Ancho mínimo de la franja de San Alejandro y Tulumayo** (§5.6.8, "Ancho mínimo de la franja"):
-      aplicar `20261222130000_rio_cauce_ancho_min` con `psql -1 -v ON_ERROR_STOP=1 -f ...` y cargar los dos
-      ríos con `cargar_cauces --desde-copia --sin-copia --rio <r> --aplicar`; hasta entonces su franja es
-      la de su largo (120 y 60 m) y deja fuera a poblados junto al río.
-- [ ] **Caudales de ANA en producción** (§5.2): desde diciembre de 2026 ANA solo atiende conexiones desde
-      el Perú y el worker de Railway no la alcanza (última lectura en la BD: 19-12-2026). Llegan por los
-      teléfonos con la app (relevo comunitario, §5.2.1): falta aplicar la migración
-      `20261222220000_relevo_ana_comunidad` y publicar la app 2.3; mientras tanto el respaldo es la
-      hidrometría de SENAMHI (§5.6.13).
+- [x] **Ancho mínimo de la franja de San Alejandro y Tulumayo** (§5.6.8, "Ancho mínimo de la franja"):
+      migración `20261222130000_rio_cauce_ancho_min` aplicada y los dos ríos cargados el 22-12-2026.
+- [x] **Caudales de ANA en producción** (§5.2): desde diciembre de 2026 ANA solo atiende conexiones desde
+      el Perú y el worker de Railway no la alcanza (última lectura directa: 19-12-2026). Llegan por los
+      teléfonos con la app 2.3 (relevo comunitario, §5.2.1; migración `20261222220000_relevo_ana_comunidad`
+      aplicada el 23-12-2026) si hay de dos redes distintas; el respaldo es la hidrometría de SENAMHI
+      (§5.6.13).
 - [x] **`titular_corto` en la tarjeta** (20/24-10-2026): `getTitular` pide `titular_corto` y la tarjeta
       lo usa con la misma regla de frescura y nivel (§5.6.10).
 - [ ] **Activar el modelo del titular** (`SIMPAC_LLM_KEY`) si el equipo lo decide; costo estimado en
