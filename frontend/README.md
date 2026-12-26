@@ -6,8 +6,8 @@ inferior con semáforo y titular), y las páginas **Alertas, Comunidad, Chat, Cu
 sesión de Supabase Auth. El diseño original de las pantallas está en `docs/frontend-brief.md`
 (estilo Waze). Desde el 20-10-2026 (integrado el 24-10) la hoja de inicio y la capa de zonas cubren
 también los **ríos del país con zonas estimadas con el relieve** (ver "Ríos del país"). La **app
-Android** es nativa en Kotlin + Compose (`appmobile/android/`, `appmobile/README.md`) y abre esta web
-en un WebView solo para el mapa; la app anterior con Capacitor se retiró del repo el 2026-10-24 (ver
+Android** es nativa en Kotlin + Compose (`appmobile/android/`, `appmobile/README.md`) y desde el
+04-11-2026 tiene su propio mapa nativo; la app anterior con Capacitor se retiró del repo el 2026-10-24 (ver
 "App Android").
 
 ## Arranque
@@ -896,12 +896,11 @@ nginx. Comparar siempre la misma vista, el mismo tamaño de ventana y la misma p
 
 ## App Android
 **Desde el 20-10-2026 la app de SIFEC es nativa en Kotlin + Jetpack Compose** y vive en
-`appmobile/android/` (`applicationId` `pe.simpac.app`, `versionCode 2`; guía en `appmobile/README.md`,
-técnica en `docs/README-tecnico.md` §8.4). Lee Supabase y la API por su cuenta y abre **esta web en un
-WebView solo en la pestaña Mapa** (URL configurable; por defecto `http://10.0.2.2:8080`, el Docker de la
-PC visto desde el emulador) y `<WEB>/cuenta` desde su pestaña Cuenta; la sesión de Supabase Auth no se
-comparte. Recibe push por FCM (temas `pais` y `zona_<slug>`) cuando la tarea `push` del worker avisa
-una alerta o emergencia. Lo que cambie en esta web lo ve la app al recargar el WebView, sin recompilar.
+`appmobile/android/` (`applicationId` `pe.simpac.app`; guía en `appmobile/README.md`, técnica en
+`docs/README-tecnico.md` §8.4). Lee Supabase y la API por su cuenta. Hasta el 04-11-2026 abría esta web
+en un WebView en la pestaña Mapa; desde esa fecha tiene un mapa nativo que replica la lógica y los
+colores de esta web, y el registro y el ingreso se hacen en la propia app. Recibe push por FCM (temas
+`pais` y `zona_<slug>`) cuando la tarea `push` del worker avisa una alerta o emergencia.
 
 **App anterior (Capacitor), retirada el 2026-10-24:** entre el 14-10 y el 24-10 la app fue esta misma
 web empaquetada con Capacitor 8.5.3 (`frontend/android/`, `capacitor.config.json`, origen
@@ -911,7 +910,7 @@ web empaquetada con Capacitor 8.5.3 (`frontend/android/`, `capacitor.config.json
 `height: 100%` como 0 y esta web, que usa `h-screen`, quedaba en blanco), se retiró todo lo de
 Capacitor: la carpeta `android/`, `capacitor.config.json`, los scripts `android:*` de `package.json`,
 las dependencias `@capacitor/*`, la rama nativa de `hooks/useGeolocation.js` (ahora solo
-`navigator.geolocation`, que el WebView de la app Kotlin atiende con el GPS del sistema) y la condición
+`navigator.geolocation`, que el WebView de la app Kotlin atendía con el GPS del sistema mientras el mapa fue la web) y la condición
 `window.Capacitor` de `src/pwa.js`. Requisitos, firma, publicación en Play y emulador sin ventana de la
 app actual (Kotlin) en **`appmobile/README.md`**.
 
@@ -922,7 +921,7 @@ celular", `pages/DescargarApp.jsx`, lazy como las demás), acceso **"Descargar l
 en el celular se llega desde Cuenta) y tarjeta **"Lleva SIFEC en tu celular"** al pie de `/cuenta`, con
 y sin sesión. El botón **"Descargar para Android (APK)"** (`BotonDescargarApk`, exportado por la
 página) es un `<a href>` a `URL_APK` = `/descargas/SIFEC.apk` con el atributo `download`: el APK
-está en `public/descargas/SIFEC.apk` (Vite lo copia al build), es del mismo origen y Vercel lo sirve
+va en `public/descargas/SIFEC.apk` (esta copia pública del repositorio no lo incluye; Vite lo copia al build), es del mismo origen y Vercel lo sirve
 con `Content-Disposition: attachment` y `Cache-Control: no-cache` (la CDN lo cachea por despliegue y el
 navegador siempre revalida; reglas solo para esa ruta exacta en `vercel.json`, `netlify.toml` y
 `nginx.conf`, que además declara el tipo `.apk`), así que el navegador descarga sin abrir nada y
@@ -978,7 +977,7 @@ siempre. La CSP ya permite `https://tiles.stadiamaps.com` en `img-src` y `connec
 
 **Pasos en el panel de Vercel** (todo desde https://vercel.com, sin CLI):
 1. **Add New > Project > Import Git Repository**: conectar la cuenta de GitHub y elegir
-   `github.com/Federjj/SIMPAC` (rama `main`).
+   `github.com/Federjj/sifec` (rama `main`).
 2. En la pantalla de configuración: **Root Directory** = `frontend` (botón Edit); **Framework
    Preset** = Vite (lo toma de `vercel.json`; Build Command `npm run build` y Output Directory
    `dist` quedan iguales).

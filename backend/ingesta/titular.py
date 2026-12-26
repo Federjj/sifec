@@ -1881,7 +1881,7 @@ def pedir_llm(i: dict, clave_api: str, modelo: str, abrir=urllib.request.urlopen
         "x-api-key": clave_api,
         "anthropic-version": VERSION_API,
         "content-type": "application/json",
-        "User-Agent": "SIFEC-titular/1.0 (+https://github.com/Federjj/SIMPAC)",
+        "User-Agent": "SIFEC-titular/1.0 (+https://github.com/Federjj/sifec)",
     })
     try:
         with abrir(pedido, timeout=TIMEOUT_S) as r:

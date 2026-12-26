@@ -618,6 +618,9 @@ Google Play exige que el AAB vaya firmado con una llave propia (la "upload key")
 
 ## APK de descarga directa en la web (`frontend/public/descargas/SIFEC.apk`)
 
+> Esta copia pública del repositorio no incluye el archivo APK; lo que sigue describe cómo lo publica el
+> despliegue del proyecto.
+
 La página `/app` de la web y el botón "Descargar la app" de `/cuenta` sirven el archivo
 `frontend/public/descargas/SIFEC.apk` (ruta `/descargas/SIFEC.apk`; la ruta vieja
 `/descargas/SIMPAC.apk` redirige con 301). Se regenera a mano porque hace falta la llave de Stadia

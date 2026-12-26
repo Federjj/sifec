@@ -575,7 +575,7 @@ private fun AjustesYAcerca(vm: AjustesViewModel) {
                 LineaFuente("Kotlin, Jetpack Compose, AndroidX, OkHttp, kotlinx.serialization, osmdroid, Coil (Apache 2.0); Firebase Cloud Messaging y Google Play Services (términos de Google).")
             }
         }
-        TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, "https://github.com/Federjj/SIMPAC") }) { Text("Código del proyecto en GitHub") }
+        TextButton(onClick = { Haptica.toque(vista); Intents.abrirNavegador(contexto, "https://github.com/Federjj/sifec") }) { Text("Código del proyecto en GitHub") }
     }
 }
 

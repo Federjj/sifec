@@ -162,7 +162,7 @@ publicación `supabase_realtime`). El worker suma una tarea que no baja datos si
 titular en lenguaje claro por departamento (`titular_zona`, §5.6.10), con un modelo de lenguaje solo si
 hay clave de API y siempre validado por reglas. Desde el 20-10-2026 (integrado el 24-10) hay dos
 piezas más: la **app Android nativa** en Kotlin (§8.4) lee Supabase con la publishable key (RLS) y el
-`/api/snapshot` de la API, y abre la web en un WebView solo para el mapa; y la tarea **`push`** del
+`/api/snapshot` de la API, y desde el 04-11-2026 dibuja su propio mapa nativo; y la tarea **`push`** del
 worker (§5.6.12) manda por Firebase Cloud Messaging a los temas `pais` y `zona_<slug>` cuando el nivel
 de `titular_zona` de un departamento sube a alerta o emergencia (o vuelve la calma), nunca por avisos
 amarillos ni lluvia medida. La app anterior (Capacitor, retirada el 24-10-2026, §8.3) era la misma web dentro de un WebView.
@@ -2833,8 +2833,8 @@ propio venv (`requirements-relieve.txt`, §5.6.11).
 - **App Kotlin:** lee Supabase con la publishable key (RLS) y la API de solo lectura; no tiene
   secretos (la URL y la llave pública se inyectan en `BuildConfig` al compilar); el token de registro
   de FCM se guarda cifrado (`EncryptedSharedPreferences`); en release solo https, salvo `10.0.2.2` y
-  `localhost` por http (`res/xml/red_release.xml`); el WebView del Mapa concede geolocalización solo
-  al origen de la WEB configurada y no accede a archivos locales (§8.4).
+  `localhost` por http (`res/xml/red_release.xml`); desde el 04-11-2026 el mapa es nativo y
+  la app ya no incrusta la web en un WebView (§8.4).
 - **Cuentas (Supabase Auth):** correo y contraseña, con confirmación por correo (`signUp` devuelve
   `confirmar` cuando no hay sesión hasta abrir el enlace; la página lo dice y también cuando el correo
   ya tenía cuenta, sin revelar cuál), "olvidé mi contraseña" por `resetPasswordForEmail` y contraseña
@@ -2905,7 +2905,7 @@ el mismo `applicationId`, así que instalarla reemplazó a esta. **El 24-10-2026
 repo** después de arreglar el WebView del Mapa de la app Kotlin: se borraron `frontend/android/` y
 `frontend/capacitor.config.json`, los scripts `android:*` de `frontend/package.json` y las
 dependencias `@capacitor/*`; `hooks/useGeolocation.js` quedó solo con `navigator.geolocation` (el
-WebView de la app Kotlin concede la geolocalización del sistema al origen de la web) y `src/pwa.js`
+WebView que la app Kotlin tuvo hasta el 04-11-2026 concedía la geolocalización del sistema al origen de la web) y `src/pwa.js`
 ya no comprueba `window.Capacitor`. Los orígenes `https://localhost` y `capacitor://localhost` siguen
 en el CORS por defecto de la API (`backend/config.py`) sin hacer daño.
 
@@ -3000,7 +3000,7 @@ navegador.
 **Quién habla con quién.** La web lee Supabase directo con la llave pública y **no llama a la API**
 (`frontend/src` no usa `/api/snapshot`): CORS en la API importa solo si algún día la usa, por eso
 `SIMPAC_CORS_ORIGENES` lleva igual el dominio de Vercel. La app Android sí pide `GET /api/snapshot` a
-la API (OkHttp, sin CORS) y abre la web en su WebView. El worker escribe en Supabase por el pooler y
+la API (OkHttp, sin CORS) y dibuja su propio mapa. El worker escribe en Supabase por el pooler y
 refresca el snapshot en Redis; la API lee Redis y, si está vacío, Supabase. Mientras el worker corre,
 Supabase gratuito no se pausa por inactividad (recibe consultas cada hora).
 
@@ -3087,7 +3087,7 @@ filas (ya las tiene, es la BD compartida).
 
 **Pasos en el panel de Railway.**
 1. *New Project* > *Deploy from GitHub repo* > autorizar a Railway en GitHub (solo el repo
-   `Federjj/SIMPAC`) y elegirlo. El servicio que se crea es la API: renombrarlo `api` (Settings >
+   `Federjj/sifec`) y elegirlo. El servicio que se crea es la API: renombrarlo `api` (Settings >
    *Service Name*). Rama `main`; *Root Directory* se deja en `/`.
 2. En `api`, Settings (los valores de `railway.api.json`, que Railway ya no lee en servicios nuevos):
    Build > *Builder* Dockerfile y *Dockerfile Path* `backend/Dockerfile` (si el campo no aparece, la
@@ -3154,7 +3154,7 @@ segundos de arrancar (120 s; en local, 0):
 con pushes muy seguidos a `main`, SENAMHI recibe esa ráfaga cada vez; `watchPatterns` lo limita a
 cambios de `backend/`.
 
-**Vercel (web), en corto.** *Add New Project* > importar `Federjj/SIMPAC` > *Root Directory* `frontend`
+**Vercel (web), en corto.** *Add New Project* > importar `Federjj/sifec` > *Root Directory* `frontend`
 (Vercel detecta Vite: `npm run build`, salida `dist`); variables `VITE_SUPABASE_URL`,
 `VITE_SUPABASE_PUBLISHABLE_KEY` y `VITE_STADIA_API_KEY` (o autorizar el dominio en el panel de Stadia,
 `frontend/.env.example`); `frontend/vercel.json` trae las rutas de la SPA y las cabeceras; Netlify, lo

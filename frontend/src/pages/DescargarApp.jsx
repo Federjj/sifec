@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 // una versión nueva basta con reemplazar ese archivo y desplegar. `URL_APK` es relativa; para
 // compartir se arma la absoluta con `enlaceApkAbsoluto()`.
 export const URL_APK = "/descargas/SIFEC.apk";
-export const URL_REPO = "https://github.com/Federjj/SIMPAC";
+export const URL_REPO = "https://github.com/Federjj/sifec";
 // La versión (versionName de appmobile/android/app/build.gradle.kts) y el tamaño del APK publicado: se
 // cambian junto con el archivo, si no la página promete otra app. El tamaño sale también en PASOS.
 export const VERSION_APK = "2.4";

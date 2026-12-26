@@ -29,8 +29,8 @@ import { estadoPermiso, revisarEntorno, ubicar } from "@/lib/geolocalizacion";
 // de una); si está concedido, la rápida y el GPS arrancan juntos; si está por pedir, el GPS
 // espera a la rápida para que el navegador muestre un solo pedido de permiso.
 //
-// Dentro de la app Android (Kotlin, appmobile/android) la misma API funciona: el WebView del Mapa
-// concede la geolocalización del sistema al origen de la web (ui/mapa/MapaScreen.kt). La rama con
+// Dentro de la app Android (Kotlin, appmobile/android) la misma API funcionaba mientras el mapa fue
+// esta web en un WebView (hasta el 04-11-2026; hoy el mapa de la app es nativo). La rama con
 // el plugin de Capacitor se retiró el 2026-10-24 junto con esa app.
 
 export function useGeolocation() {

@@ -8,14 +8,8 @@
   <img src="docs/capturas/mapa-movil.png" alt="SIFEC en un celular: mapa de Cajamarca con el río Mashcón y la alerta vigente de la zona" width="300">
 </p>
 
-> Hasta el 25-11-2026 el proyecto se llamó SIMPAC. Los identificadores técnicos conservan ese nombre a
-> propósito, porque nadie los ve o porque cambiarlos rompería instalaciones, despliegues y sesiones ya
-> existentes: el paquete `pe.simpac.app` de la app Android y el proyecto de Firebase `appsimpac`, las
-> variables de entorno `SIMPAC_*`, las propiedades `simpac.*` de Gradle (`-Psimpac.apiUrl`,
-> `-Psimpac.webUrl`, `-Psimpac.stadiaKey`), los dominios `simpac-v7nf.vercel.app` y
-> `simpac-production.up.railway.app`, el repositorio `github.com/Federjj/SIMPAC`, las claves guardadas
-> en el navegador (`simpac.*`) y en el teléfono (`simpac_cache`, `simpac_ajustes`, `simpac_seguro`), las migraciones y los
-> nombres de la base de datos, y los archivos de datos (`backend/prototipo/simpac.db`, los csv `simpac_*`).
+> Hasta el 25-11-2026 el proyecto se llamó SIMPAC, y muchos identificadores técnicos conservan ese
+> nombre a propósito: [cuáles y por qué](#sobre-el-nombre-simpac).
 
 ## Qué hace
 
@@ -74,16 +68,18 @@ Proyecto universitario en equipo (Universidad Privada del Norte, Cajamarca, 2026
 | Parte | Qué es | Dónde se ve |
 |---|---|---|
 | `frontend` | Web en React + Vite + Leaflet + react-router, servida por nginx (comprimida con gzip y con caché de un año para los archivos con hash) | http://localhost:8080 |
-| `backend` | API de solo lectura en FastAPI (CORS solo para los orígenes de la web y la app) | http://localhost:8000/health |
+| `backend` | API de solo lectura en FastAPI (CORS solo para los orígenes de la web) | http://localhost:8000/health |
 | `worker` | Celery + beat: cada cierto tiempo baja los datos de las fuentes oficiales, los guarda en la base, redacta el titular por departamento y avisa por notificación push a la app cuando un departamento entra en alerta o emergencia | (sin puerto; ver sus logs) |
 | `redis` | Caché de la API y cola de tareas del worker | solo dentro de la máquina |
 | Base de datos | PostgreSQL + PostGIS en Supabase (en la nube, no corre en tu computadora); también las cuentas (Supabase Auth), las fotos de los reportes (bucket `reportes`) y el chat en vivo (Realtime) | — |
-| App Android | App nativa en Kotlin + Jetpack Compose (`appmobile/android/`): semáforo, alertas, a dónde acudir, el mapa de la web en un WebView y notificaciones push; se compila aparte, sin Docker. La app anterior (la web empaquetada con Capacitor) se retiró del repo el 2026-10-24 | ver [App Android](#app-android) y [`appmobile/README.md`](appmobile/README.md) |
+| App Android | App nativa en Kotlin + Jetpack Compose (`appmobile/android/`): semáforo, alertas, mapa nativo, a dónde acudir, comunidad y notificaciones push; se compila aparte, sin Docker. La app anterior (la web empaquetada con Capacitor) se retiró del repo el 2026-10-24 | ver [App Android](#app-android) y [`appmobile/README.md`](appmobile/README.md) |
 
 La web lee la base directamente con una llave **pública**: los datos los protegen las reglas de
 seguridad por fila de la base, no el secreto de la llave. Solo el worker escribe los datos oficiales,
 y para eso necesita la contraseña de la base; una persona con cuenta solo puede escribir sus propios
-reportes, votos y mensajes del chat.
+reportes (con sus fotos), comentarios, votos, mensajes del chat y los datos de su cuenta. La excepción son los caudales de la ANA: los teléfonos
+con la app los envían, sin cuenta, a un buzón aparte, y el worker los valida antes de pasarlos a los
+datos oficiales.
 
 ## Requisitos
 
@@ -123,12 +119,12 @@ los mismos en los tres sistemas.
 **1. Descargar el proyecto**
 
 ```
-git clone https://github.com/Federjj/SIMPAC.git
-cd SIMPAC
+git clone https://github.com/Federjj/sifec.git
+cd sifec
 ```
 
-Sin Git: en <https://github.com/Federjj/SIMPAC>, botón *Code → Download ZIP*; descomprímelo y entra
-con `cd` en la carpeta `SIMPAC-main`.
+Sin Git: en <https://github.com/Federjj/sifec>, botón *Code → Download ZIP*; descomprímelo y entra
+con `cd` en la carpeta `sifec-main`.
 
 Todos los comandos que siguen se ejecutan dentro de esa carpeta (la que tiene `docker-compose.yml`).
 Si cierras la terminal, vuelve a entrar con `cd` antes de seguir.
@@ -201,7 +197,7 @@ Al terminar, `docker compose ps` muestra los servicios en estado `Up`.
 - API: <http://localhost:8000/health> (responde `{"ok":true,"service":"sifec-api"}`) y
   <http://localhost:8000/api/snapshot> (JSON de unos 46 KB con el resumen que arma el worker)
 
-Con la contraseña, al arrancar el worker corre una vez todas sus tareas (tarda uno o dos minutos) y
+Con la contraseña, al arrancar el worker corre una vez sus tareas (tarda uno o dos minutos; el titular y las notificaciones salen unos minutos después) y
 después las repite por su cuenta según su horario. Para verlo:
 
 ```
@@ -246,10 +242,14 @@ Las imágenes no traen las pruebas, por eso el último comando monta la carpeta 
 | `avisos` (cada hora) | avisos de SENAMHI como áreas en el mapa, con sus íconos | `docker compose run --rm worker python -m backend.ingesta.avisos` |
 | `lluvia_nacional` (cada 30 min) | lluvia de la última hora en ~216 estaciones del país y alertas de lluvia | `docker compose run --rm worker python -m backend.ingesta.lluvia_nacional` |
 | `pronostico` (cada hora) | pronóstico de SENAMHI por localidad (hoy, mañana y pasado) | `docker compose run --rm worker python -m backend.ingesta.pronostico` |
-| `nowcast` (cada 10 min) | lluvia de las próximas 1 a 2 horas (producto experimental de SENAMHI) | `docker compose run --rm worker python -m backend.ingesta.nowcast` |
+| `nowcast` (cada 5 min) | lluvia de las próximas 1 a 2 horas (producto experimental de SENAMHI) | `docker compose run --rm worker python -m backend.ingesta.nowcast` |
 | `rios` (cada hora) | avisos hidrológicos de SENAMHI de todo el país, con su detalle (hora, caudal, umbral rojo y si es de crecida o de vaciante): colorean la zona que el río Mashcón podría afectar y el cauce de los ríos del país | `docker compose run --rm worker python -m backend.ingesta.rios` |
 | `titular` (cada 30 min) | titular en lenguaje claro por departamento (24 + Callao) a partir de las alertas, los avisos, los ríos, la lluvia y el ENFEN ya guardados; sin `SIMPAC_LLM_KEY` lo arman reglas fijas (nunca crea alertas) | `docker compose run --rm worker python -m backend.ingesta.titular` |
-| `push` (cada 5 min) | avisa por Firebase Cloud Messaging a la app Android cuando un departamento sube a alerta o emergencia oficial (y cuando vuelve la calma); nunca por avisos amarillos ni lluvia medida; sin `FIREBASE_CREDENCIALES_ARCHIVO` solo deja su latido. Prueba a un tema: `docker compose exec worker python -m backend.ingesta.push --prueba --zona Cajamarca` | `docker compose run --rm worker python -m backend.ingesta.push` |
+| `push` (cada 5 min) | avisa por Firebase Cloud Messaging a la app Android cuando un departamento sube a alerta o emergencia oficial, cuando baja a aviso o vuelve la calma, y cuando un aviso de SENAMHI para los próximos días lo llevaría a alerta o emergencia; nunca por avisos amarillos ni lluvia medida; sin `FIREBASE_CREDENCIALES_ARCHIVO` solo deja su latido. Prueba a un tema: `docker compose exec worker python -m backend.ingesta.push --prueba --zona Cajamarca` | `docker compose run --rm worker python -m backend.ingesta.push` |
+| `hidrometria` (cada hora) | red hidrométrica de SENAMHI, como respaldo de los caudales de la ANA | `docker compose run --rm worker python -m backend.ingesta.hidrometria` |
+| `quebradas` (cada 30 min) | aviso de activación de quebradas (huaicos) de SENAMHI | `docker compose run --rm worker python -m backend.ingesta.quebradas` |
+| `ana_comunidad` (cada 10 min) | relevo comunitario: valida los caudales de la ANA que envían los teléfonos con la app y los pasa a los datos oficiales | `docker compose run --rm worker python -m backend.ingesta.relevo_comunidad` |
+| `ana` (cada hora, opcional) | relevo de la ANA para un worker que corre en el Perú; no entra en `todas`: se pide con `SIMPAC_TAREAS=ana` en un worker que solo haga el relevo, o con `todas,ana` | `docker compose run --rm worker python -m backend.ingesta.relevo_ana` |
 
 Además, cada 5 minutos la tarea interna `refresh_cache` rearma el resumen que sirve la API
 (`/api/snapshot`). Al arrancar, el worker encola todas las tareas de datos y el titular corre 5
@@ -266,15 +266,17 @@ minutos después, cuando las demás ya escribieron.
 | `SNAPSHOT_TTL` | Opcional. Segundos que vive la caché de la API (por defecto 900) | No |
 | `SIMPAC_LLM_KEY` | Opcional. Clave de la API de Anthropic para que la tarea `titular` redacte el titular de cada departamento con un modelo de lenguaje (también vale `ANTHROPIC_API_KEY`). Vacía = el titular lo arman reglas fijas en Python, sin ningún pedido externo. Con clave, se pide una sola redacción por departamento y solo cuando cambian sus datos; el texto se valida contra las cifras antes de guardarse | **Sí** |
 | `SIMPAC_LLM_MODELO` | Opcional. Modelo que usa `titular` cuando hay clave (por defecto `claude-haiku-4-5-20251001`) | No |
-| `SIMPAC_CORS_ORIGENES` | Opcional. Orígenes (`esquema://host:puerto`, separados por coma) a los que responde la API. Vacío = `http://localhost:8080`, `http://localhost:5173`, `https://localhost` y `capacitor://localhost` (la web de Docker, Vite y la app Android). Publicada en un dominio, poner el de la web | No |
+| `SIMPAC_CORS_ORIGENES` | Opcional. Orígenes (`esquema://host:puerto`, separados por coma) a los que responde la API. Vacío = `http://localhost:8080`, `http://localhost:5173`, `https://localhost` y `capacitor://localhost` (la web de Docker, Vite y los dos orígenes de la app anterior, hecha con Capacitor). Publicada en un dominio, poner el de la web | No |
 | `FIREBASE_CREDENCIALES_ARCHIVO` | Opcional. Ruta **en tu máquina** al JSON de la cuenta de servicio del proyecto Firebase (`appsimpac`), para que la tarea `push` del worker mande notificaciones a la app Android. `docker compose` lo monta de solo lectura en `/run/secrets/firebase.json` dentro del worker; el archivo se guarda fuera del repo. Vacía = la tarea no envía nada y lo dice en su latido | **Sí** (el archivo) |
 | `FIREBASE_CREDENCIALES` | Opcional, para correr el worker fuera de Docker: ruta a ese JSON o el JSON en base64. Si `FIREBASE_CREDENCIALES_ARCHIVO` está montado, manda el archivo montado | **Sí** |
 | `FIREBASE_PROYECTO` | Opcional. Id del proyecto Firebase; vacío = se lee `project_id` del JSON | No |
 
 El archivo `.env` nunca se sube a git (ya está en `.gitignore`). Todas las variables están
-comentadas en `.env.docker.example`. El mapa base (Stadia Maps) no necesita variable: sirve sin llave
-en `localhost` y en la app; para un dominio propio hay que pedir su llave gratuita y agregarla a la
-dirección de los tiles en `frontend/src/map/baseMap.js`.
+comentadas en `.env.docker.example`. El mapa base de la web (Stadia Maps) sirve sin llave en
+`localhost`; en un dominio propio hay que crear una cuenta gratuita en Stadia Maps y autorizar ahí el
+dominio, o poner su llave en `VITE_STADIA_API_KEY` (ver `frontend/.env.example`). La app Android recibe
+la llave al compilar (`-Psimpac.stadiaKey`); sin ella usa el mapa base de OpenStreetMap, que sirve
+para desarrollar pero no para distribuir la app.
 
 ## Desarrollo sin Docker (opcional)
 
@@ -432,7 +434,7 @@ la parte de la web, en [`frontend/README.md`](frontend/README.md).
 | Web | [Vercel](https://vercel.com) (o Netlify), carpeta `frontend/` | `npm run build` -> `dist/`; variables `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` y la llave de Stadia Maps |
 | App Android | el APK o Play | las direcciones de la API (Railway) y de la web (Vercel) van fijas en el APK (`-Psimpac.apiUrl` y `-Psimpac.webUrl` al compilar); no se cambian desde la app |
 
-En resumen: en Railway se crea un proyecto desde `github.com/Federjj/SIMPAC`, se agrega un Redis y
+En resumen: en Railway se crea un proyecto desde el repositorio de GitHub, se agrega un Redis y
 dos servicios del mismo repo (`api` y `worker`), cada uno con sus ajustes en Settings (Dockerfile
 `backend/Dockerfile`, start command, healthcheck y política de reinicio: los valores están en
 `railway.api.json` y `railway.worker.json`) y sus variables
@@ -441,7 +443,7 @@ dos servicios del mismo repo (`api` y `worker`), cada uno con sus ajustes en Set
 de Vercel y la cuenta de servicio de Firebase va en `FIREBASE_CREDENCIALES` como JSON en base64,
 porque Railway no monta archivos). Solo la API recibe dominio público. Comprobación:
 `https://<api>.up.railway.app/health` responde `{"ok":true,"service":"sifec-api"}` y los logs del
-worker muestran las 10 tareas del *beat* terminando con `succeeded`.
+worker muestran las 13 tareas del *beat* terminando con `succeeded`.
 
 Costos: Railway cobra por memoria y CPU usadas (USD 10 por GB-mes y 20 por vCPU-mes); el plan Free
 da USD 1 al mes y 0,5 GB por servicio, que no alcanza para el worker corriendo todo el día (unos 0,3 a
@@ -449,7 +451,7 @@ da USD 1 al mes y 0,5 GB por servicio, que no alcanza para el worker corriendo t
 sale en unos USD 7 a 9 al mes). Railway no duerme los servicios por defecto (el modo *Serverless* es
 opcional y hay que dejarlo apagado: el worker debe correr siempre para la ingesta horaria y el push).
 Vercel y Supabase tienen plan gratuito. Railway tiene deprecado el *config as code*: los servicios
-nuevos ya no leen `railway.*.json` (y los viejos dejan de hacerlo el 2026-12-01), por eso lo que traen
+nuevos ya no leen `railway.*.json` (y los viejos, solo hasta el 2026-12-01), por eso lo que traen
 se escribe a mano en Settings del servicio o se migra a su *Infrastructure as Code*
 (`.railway/railway.ts`, comando `railway config migrate`), ver §8.5.
 
@@ -457,12 +459,14 @@ se escribe a mano en Settings del servicio o se migra a su *Infrastructure as Co
 
 Desde el 20 de octubre de 2026 la app es **nativa, en Kotlin + Jetpack Compose**, y vive en
 `appmobile/android/` (identificador `pe.simpac.app`, Android 8.0 o superior). Tiene cinco pestañas:
-Inicio (el semáforo de tu departamento con el titular, El Niño, el pronóstico de 3 días y los
-teléfonos 105 y 116), Alertas, Mapa (la web de SIFEC dentro de la app), Acudir (los lugares más
-cercanos) y Cuenta (ajustes y el interruptor de **notificaciones**: te avisa cuando tu departamento
-entra en alerta o emergencia oficial y cuando vuelve la calma; nunca por avisos amarillos ni lluvia
-medida). No se compila con Docker. La guía completa (requisitos, compilar, emulador, Firebase, firma y
-Play Console) está en [`appmobile/README.md`](appmobile/README.md).
+Inicio (el semáforo de tu departamento con el titular, El Niño, el pronóstico de 3 días, a dónde
+acudir y los teléfonos 105 y 116), Alertas, Mapa (nativo desde el 04-11-2026, con osmdroid: avisos,
+ríos, zonas que podrían inundarse y lugares a dónde acudir), Comunidad (reportes con foto, votos y
+comentarios) y Cuenta (registro e ingreso, ajustes y el interruptor de **notificaciones**: te avisa
+cuando tu departamento entra en alerta o emergencia oficial, cuando baja a aviso, cuando vuelve la
+calma y cuando un aviso de SENAMHI anticipa que subirá; nunca por avisos amarillos ni lluvia medida).
+No se compila con Docker. La guía completa (requisitos, compilar, emulador, Firebase, firma y Play
+Console) está en [`appmobile/README.md`](appmobile/README.md).
 
 **Requisitos**: **JDK 21** y el **Android SDK** con `platforms;android-36`, `build-tools;36.0.0` y
 `platform-tools` (los instala Android Studio desde *SDK Manager*), con `JAVA_HOME` y `ANDROID_HOME`
@@ -473,7 +477,7 @@ Supabase al compilar). La primera compilación baja Gradle 9.1.0 y las dependenc
 
 | Comando | Qué hace | Resultado |
 |---|---|---|
-| `.\gradlew.bat assembleDebug` | APK de prueba firmado con la llave de depuración, para instalar con `adb install -r` | `app/build/outputs/apk/debug/app-debug.apk` (15 846 448 bytes el 2026-10-24) |
+| `.\gradlew.bat assembleDebug` | APK de prueba firmado con la llave de depuración, para instalar con `adb install -r` | `app/build/outputs/apk/debug/app-debug.apk` |
 | `.\gradlew.bat testDebugUnitTest` | las 744 pruebas de la lógica de la app (sin emulador) | informe en `app/build/reports/tests/` |
 | `.\gradlew.bat bundleRelease` | paquete para Play Console (firmado si hay `key.properties`) | `app/build/outputs/bundle/release/app-release.aab` |
 | `.\gradlew.bat assembleRelease` | APK firmado para repartir fuera de la tienda | `app/build/outputs/apk/release/app-release.apk` |
@@ -505,6 +509,10 @@ app: `pe.simpac.app`; `versionCode 6` (`2.4`; la `2.1` fue la primera con el nom
 
 ## Descargar la app
 
+> Esta copia pública del repositorio no incluye el archivo APK (unos 18 MB por versión): la app se
+> descarga desde la web. Lo que sigue describe cómo lo publica el despliegue del proyecto; en una
+> instalación propia, el botón no descarga nada hasta que pongas un APK en `frontend/public/descargas/`.
+
 La web tiene la página **`/app`** ("SIFEC en tu celular", enlace "Descargar la app" en la barra
 lateral y tarjeta "Lleva SIFEC en tu celular" en Cuenta) con el botón **Descargar para Android
 (APK)**, que descarga directo `https://simpac-v7nf.vercel.app/descargas/SIFEC.apk`: el APK vive en el
@@ -534,7 +542,7 @@ conviene crear la llave del proyecto pronto y usar siempre la misma. Cada versi�
 historial de git y cada descarga gasta 18 MB de los 100 GB mensuales del plan Hobby de Vercel (unas
 5.000 descargas al mes; al pasarse, Vercel pausa todo el sitio hasta el ciclo siguiente): si el uso crece,
 la alternativa es un release de GitHub con `SIFEC.apk` adjunto y apuntar `URL_APK` en
-`frontend/src/pages/DescargarApp.jsx` a `https://github.com/Federjj/SIMPAC/releases/latest/download/SIFEC.apk`
+`frontend/src/pages/DescargarApp.jsx` a `https://github.com/<usuario>/<repositorio>/releases/latest/download/SIFEC.apk`
 (descarga directa igual: GitHub responde con `Content-Disposition: attachment`).
 
 ## Problemas comunes
@@ -554,7 +562,7 @@ la alternativa es un release de GitHub con `SIFEC.apk` adjunto y apuntar `URL_AP
 | El panel dice "sin actualizar desde…" | Ningún worker está actualizando la base en ese momento (modo solo lectura) o una fuente oficial no respondió; el panel avisa cuál |
 | No aparece la capa de lluvia de las próximas horas | Es un producto experimental de SENAMHI que a veces deja de publicarse; la capa lo explica en su nota y vuelve sola |
 | Al construir la web en Docker sale `npm warn EBADENGINE` por `@supabase/supabase-js` | Ya no debería salir: `frontend/Dockerfile` usa `node:22-alpine` desde el 20-10-2026. Si sale, el Dockerfile es viejo: `git pull` y `docker compose up -d --build frontend` |
-| La app Android no recibe notificaciones | En la app, Cuenta > el interruptor tiene que estar encendido (pide el permiso de Android 13+). Si dice "no configuradas en esta instalación", falta `appmobile/android/app/google-services.json` al compilar. Del lado del servidor, `docker compose logs worker` debe mostrar `Push: {... 'credenciales': True}`; si dice `push sin credenciales de Firebase`, falta `FIREBASE_CREDENCIALES_ARCHIVO` en el `.env` (y `docker compose up -d worker`). Prueba: `docker compose exec worker python -m backend.ingesta.push --prueba --zona Cajamarca` (la primera vez puede tardar unos minutos en llegar). Solo se avisa cuando el departamento cambia a alerta o emergencia o vuelve la calma, nunca por un aviso amarillo |
+| La app Android no recibe notificaciones | En la app, Cuenta > el interruptor tiene que estar encendido (pide el permiso de Android 13+). Si dice "no configuradas en esta instalación", falta `appmobile/android/app/google-services.json` al compilar. Del lado del servidor, `docker compose logs worker` debe mostrar `Push: {... 'credenciales': True}`; si dice `push sin credenciales de Firebase`, falta `FIREBASE_CREDENCIALES_ARCHIVO` en el `.env` (y `docker compose up -d worker`). Prueba: `docker compose exec worker python -m backend.ingesta.push --prueba --zona Cajamarca` (la primera vez puede tardar unos minutos en llegar). Se avisa cuando el departamento sube a alerta o emergencia, cuando baja a aviso o vuelve la calma, y cuando un aviso de SENAMHI anticipa que subirá; nunca por un aviso amarillo |
 | `.\gradlew.bat` de `appmobile/android/` falla con "Unsupported class file major version" o no encuentra el SDK | Hace falta JDK 21 en `JAVA_HOME` y `ANDROID_HOME` con `platforms;android-36`; correrlo desde PowerShell o CMD, no desde Git Bash |
 | El titular de la hoja dice lo mismo que la barra lateral y no cambia aunque haya clave del LLM | Sin `SIMPAC_LLM_KEY` el titular lo arman reglas (`origen = reglas`); con clave, el worker hay que recrearlo (`docker compose up -d worker`) y el modelo solo se consulta cuando cambian los datos del departamento. `docker compose logs worker` muestra el resumen de cada corrida de `titular` |
 | `gradlew: command not found` o `cmd //c gradlew.bat` no encuentra el script | Correr `.\gradlew.bat` desde PowerShell (Windows) o `./gradlew` (macOS, Linux) dentro de `appmobile/android` |
@@ -611,9 +619,9 @@ El uso que se le da a esta información es de mi (nuestra) entera responsabilida
 | Compañías de bomberos | CGBVP (directorio del portal: dirección y teléfono) y CENEPRED/COEN (ubicación) | Información pública institucional sin licencia declarada |
 | Defensa Civil, números de emergencia y recomendación de zona segura | Fichas de gob.pe (INDECI, Municipalidad Provincial y Gobierno Regional de Cajamarca, DIRESA) y la campaña "Preparados ante lluvias intensas" de INDECI | Contenido público del Estado; verificados el 14-10-2026, con la fecha guardada por punto |
 | Zonas que podrían inundarse junto a 36 ríos del país | Estimación de SIFEC con el relieve (Copernicus DEM GLO-30, teselas públicas de AWS) sobre el trazo de ANA - GeoSNIRH | Aviso literal de Copernicus (© DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH 2014-2018, provisto bajo COPERNICUS por la Unión Europea y la ESA) y atribución a la ANA en cada zona; la web las rotula "Estimación de SIFEC con el relieve; no es un mapa oficial" y nunca da metros |
-| Mapa base | Stadia Maps (estilo Alidade Smooth) sobre OpenMapTiles y OpenStreetMap | Gratuito en `localhost` y en la app; en un dominio propio pide su llave gratuita; la atribución va siempre en el mapa |
+| Mapa base | Stadia Maps (estilo Alidade Smooth) sobre OpenMapTiles y OpenStreetMap | Gratuito en `localhost`; en un dominio propio pide autorizar el dominio o una llave gratuita, y la app lleva la suya; la atribución va siempre en el mapa |
 | Tipografías | Geist e Inter, servidas por Google Fonts | Licencia SIL Open Font |
-| Notificaciones push | Firebase Cloud Messaging (Google), proyecto `appsimpac` | Gratuito (plan Spark); solo llega a quien enciende el interruptor en la app; el servidor envía como mucho un mensaje por cambio de nivel y departamento |
+| Notificaciones push | Firebase Cloud Messaging (Google), proyecto `appsimpac` | Gratuito (plan Spark); solo llega a quien enciende el interruptor en la app; el servidor envía como mucho un mensaje por cambio de nivel y departamento, y uno por aviso de SENAMHI, día y nivel cuando anticipa una subida |
 
 Las zonas que el río Mashcón y los 36 ríos del país podrían afectar son una estimación de SIFEC a
 partir del relieve (en el Mashcón, además, del estudio INDECI-PNUD 2005), y la web lo dice en cada una:
@@ -621,13 +629,27 @@ ninguna es un mapa oficial. La franja punteada junto a un río en alerta es una 
 referencia, no un mapa de inundación. La app y la web no son un canal oficial de SENAMHI, la ANA ni
 INDECI: el aviso oficial llega por SISMATE, INDECI y Defensa Civil.
 
+## Sobre el nombre SIMPAC
+
+Hasta el 25-11-2026 el proyecto se llamó SIMPAC. Los identificadores técnicos conservan ese nombre a
+propósito, porque nadie los ve o porque cambiarlos rompería instalaciones, despliegues y sesiones ya
+existentes: el paquete `pe.simpac.app` de la app Android y el proyecto de Firebase `appsimpac`, las
+variables de entorno `SIMPAC_*`, las propiedades `simpac.*` de Gradle (`-Psimpac.apiUrl`,
+`-Psimpac.webUrl`, `-Psimpac.stadiaKey`), los dominios `simpac-v7nf.vercel.app` y
+`simpac-production.up.railway.app`, las claves guardadas en el navegador (`simpac.*`) y en el teléfono
+(`simpac_cache`, `simpac_ajustes`, `simpac_seguro`), las migraciones y los nombres de la base de
+datos, y la base de datos del prototipo (`backend/prototipo/simpac.db`).
+
 ## English summary
 
 **SIFEC** is a web app and a native Android app that bring Peru's official hydrometeorological data together on one map and explain it in plain language: whether your area is under alert, how far you are from the river, and where to go in an emergency.
 
 - **Data sources:** SENAMHI, ENFEN, IGP and NOAA, collected on a schedule by a Celery worker; ANA river data arrives through the Android app; NASA satellite rainfall is loaded directly by the web and the app.
+- **Community:** citizen reports with photo and location, votes and comments, plus a chat per department on the web.
+- **Alerts on Android:** push notifications when your department's official level rises to alert or emergency, and when it goes back down.
 - **Stack:** React, Vite and Leaflet on the web; FastAPI and Redis for the API; PostgreSQL with PostGIS on Supabase; Kotlin and Jetpack Compose on Android; Docker, Railway and Vercel for deployment.
 - **Tests:** 1,685 in the backend, 609 on the web and 744 in the Android app.
 - **Live:** <https://simpac-v7nf.vercel.app>
+- **Team:** university team project (Universidad Privada del Norte, Cajamarca, 2026); see [Equipo](#equipo).
 
 The sections above are in Spanish and cover installation, configuration and deployment.

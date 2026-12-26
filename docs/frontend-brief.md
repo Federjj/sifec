@@ -238,10 +238,10 @@ recentrar en mi ubicación · Tarjeta emergente de pin (qué/cuándo/distancia �
 
 | | Visitante | Ciudadano |
 |---|---|---|
-| Ver panorama, mapa, alertas, detalle | | |
-| Crear reportes · votar (like/dislike) · comentar | — | |
-| Chat de zona | — | |
-| Recibir push personalizado | — | |
+| Ver panorama, mapa, alertas, detalle | Sí | Sí |
+| Crear reportes · votar (like/dislike) · comentar | — | Sí |
+| Chat de zona | — | Sí |
+| Recibir push personalizado | — | Sí |
 
 ---
 
