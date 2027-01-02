@@ -4,8 +4,20 @@
 
 **[Abrir la web](https://simpac-v7nf.vercel.app)** · [Descargar la app Android](https://simpac-v7nf.vercel.app/app) · [Documentación técnica](docs/README-tecnico.md) · [English summary](#english-summary)
 
+<p>
+  <img alt="React" src="https://img.shields.io/badge/React-1e3a8a?style=flat-square&logo=react&logoColor=white">
+  <img alt="Vite" src="https://img.shields.io/badge/Vite-1e3a8a?style=flat-square&logo=vite&logoColor=white">
+  <img alt="Leaflet" src="https://img.shields.io/badge/Leaflet-1e3a8a?style=flat-square&logo=leaflet&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-1e3a8a?style=flat-square&logo=fastapi&logoColor=white">
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-1e3a8a?style=flat-square&logo=redis&logoColor=white">
+  <img alt="PostgreSQL + PostGIS" src="https://img.shields.io/badge/PostgreSQL_+_PostGIS-1e3a8a?style=flat-square&logo=postgresql&logoColor=white">
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-1e3a8a?style=flat-square&logo=kotlin&logoColor=white">
+  <img alt="Jetpack Compose" src="https://img.shields.io/badge/Jetpack_Compose-1e3a8a?style=flat-square&logo=jetpackcompose&logoColor=white">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-1e3a8a?style=flat-square&logo=docker&logoColor=white">
+</p>
+
 <p align="center">
-  <img src="docs/capturas/mapa-movil.png" alt="SIFEC en un celular: mapa de Cajamarca con el río Mashcón y la alerta vigente de la zona" width="300">
+  <img src="docs/capturas/portada.jpg" alt="SIFEC en escritorio y en celular: mapa de Cajamarca con el río Mashcón y el nivel de alerta de la zona">
 </p>
 
 > Hasta el 25-11-2026 el proyecto se llamó SIMPAC, y muchos identificadores técnicos conservan ese
@@ -23,6 +35,20 @@
 - **Notificaciones.** La app Android avisa cuando tu departamento entra en alerta o emergencia oficial.
 
 SIFEC no es un canal oficial de SENAMHI, la ANA ni INDECI. El aviso oficial llega por SISMATE, INDECI y Defensa Civil.
+
+## Capturas
+
+Tomadas de la web en producción el 31 de diciembre de 2026, con los avisos oficiales vigentes ese día.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/capturas/alertas.jpg" alt="Panel de alertas y avisos junto al mapa"><br><sub><b>Alertas y avisos.</b> Los avisos de SENAMHI de tu zona junto al mapa, cada uno con su fuente oficial.</sub></td>
+    <td width="50%"><img src="docs/capturas/el-nino.jpg" alt="Panel de El Niño costero"><br><sub><b>El Niño.</b> Estado del sistema de alerta del ENFEN y temperatura del mar frente a la costa norte.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/capturas/movil.jpg" alt="Tres pantallas de SIFEC en un celular"><br><sub><b>En el celular.</b> El mapa, el semáforo de tu zona y la lista de avisos.</sub></td>
+  </tr>
+</table>
 
 ## Tecnologías
 
@@ -650,6 +676,7 @@ datos, y la base de datos del prototipo (`backend/prototipo/simpac.db`).
 - **Stack:** React, Vite and Leaflet on the web; FastAPI and Redis for the API; PostgreSQL with PostGIS on Supabase; Kotlin and Jetpack Compose on Android; Docker, Railway and Vercel for deployment.
 - **Tests:** 1,685 in the backend, 609 on the web and 744 in the Android app.
 - **Live:** <https://simpac-v7nf.vercel.app>
+- **Screenshots:** taken from the live site on 31 December 2026, showing the official notices in force that day.
 - **Team:** university team project (Universidad Privada del Norte, Cajamarca, 2026); see [Equipo](#equipo).
 
 The sections above are in Spanish and cover installation, configuration and deployment.
